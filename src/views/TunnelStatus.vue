@@ -405,7 +405,10 @@ function shouldShowLifecycleMessage(tunnel: TunnelItem): boolean {
 
 function latencyLabel(tunnel: TunnelItem): string {
   if (tunnel.health_state === 'degraded') return t('tunnel.info.latency_timeout')
-  if (typeof tunnel.latency_ms !== 'number') return t('tunnel.info.latency_unavailable')
+  if (typeof tunnel.latency_ms !== 'number') {
+    const probing = tunnel.connected_at && currentTime.value - tunnel.connected_at < 10
+    return t(probing ? 'devices.latency_probing' : 'devices.latency_unavailable')
+  }
   return t('tunnel.info.latency', { latency: tunnel.latency_ms })
 }
 

@@ -26,7 +26,8 @@ async function installTauriMock(
     const state = {
       serviceAvailable: true,
       tunnelRuntime: null as unknown,
-      preferences: { prefer_ipv6: false, prefer_tcp: false },
+      preferences: { prefer_ipv6: true, prefer_tcp: false },
+      remoteDeviceType: 'Windows',
       memberLevel: 'pro',
       autoKeepSupported: false,
       autoKeepStatuses: [] as Array<{ target_device_id: number; enabled: boolean; state: string }>,
@@ -193,7 +194,7 @@ async function installTauriMock(
             return {
               code: 0,
               msg: 'ok',
-              data: includeRemoteDevice ? [localDevice, { ...remoteDevice, capabilities: state.autoKeepSupported ? ['rustdesk_tiny', 'structured_tunnel_stop_reason'] : remoteDevice.capabilities }] : [localDevice],
+              data: includeRemoteDevice ? [localDevice, { ...remoteDevice, device_type: state.remoteDeviceType, remote_access: { protocol: 'rdp', enabled: true, port: 3389 }, capabilities: state.autoKeepSupported ? ['rustdesk_tiny', 'structured_tunnel_stop_reason'] : remoteDevice.capabilities }] : [localDevice],
             }
           case 'get_auto_keep_statuses': return state.autoKeepStatuses
           case 'set_auto_keep': {
@@ -296,6 +297,9 @@ async function installTauriMock(
           promise = dialogSaveAllowed
             ? Promise.resolve(state.logArchiveDestination)
             : Promise.reject('dialog > save not in the allowlist')
+        } else if (message.__tauriModule === 'Shell' && command === 'open') {
+          calls.push({ cmd: 'openExternal', args: { url: message.message.path } })
+          promise = Promise.resolve(null)
         } else if (message.__tauriModule === 'Event' && command === 'listen') {
           const id = nextEventId++
           eventListeners.set(id, { event: message.message.event, handler: message.message.handler })
@@ -418,11 +422,15 @@ test('连接偏好保存失败回滚，LAN 配置在设置窗口保存', async (
   await page.getByRole('button', { name: '打开设置', exact: true }).click()
   const settings = page.getByRole('dialog', { name: '设置', exact: true })
   await expect(settings).toBeVisible()
-  await settings.getByRole('tab', { name: '连接', exact: true }).click()
+  await settings.getByRole('tab', { name: '隧道选项', exact: true }).click()
   const tcp = settings.getByRole('switch', { name: '优先使用 TCP', exact: true })
+  const ipv6 = settings.getByRole('switch', { name: '优先使用 IPv6', exact: true })
+  await expect(ipv6).toHaveAttribute('aria-checked', 'true')
   await expect(tcp).toHaveAttribute('aria-checked', 'false')
   await tcp.locator('..').click()
   await expect(tcp).toHaveAttribute('aria-checked', 'true')
+  await expect(ipv6).toHaveAttribute('aria-checked', 'true')
+  await expect(settings.getByText('自动保存，下次由本机建立隧道时生效。')).toBeVisible()
   await page.evaluate(() => { (window as any).__p2premoteMockState.failPreferences = true })
   await tcp.locator('..').click()
   await expect(tcp).toHaveAttribute('aria-checked', 'true')
@@ -434,6 +442,55 @@ test('连接偏好保存失败回滚，LAN 配置在设置窗口保存', async (
   await expect(settings.getByRole('button', { name: '保存局域网访问设置', exact: true })).not.toBeVisible()
 })
 
+test('headless 桌面提示支持帮助、取消和本次运行记住选择', async ({ page }) => {
+  await installTauriMock(page, 'zh-CN', true)
+  await page.goto('/')
+  async function showHeadlessPeer() {
+    await page.evaluate(() => {
+      const state = (window as any).__p2premoteMockState
+      state.remoteDeviceType = 'linux-headless'
+      state.tunnelRuntime = {
+        wgvpn_sessions: [{ peer_device_id: 22, is_active: true, peer_virtual_ip: '100.99.71.43', health_state: 'connected' }],
+        tunnel_lifecycles: [{ peer_device_id: 22, role: 'active', state: 'connected', attempt: 1, max_attempts: 30, last_result: 'none' }],
+      }
+    })
+    await page.getByRole('button', { name: '刷新', exact: true }).click()
+    await page.locator('.device-list-item').filter({ hasText: '对方电脑' }).click()
+  }
+  await showHeadlessPeer()
+  const rdp = page.getByRole('button', { name: /^连接远程桌面\./ })
+  const desktop = page.getByRole('button', { name: /^连接 p2pRemote 桌面\./ })
+  const dialog = page.getByRole('dialog', { name: '连接前请准备远程桌面服务' })
+  await rdp.click()
+  await expect(dialog).toBeVisible()
+  await page.screenshot({ path: 'test-results/headless-desktop-help.png' })
+  await expect(page.locator('.device-list-item').filter({ hasText: '对方电脑' })).toContainText('探测中…')
+  await dialog.getByRole('button', { name: '帮助', exact: true }).click()
+  await expect(dialog).toBeVisible()
+  expect((await mockCalls(page)).some(call => call.cmd === 'launch_windows_rdp')).toBe(false)
+  await expect.poll(async () => (await mockCalls(page)).find(call => call.cmd === 'openExternal')?.args?.url).toBe('https://www.p2premote.top/zh/docs/remote-desktop#enable-services')
+  await dialog.getByText('本次运行不再提示', { exact: true }).click()
+  await dialog.getByRole('button', { name: '取消', exact: true }).click()
+  await desktop.click()
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByRole('checkbox')).not.toBeChecked()
+  await dialog.getByText('本次运行不再提示', { exact: true }).click()
+  await dialog.getByRole('button', { name: '继续连接', exact: true }).click()
+  await expect.poll(async () => (await mockCalls(page)).filter(call => call.cmd === 'launch_rustdesk_tiny').length).toBe(1)
+  await rdp.click()
+  await expect(dialog).not.toBeVisible()
+  await expect.poll(async () => (await mockCalls(page)).filter(call => call.cmd === 'launch_windows_rdp').length).toBe(1)
+  await page.getByRole('button', { name: '隧道状态', exact: true }).click()
+  await page.getByRole('button', { name: '我的设备', exact: true }).click()
+  await page.locator('.device-list-item').filter({ hasText: '对方电脑' }).click()
+  await desktop.click()
+  await expect(dialog).not.toBeVisible()
+  await page.reload()
+  await showHeadlessPeer()
+  await desktop.click()
+  await expect(dialog).toBeVisible()
+})
+
 test('服务访问规则支持端口范围、空白名单和实时保存', async ({ page }) => {
   await installTauriMock(page)
   await page.goto('/')
@@ -443,7 +500,7 @@ test('服务访问规则支持端口范围、空白名单和实时保存', async
   await expect(settings.getByText('允许访问的服务', { exact: true })).toBeVisible()
   await settings.locator('.service-access-settings .el-select').click()
   await page.getByRole('option', { name: '仅允许指定服务', exact: true }).click()
-  await expect(settings.getByText('未填写端口时，所有 TCP/UDP 服务均被禁止；Ping 由独立开关控制。')).toBeVisible()
+  await expect(settings.getByText('未填端口，TCP/UDP 均不放行；Ping 单独控制。')).toBeVisible()
   await settings.locator('#service-access-tcp').fill('3389, 1000 - 2000')
   await settings.locator('#service-access-udp').fill('53 6000-6100')
   await settings.locator('#service-access-ping').locator('..').click()
@@ -522,6 +579,50 @@ test('远程协助打洞失败可以关闭 TCP 优先并重新发起', async ({ 
   )
   await expect.poll(() => page.evaluate(() => (window as any).__p2premoteMockState.preferences.prefer_tcp)).toBe(false)
 })
+
+for (const entry of ['设备', '远程协助']) {
+  test(`${entry}首轮失败后持续显示连接优化帮助，碰撞阶段显示等待提示`, async ({ page }) => {
+    if (entry === '设备') {
+      await installTauriMock(page, 'zh-CN', true)
+      await page.goto('/')
+      await page.locator('.device-list-item').filter({ hasText: '对方电脑' }).click()
+    } else {
+      await openRemoteAssistance(page)
+      await page.getByPlaceholder(/请粘贴对方发来的邀请信息/).fill('设备代码：428279225\n临时密码：123456')
+      await page.locator('.connect-card').getByRole('button', { name: /建立远程连接/ }).click()
+      await expect(page.getByRole('heading', { name: '对方电脑', exact: true })).toBeVisible()
+    }
+    const help = page.getByRole('button', { name: '连接优化帮助', exact: true })
+    const waitHint = page.getByText('当前网络较难建立直连，打洞可能需要较长时间，请耐心等待。', { exact: true })
+    async function status(state: string, attempt: number, help: boolean, collision: boolean) {
+      await page.evaluate(job => (window as any).__emitActiveJob(job), {
+        peer_device_id: 22, state, attempt, max_attempts: 30, message: '正在连接',
+        network_help_available: help, port_collision: collision,
+        result: state === 'succeeded' ? { success: true } : undefined,
+      })
+    }
+    await status('running', 1, false, false)
+    await expect(help).not.toBeVisible()
+    await status('running', 1, false, true)
+    await expect(waitHint).toBeVisible()
+    await status('waiting', 1, true, false)
+    await expect(help).toBeVisible()
+    await expect(waitHint).not.toBeVisible()
+    const callsBeforeHelp = (await mockCalls(page)).filter(call => call.cmd.startsWith('stop_')).length
+    await help.click()
+    await expect.poll(async () => (await mockCalls(page)).findLast(call => call.cmd === 'openExternal')?.args?.url)
+      .toBe('https://www.p2premote.top/zh/docs/improve-p2p-success#reduce-nat')
+    expect((await mockCalls(page)).filter(call => call.cmd.startsWith('stop_')).length).toBe(callsBeforeHelp)
+    await status('running', 2, true, false)
+    await expect(help).toBeVisible()
+    await expect(waitHint).not.toBeVisible()
+    await status('succeeded', 2, true, true)
+    await expect(help).not.toBeVisible()
+    await expect(waitHint).not.toBeVisible()
+    await status('cancelled', 2, true, true)
+    await expect(help).not.toBeVisible()
+  })
+}
 
 test('停止失败时远程协助重试不发起新连接', async ({ page }) => {
   await openRemoteAssistance(page)
@@ -865,7 +966,7 @@ test.describe('远程协助', () => {
     await page.goto('/', { waitUntil: 'domcontentloaded' })
     await page.locator('.device-list-item').filter({ hasText: '对方电脑' }).click()
     const tcpRetry = page.getByRole('button', { name: '关闭 TCP 优先并重试', exact: true })
-    const networkHelp = page.getByRole('button', { name: '查看网络优化帮助', exact: true })
+    const networkHelp = page.getByRole('button', { name: '连接优化帮助', exact: true })
 
     await page.evaluate(() => (window as any).__emitActiveJob({
       peer_device_id: 22, state: 'waiting', attempt: 1, max_attempts: 30,

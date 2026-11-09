@@ -118,6 +118,7 @@
               <div>
                 <strong>{{ contextStatusTitle }}</strong>
                 <p>{{ contextStatusDescription }}</p>
+                <p v-if="showCollisionHint(activeJob)">{{ $t('devices.message.punch_wait_hint') }}</p>
               </div>
             </div>
 
@@ -151,8 +152,8 @@
           <div v-if="activeJob?.state === 'failed' && activeJob?.tcp_retry_recommended" class="detail-section result-section">
             <el-button :loading="connecting" @click="disableTcpAndRetry">{{ $t('app.settings.disable_tcp_retry') }}</el-button>
           </div>
-          <div v-else-if="activeJob?.state === 'failed' && activeJob?.symmetric_nat_help_recommended" class="detail-section result-section">
-            <el-button @click="openSymmetricNatHelp">{{ $t('devices.message.view_network_help') }}</el-button>
+          <div v-if="showNetworkHelp(activeJob)" class="detail-section result-section">
+            <el-button @click="openNetworkHelp">{{ $t('devices.message.connection_help') }}</el-button>
           </div>
           <div v-if="activeJob?.state === 'succeeded'" class="detail-section result-section">
             <div class="section-title">{{ $t('remote.connect.result_label') }}</div>
@@ -202,7 +203,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { invoke, listen, openExternal, type UnlistenFn } from '../runtime/bridge'
+import { invoke, listen, type UnlistenFn } from '../runtime/bridge'
 import { ElMessage } from 'element-plus/es/components/message/index.mjs'
 import type { FormInstance, FormRules } from 'element-plus/es/components/form/index.mjs'
 import { Close, CopyDocument, Monitor } from '@element-plus/icons-vue'
@@ -210,11 +211,12 @@ import { useDeviceStore, type DeviceInfo } from '../stores/device'
 import { businessErrorMessage, errorMessage } from '../utils/errorMessage'
 import { copyTextToClipboard } from '../utils/clipboard'
 import { stopTunnelForRetry } from '../utils/tunnelRetry'
+import { openHelp } from '../utils/help'
+import { showCollisionHint, showNetworkHelp } from '../utils/tunnelGuidance'
 import type { TunnelJobStatus, BackgroundServiceStatus } from '../types/api'
 import { useConnectingDots } from '../composables/useConnectingDots'
-const { t } = useI18n()
-const SYMMETRIC_NAT_HELP_URL = 'https://www.p2premote.top/zh/docs/improve-p2p-success'
-function openSymmetricNatHelp() { void openExternal(SYMMETRIC_NAT_HELP_URL) }
+const { t, locale } = useI18n()
+function openNetworkHelp() { void openHelp(locale.value, 'improve-p2p-success#reduce-nat') }
 
 interface AnonymousConnectResponse {
   success: boolean

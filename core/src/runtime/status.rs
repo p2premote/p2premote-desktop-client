@@ -38,6 +38,17 @@ pub(super) fn localize_tunnel_job_feedback(
         job.tcp_retry_recommended = false;
         job.symmetric_nat_help_recommended = false;
     }
+    if !job.is_active
+        || matches!(
+            job.state,
+            TunnelJobState::Succeeded | TunnelJobState::Cancelled
+        )
+    {
+        job.network_help_available = false;
+    }
+    if !job.is_active || job.state != TunnelJobState::Running {
+        job.port_collision = false;
+    }
     // Prefer the actionable TCP suggestion to a second, overlapping network warning.
     if job.tcp_retry_recommended {
         job.symmetric_nat_help_recommended = false;

@@ -22,6 +22,7 @@ export const useDeviceStore = defineStore('device', () => {
   // 上次选中的设备只存活在内存里：页面切换、窗口隐藏到托盘后重新打开都保留，
   // GUI 进程重启即失，不写任何存储。
   const lastSelectedDeviceId = ref<number | null>(null)
+  const skipHeadlessDesktopPrompt = ref(false)
 
   // WS 事件监听器
   let fetchDevicesPromise: Promise<void> | null = null
@@ -78,6 +79,7 @@ export const useDeviceStore = defineStore('device', () => {
     devices,
     loading,
     lastSelectedDeviceId,
+    skipHeadlessDesktopPrompt,
     fetchDevices,
     setDevices,
     resetDevices,

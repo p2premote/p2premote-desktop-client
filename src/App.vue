@@ -139,7 +139,18 @@
             </Transition>
           </div>
           <div class="header-actions no-drag">
-            <el-button class="header-btn" :icon="Setting" text :aria-label="$t('app.settings.open_aria')" @click="settingsVisible = true" />
+            <div class="header-tools">
+              <el-tooltip :content="$t('app.settings.help')" placement="bottom" :show-after="400">
+                <button type="button" class="header-tool-button" :aria-label="$t('app.settings.help')" @click="openHelp(locale)">
+                  <el-icon><QuestionFilled /></el-icon>
+                </button>
+              </el-tooltip>
+              <el-tooltip :content="$t('app.settings.title')" placement="bottom" :show-after="400">
+                <button type="button" class="header-tool-button" :aria-label="$t('app.settings.open_aria')" @click="settingsVisible = true">
+                  <el-icon><Setting /></el-icon>
+                </button>
+              </el-tooltip>
+            </div>
             <el-dialog v-model="settingsVisible" :title="$t('app.settings.title')" width="720px" class="client-settings-dialog" align-center destroy-on-close :close-on-click-modal="false" :before-close="closeSettings">
               <div class="settings-panel">
                 <el-tabs tab-position="left">
@@ -147,12 +158,10 @@
                 <section class="settings-group">
                   <div class="settings-section-header">
                     <h2>{{ $t('app.settings.group_preferences') }}</h2>
-                    <p>{{ $t('app.settings.preferences_intro') }}</p>
                   </div>
                   <div class="settings-item">
                     <div class="settings-item-copy">
                       <label for="settings-auto-start">{{ $t('app.settings.auto_start') }}</label>
-                      <p>{{ $t('app.settings.auto_start_hint') }}</p>
                     </div>
                     <el-switch id="settings-auto-start" v-model="autoStart" @change="handleAutoStartChange" />
                   </div>
@@ -171,7 +180,6 @@
                   <div class="settings-item">
                     <div class="settings-item-copy">
                       <label>{{ $t('app.settings.language') }}</label>
-                      <p>{{ $t('app.settings.language_hint') }}</p>
                     </div>
                     <el-select v-model="localeModel" class="language-select" size="small" :aria-label="$t('app.settings.language')">
                       <el-option v-for="item in SUPPORTED_LOCALES" :key="item.value" :label="item.label" :value="item.value" />
@@ -180,7 +188,6 @@
                   <div class="settings-item">
                     <div class="settings-item-copy">
                       <label>{{ $t('app.settings.theme') }}</label>
-                      <p>{{ $t('app.settings.theme_hint') }}</p>
                     </div>
                     <el-select v-model="themeMode" class="theme-select" size="small" :aria-label="$t('app.settings.theme')">
                       <el-option :label="$t('app.settings.theme_system')" value="system" />
@@ -203,7 +210,6 @@
                 <section class="settings-group">
                   <div class="settings-section-header">
                     <h2>{{ $t('app.settings.group_account') }}</h2>
-                    <p>{{ $t('app.settings.account_intro') }}</p>
                   </div>
                   <button type="button" class="settings-item clickable" @click="handleShowInviteDialog">
                     <span>{{ $t('app.settings.invite_friend') }}</span><el-icon><LinkIcon /></el-icon>
@@ -228,7 +234,6 @@
                 <section class="settings-group">
                   <div class="settings-section-header">
                     <h2>{{ $t('app.settings.group_support') }}</h2>
-                    <p>{{ $t('app.settings.support_intro') }}</p>
                   </div>
                   <button type="button" class="settings-item clickable" @click="handleCheckUpdate">
                     <span>{{ $t('app.settings.check_update') }}</span><span class="version-info">v{{ appVersion }}</span>
@@ -482,6 +487,7 @@
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 const { t } = useI18n()
+import { openHelp } from './utils/help'
 import {
   claimWebFirstTrust,
   closeWindow,
@@ -513,6 +519,7 @@ import elEn from 'element-plus/es/locale/lang/en'
 import elZhCn from 'element-plus/es/locale/lang/zh-cn'
 import {
   Setting,
+  QuestionFilled,
   Link as LinkIcon,
   User as UserIcon,
   ArrowDown,
@@ -2383,16 +2390,44 @@ watch(
   margin-left: auto;
 }
 
-.header-btn {
-  color: var(--fluent-text-secondary) !important;
-  font-size: 18px;
-  border-radius: var(--fluent-radius-md);
-  transition: background-color var(--fluent-duration) var(--fluent-easing);
+.header-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-right: 10px;
+  padding-right: 10px;
+  border-right: 1px solid var(--fluent-divider);
 }
 
-.header-btn:hover {
-  color: var(--fluent-accent) !important;
+.header-tool-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  color: var(--fluent-text-secondary);
+  background: transparent;
+  font-size: 17px;
+  cursor: pointer;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+
+.header-tool-button:hover {
+  color: var(--fluent-text);
   background: var(--fluent-layer-hover);
+}
+
+.header-tool-button:active {
+  color: var(--fluent-accent);
+  background: var(--fluent-accent-light);
+}
+
+.header-tool-button:focus-visible {
+  outline: 2px solid var(--fluent-accent);
+  outline-offset: 2px;
 }
 
 .no-drag {

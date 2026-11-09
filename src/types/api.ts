@@ -66,6 +66,8 @@ export interface TunnelJobStatus {
   result?: ActiveTunnelJobResult | null
   tcp_retry_recommended?: boolean
   symmetric_nat_help_recommended?: boolean
+  network_help_available?: boolean
+  port_collision?: boolean
   updated_at: number
 }
 

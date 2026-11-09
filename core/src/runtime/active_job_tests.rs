@@ -132,6 +132,7 @@ async fn retryable_failures_exhaust_exactly_thirty_attempts_and_report_once() {
     assert_eq!(status.state, TunnelJobState::Failed);
     assert_eq!(status.attempt, 30);
     assert_eq!(status.error_code, ErrorCode::TraversalPunchTimeout.as_str());
+    assert!(status.network_help_available);
     let reports = backend.reports.lock();
     assert_eq!(reports.len(), 1);
     assert!(!reports[0].success);
@@ -148,7 +149,12 @@ async fn retryable_failures_exhaust_exactly_thirty_attempts_and_report_once() {
     );
     let mut waiting = 0;
     while let Ok(s) = statuses.try_recv() {
-        if s.active_tunnel_jobs[0].state == TunnelJobState::Waiting {
+        let job = &s.active_tunnel_jobs[0];
+        if job.state == TunnelJobState::Running {
+            assert_eq!(job.network_help_available, job.attempt > 1);
+        }
+        if job.state == TunnelJobState::Waiting {
+            assert!(job.network_help_available);
             waiting += 1;
         }
     }
@@ -170,6 +176,7 @@ async fn fatal_failure_stops_immediately_and_successful_retry_transfers_ownershi
         };
         run(shared.clone(), rx, backend.clone()).await;
         let status = terminal(&shared);
+        assert!(!status.network_help_available);
         assert_eq!(
             status.state,
             if succeeds {
@@ -199,6 +206,28 @@ async fn fatal_failure_stops_immediately_and_successful_retry_transfers_ownershi
         );
         assert!(!backend.calls.lock().iter().any(|s| s == "stop"));
     }
+}
+
+#[test]
+fn probe_progress_only_updates_the_current_running_attempt() {
+    let shared = state();
+    let status: TunnelJobStatus = serde_json::from_value(serde_json::json!({
+        "peer_device_id": 42, "is_active": true, "state": "running",
+        "attempt": 2, "max_attempts": 30, "message": "", "updated_at": 0,
+        "network_help_available": true,
+    }))
+    .unwrap();
+    shared.lock().status.active_tunnel_jobs.push(status);
+    update_port_collision(&shared, 42, 1, true);
+    assert!(!terminal(&shared).port_collision);
+    update_port_collision(&shared, 42, 2, true);
+    assert!(terminal(&shared).port_collision);
+    assert!(terminal(&shared).network_help_available);
+    update_port_collision(&shared, 42, 2, false);
+    assert!(!terminal(&shared).port_collision);
+    shared.lock().status.active_tunnel_jobs[0].state = TunnelJobState::Cancelled;
+    update_port_collision(&shared, 42, 2, true);
+    assert!(!terminal(&shared).port_collision);
 }
 
 #[tokio::test(start_paused = true)]

@@ -20,7 +20,11 @@
       </template>
       <el-alert v-if="draft.mode === 'deny'" :title="t('service_access.deny_hint')" type="info" :closable="false" />
       <p class="hint">{{ t('service_access.effects') }}</p>
-      <p class="hint">{{ t('service_access.control_channel') }}</p>
+      <details v-if="draft.mode === 'allowlist'" class="rule-details">
+        <summary>{{ t('service_access.details') }}</summary>
+        <p>{{ t('service_access.port_examples') }}</p>
+        <p>{{ t('service_access.scope_details') }}</p>
+      </details>
       <el-alert v-if="saveError" :title="saveError" type="error" :closable="false" />
       <div class="save-bar">
         <span role="status" aria-live="polite">{{ dirty ? t('app.settings.unsaved_changes') : t(applied ? 'service_access.applied' : 'service_access.not_applied') }}</span>
@@ -92,6 +96,9 @@ onMounted(load)
 .service-access-settings { min-height: 160px; }
 h2 { font-size: 16px; font-weight: 600; }
 .hint { color: var(--fluent-text-secondary); font-size: 13px; line-height: 1.6; margin: 8px 0 16px; }
+.rule-details { margin-top: 8px; color: var(--fluent-text-secondary); font-size: 12px; line-height: 1.6; }
+.rule-details summary { width: fit-content; color: var(--fluent-accent-text); cursor: pointer; }
+.rule-details p { margin: 8px 0 0; }
 label { display: block; font-weight: 500; margin: 14px 0 8px; }
 .el-select { width: 100%; }
 .ping-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }

@@ -13,6 +13,8 @@ fn job(active: bool, state: TunnelJobState, code: &str) -> TunnelJobStatus {
         result: None,
         tcp_retry_recommended: false,
         symmetric_nat_help_recommended: false,
+        network_help_available: false,
+        port_collision: false,
         updated_at: 123,
     }
 }

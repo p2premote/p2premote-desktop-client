@@ -569,6 +569,10 @@ pub struct TunnelJobStatus {
     /// 主动打洞因真实网络条件失败，且任一端检测到对称型 NAT 时，引导用户查看改善指南。
     #[serde(default)]
     pub symmetric_nat_help_recommended: bool,
+    #[serde(default)]
+    pub network_help_available: bool,
+    #[serde(default)]
+    pub port_collision: bool,
     pub updated_at: i64,
 }
 

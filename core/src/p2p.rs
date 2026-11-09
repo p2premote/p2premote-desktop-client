@@ -438,7 +438,6 @@ async fn active_health_session(
     let mut pending_local_speed: Option<TunnelSpeedTestCommand> = None;
     let mut pending_remote_speed: Option<u64> = None;
     let mut heartbeat = tokio::time::interval(std::time::Duration::from_secs(5));
-    heartbeat.tick().await;
     let peer_virtual_ip = health_addr
         .rsplit_once(':')
         .map(|(ip, _)| ip)
@@ -494,6 +493,10 @@ async fn active_health_session(
                         }
                         let latency_ms = (started.elapsed().as_secs_f64() * 1000.0)
                             .round().clamp(0.0, u32::MAX as f64) as u32;
+                        if reported_rtt_ms.is_none() {
+                            // Share the first measured RTT with the passive endpoint immediately.
+                            heartbeat.reset_immediately();
+                        }
                         reported_rtt_ms = Some(latency_ms);
                         if let Some(handler) = event_handler {
                             handler(TunnelHealthEvent::HeartbeatSucceeded { latency_ms: Some(latency_ms) });
@@ -860,6 +863,72 @@ pub async fn close_active_p2p_job_with_nat(
 mod tests {
     use super::*;
     use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn first_health_ping_and_passive_rtt_report_do_not_wait_for_periodic_tick() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut conn = TunnelControlConnection::new(stream);
+            assert!(matches!(
+                conn.next().await.unwrap(),
+                Some(TunnelControlMessage::Hello { .. })
+            ));
+            conn.send(&TunnelControlMessage::HelloAck {
+                ok: true,
+                protocol_version: TUNNEL_CONTROL_PROTOCOL_VERSION,
+                message: "ok".into(),
+            })
+            .await
+            .unwrap();
+            let Some(TunnelControlMessage::Ping {
+                ts,
+                reported_rtt_ms: None,
+            }) = tokio::time::timeout(std::time::Duration::from_secs(2), conn.next())
+                .await
+                .expect("first ping must not wait five seconds")
+                .unwrap()
+            else {
+                panic!("expected first ping");
+            };
+            conn.send(&TunnelControlMessage::Pong { ts }).await.unwrap();
+            let Some(TunnelControlMessage::Ping {
+                ts,
+                reported_rtt_ms: Some(_),
+            }) = tokio::time::timeout(std::time::Duration::from_secs(2), conn.next())
+                .await
+                .expect("passive RTT report must not wait five seconds")
+                .unwrap()
+            else {
+                panic!("expected RTT report");
+            };
+            conn.send(&TunnelControlMessage::Pong { ts }).await.unwrap();
+            conn.send(&TunnelControlMessage::Stop {
+                reason: "remote_manual_disconnect".into(),
+            })
+            .await
+            .unwrap();
+        });
+        let (_stop_tx, stop_rx) = watch::channel(false);
+        let (_speed_tx, speed_rx) = mpsc::unbounded_channel();
+        let handler: TunnelHealthEventHandler = Arc::new(|_| {});
+        tokio::time::timeout(
+            std::time::Duration::from_secs(6),
+            wgvpn_health_monitor_loop(
+                42,
+                address,
+                stop_rx,
+                speed_rx,
+                Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                handler,
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        server.await.unwrap();
+    }
 
     #[tokio::test]
     async fn health_monitor_reconnects_after_eof_and_honors_explicit_stop() {

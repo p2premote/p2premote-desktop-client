@@ -39,7 +39,7 @@ pub struct MachineConfig {
     pub log_level: String,
     #[serde(default)]
     pub auto_start: bool,
-    #[serde(default)]
+    #[serde(default = "default_prefer_ipv6")]
     pub prefer_ipv6: bool,
     #[serde(default)]
     pub prefer_tcp: bool,
@@ -145,7 +145,7 @@ impl Default for MachineConfig {
             p2p_punch_path: default_p2p_punch_path().to_string_lossy().to_string(),
             log_level: default_log_level(),
             auto_start: false,
-            prefer_ipv6: false,
+            prefer_ipv6: true,
             prefer_tcp: false,
             remember_me: false,
             auto_login: false,
@@ -183,6 +183,10 @@ pub fn platform_executable_name(base: &str) -> String {
     {
         base.to_string()
     }
+}
+
+fn default_prefer_ipv6() -> bool {
+    true
 }
 
 fn default_log_level() -> String {
@@ -1260,6 +1264,46 @@ mod wgvpn_tests {
         );
         let config = parse_machine_config(&jsonc).unwrap();
         assert!(config.webui_enabled);
+    }
+
+    #[test]
+    fn ipv6_default_and_user_overrides_survive_settings_roundtrip() {
+        let defaults = parse_machine_config(include_str!(
+            "../../src-tauri/resources/.p2premote_default.json"
+        ))
+        .unwrap();
+        assert!(defaults.prefer_ipv6);
+        assert!(MachineConfig::default().prefer_ipv6);
+        let mut missing = serde_json::to_value(&defaults).unwrap();
+        missing.as_object_mut().unwrap().remove("prefer_ipv6");
+        assert!(
+            serde_json::from_value::<MachineConfig>(missing)
+                .unwrap()
+                .prefer_ipv6
+        );
+        assert!(
+            merge_machine_config(defaults.clone(), serde_json::json!({}))
+                .unwrap()
+                .prefer_ipv6
+        );
+        for value in [false, true] {
+            let mut config =
+                merge_machine_config(defaults.clone(), serde_json::json!({"prefer_ipv6": value}))
+                    .unwrap();
+            config.prefer_tcp = true;
+            let overrides = config_overrides(&config, &defaults).unwrap();
+            assert_eq!(
+                overrides.get("prefer_ipv6"),
+                if value {
+                    None
+                } else {
+                    Some(&Value::Bool(false))
+                }
+            );
+            let reloaded = merge_machine_config(defaults.clone(), overrides).unwrap();
+            assert_eq!(reloaded.prefer_ipv6, value);
+            assert!(reloaded.prefer_tcp);
+        }
     }
 
     #[test]

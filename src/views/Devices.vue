@@ -55,7 +55,7 @@
                   class="device-latency-tag"
                   :class="tunnelLatencyClass(device)"
                 >
-                  {{ tunnelLatencyText(device) }}ms
+                  {{ tunnelLatencyText(device) }}
                 </el-tag>
                 <el-tag v-if="isCurrentDevice(device.device_uuid)" size="small" type="primary">{{ $t('common.current_device') }}</el-tag>
               </div>
@@ -125,6 +125,7 @@
                 <div>
                   <strong>{{ tunnelLifecycleTitle(selectedDevice) + tunnelLifecycleDots(selectedDevice) }}</strong>
                   <p>{{ tunnelLifecycleDescription(selectedDevice) }}</p>
+                  <p v-if="showCollisionHint(activeTunnelJobMap[selectedDevice.device_id])">{{ $t('devices.message.punch_wait_hint') }}</p>
                   <p v-if="isTunnelConnected(selectedDevice)">{{ $t('devices.lifecycle.desc_connected_latency', { latency: tunnelLatencyText(selectedDevice) }) }}</p>
                   <p v-if="tunnelStatusMap[selectedDevice.device_id]?.network">{{ $t('devices.lifecycle.desc_connected_network', { network: tunnelStatusMap[selectedDevice.device_id]?.network?.toUpperCase() }) }}</p>
                   <p v-if="tunnelLanCidrs(selectedDevice).length">
@@ -136,8 +137,8 @@
               <div v-if="failedActiveTunnelJob(selectedDevice)?.tcp_retry_recommended">
                 <el-button :loading="preparingTunnelIds.has(selectedDevice.device_id)" @click="disableTcpAndRetry(selectedDevice)">{{ $t('app.settings.disable_tcp_retry') }}</el-button>
               </div>
-              <div v-else-if="failedActiveTunnelJob(selectedDevice)?.symmetric_nat_help_recommended">
-                <el-button @click="openSymmetricNatHelp">{{ $t('devices.message.view_network_help') }}</el-button>
+              <div v-if="showNetworkHelp(activeTunnelJobMap[selectedDevice.device_id])">
+                <el-button @click="openNetworkHelp">{{ $t('devices.message.connection_help') }}</el-button>
               </div>
 			  <div class="action-groups">
 				<div class="action-group">
@@ -231,7 +232,7 @@
                       class="action-tile"
                       :disabled="!isTunnelConnected(selectedDevice)"
                       :aria-label="`${$t('devices.detail.connection.windows_rdp')}. ${$t('devices.detail.connection.windows_rdp_tooltip')}`"
-                      @click="launchWindowsRdp(selectedDevice!)"
+                      @click="requestDesktopConnection(selectedDevice!, 'rdp')"
                     >
                       <img :src="mstscIcon" class="action-tile-icon" alt="" aria-hidden="true">
                       <span>{{ $t('devices.detail.connection.windows_rdp') }}</span>
@@ -251,7 +252,7 @@
                       class="action-tile"
                       :disabled="!isTunnelConnected(selectedDevice)"
                       :aria-label="`${$t('devices.detail.connection.p2premote_desktop')}. ${$t('devices.detail.connection.p2premote_desktop_tooltip')}`"
-                      @click="launchP2pRemoteDesktop(selectedDevice!)"
+                      @click="requestDesktopConnection(selectedDevice!, 'p2premote')"
                     >
                       <img :src="rustdeskTinyIcon" class="action-tile-icon" alt="" aria-hidden="true">
                       <span>{{ $t('devices.detail.connection.p2premote_desktop') }}</span>
@@ -371,6 +372,17 @@
       </section>
     </div>
 
+    <el-dialog v-model="headlessDialogVisible" :title="$t('devices.headless.title')" width="460px" :close-on-click-modal="false">
+      <p>{{ $t('devices.headless.body') }}</p>
+      <p class="headless-guidance">{{ $t('devices.headless.guidance') }}</p>
+      <el-checkbox v-model="headlessSkipDraft">{{ $t('devices.headless.skip') }}</el-checkbox>
+      <template #footer>
+        <el-button @click="openHelp(locale, 'remote-desktop#enable-services')">{{ $t('devices.headless.help') }}</el-button>
+        <el-button @click="headlessDialogVisible = false">{{ $t('common.cancel') }}</el-button>
+        <el-button type="primary" @click="confirmHeadlessConnection">{{ $t('devices.headless.continue') }}</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="aliasDialogVisible" :title="$t('devices.alias_dialog.title')" width="400px">
       <el-form :model="aliasForm" label-width="90px">
         <el-form-item :label="$t('devices.alias_dialog.label')">
@@ -443,11 +455,13 @@ import { useDeviceStore, type DeviceInfo } from '../stores/device'
 import { businessErrorMessage, errorMessage } from '../utils/errorMessage'
 import { copyTextToClipboard } from '../utils/clipboard'
 import { stopTunnelForRetry } from '../utils/tunnelRetry'
+import { openHelp } from '../utils/help'
+import { showCollisionHint, showNetworkHelp } from '../utils/tunnelGuidance'
 import type { AutoKeepStatus, TunnelJobStatus, TunnelLifecycleStatus } from '../types/api'
 import { useAuthStore } from '../stores/auth'
 import DevicePlatformIcon from '../components/DevicePlatformIcon.vue'
 import { useConnectingDots } from '../composables/useConnectingDots'
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 interface TunnelSpeedTestResult {
   latency_ms: number
@@ -465,6 +479,28 @@ interface TunnelInfo {
 }
 
 const deviceStore = useDeviceStore()
+const headlessDialogVisible = ref(false)
+const headlessSkipDraft = ref(false)
+let pendingDesktopConnection: { device: DeviceInfo; kind: 'rdp' | 'p2premote' } | null = null
+
+function requestDesktopConnection(device: DeviceInfo, kind: 'rdp' | 'p2premote') {
+  if (device.device_type.toLowerCase().includes('headless') && !deviceStore.skipHeadlessDesktopPrompt) {
+    pendingDesktopConnection = { device, kind }
+    headlessSkipDraft.value = false
+    headlessDialogVisible.value = true
+    return
+  }
+  void (kind === 'rdp' ? launchWindowsRdp(device) : launchP2pRemoteDesktop(device))
+}
+
+function confirmHeadlessConnection() {
+  const pending = pendingDesktopConnection
+  if (!pending) return
+  deviceStore.skipHeadlessDesktopPrompt = headlessSkipDraft.value
+  headlessDialogVisible.value = false
+  pendingDesktopConnection = null
+  void (pending.kind === 'rdp' ? launchWindowsRdp(pending.device) : launchP2pRemoteDesktop(pending.device))
+}
 const authStore = useAuthStore()
 const showLocalProcessActions = isTauriRuntime()
 const isLocalWindows = /Windows/i.test(navigator.userAgent)
@@ -477,6 +513,9 @@ const currentDeviceUUID = ref('')
 /// 告警条：本机不在设备列表且无法被远程连接，后台每分钟自动重试。
 const registrationError = ref('')
 const tunnelStatusMap = ref<Record<number, TunnelInfo>>({})
+const latencyProbeStarted = new Map<number, number>()
+const latencyProbeTime = ref(Date.now())
+let latencyProbeTimer: ReturnType<typeof window.setInterval> | null = null
 const activeTunnelJobMap = ref<Record<number, TunnelJobStatus>>({})
 const tunnelLifecycleMap = ref<Record<number, TunnelLifecycleStatus>>({})
 const autoKeepStatusMap = ref<Record<number, AutoKeepStatus>>({})
@@ -559,6 +598,7 @@ onMounted(async () => {
   autoRefreshTimer = window.setInterval(() => {
     void autoRefreshDevicesInForeground()
   }, 60_000)
+  latencyProbeTimer = window.setInterval(() => { latencyProbeTime.value = Date.now() }, 1000)
 
   window.addEventListener('focus', handleForegroundResume)
   document.addEventListener('visibilitychange', handleForegroundResume)
@@ -573,6 +613,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  if (latencyProbeTimer !== null) window.clearInterval(latencyProbeTimer)
   if (autoRefreshTimer !== null) {
     window.clearInterval(autoRefreshTimer)
     autoRefreshTimer = null
@@ -905,11 +946,12 @@ function tunnelVirtualIp(device: DeviceInfo | null): string {
   return tunnelStatusMap.value[device.device_id]?.virtual_ip || ''
 }
 
-/// 已连接时的心跳 RTT；心跳尚未回报时显示 —，与隧道状态页语义一致。
 function tunnelLatencyText(device: DeviceInfo | null): string {
   if (!device) return '—'
   const latency = tunnelStatusMap.value[device.device_id]?.latency_ms
-  return typeof latency === 'number' ? String(latency) : '—'
+  if (typeof latency === 'number') return `${latency} ms`
+  const elapsed = latencyProbeTime.value - (latencyProbeStarted.get(device.device_id) ?? latencyProbeTime.value)
+  return t(elapsed >= 10_000 ? 'devices.latency_unavailable' : 'devices.latency_probing')
 }
 
 const RUSTDESK_TINY_DEFAULT_PORT = 21121
@@ -1083,6 +1125,12 @@ function applyTunnelRuntimeStatus(runtime: any) {
       }
     }
     tunnelLifecycleMap.value = newLifecycleMap
+    for (const id of latencyProbeStarted.keys()) {
+      if (!newMap[id]?.virtual_ip) latencyProbeStarted.delete(id)
+    }
+    for (const [id, tunnel] of Object.entries(newMap)) {
+      if (tunnel.virtual_ip && !latencyProbeStarted.has(Number(id))) latencyProbeStarted.set(Number(id), Date.now())
+    }
     tunnelStatusMap.value = newMap
     if (Array.isArray(runtime?.auto_keep_statuses)) {
       const next: Record<number, AutoKeepStatus> = {}
@@ -1182,9 +1230,8 @@ async function disableTcpAndRetry(device: DeviceInfo) {
   await handleRetryTunnel(device, true)
 }
 
-const SYMMETRIC_NAT_HELP_URL = 'https://www.p2premote.top/zh/docs/improve-p2p-success'
-function openSymmetricNatHelp() {
-  void openExternal(SYMMETRIC_NAT_HELP_URL)
+function openNetworkHelp() {
+  void openHelp(locale.value, 'improve-p2p-success#reduce-nat')
 }
 
 async function startTunnelSilently(device: DeviceInfo) {
@@ -1396,6 +1443,7 @@ async function confirmDeleteDevice(device: DeviceInfo) {
 </script>
 
 <style scoped>
+.headless-guidance { margin: 12px 0; }
 .devices-page {
   height: calc(100% + 40px);
   min-height: 0;

@@ -334,6 +334,7 @@ async fn run_active_job(
     let mut last_target_nat = String::new();
     let mut last_network = String::new();
     let mut attempted_networks = Vec::new();
+    let mut network_help_available = false;
     for attempt in 1..=ACTIVE_TUNNEL_JOB_MAX_ATTEMPTS {
         last_attempt = attempt;
         if *cancel_rx.borrow() {
@@ -364,6 +365,8 @@ async fn run_active_job(
                 is_active: true,
                 tcp_retry_recommended: false,
                 symmetric_nat_help_recommended: false,
+                network_help_available,
+                port_collision: false,
                 peer_device_id,
                 peer_device_uuid: target_uuid_for_task.clone(),
                 state: TunnelJobState::Running,
@@ -471,6 +474,8 @@ async fn run_active_job(
                         is_active: true,
                         tcp_retry_recommended: false,
                         symmetric_nat_help_recommended: false,
+                        network_help_available: false,
+                        port_collision: false,
                         peer_device_id,
                         peer_device_uuid: target_uuid_for_task.clone(),
                         state: TunnelJobState::Succeeded,
@@ -544,6 +549,8 @@ async fn run_active_job(
         if !report.network.is_empty() {
             last_network = report.network;
         }
+        network_help_available |=
+            crate::traversal_policy::network_help_available(&last_code, &attempted_networks);
         if !retry_attempt(&last_code) {
             break;
         }
@@ -565,6 +572,8 @@ async fn run_active_job(
                             &last_source_nat,
                             &last_target_nat,
                         ),
+                    network_help_available,
+                    port_collision: false,
                     peer_device_id,
                     peer_device_uuid: target_uuid_for_task.clone(),
                     state: TunnelJobState::Waiting,
@@ -614,6 +623,8 @@ async fn run_active_job(
                 &last_source_nat,
                 &last_target_nat,
             ),
+            network_help_available,
+            port_collision: false,
             peer_device_id,
             peer_device_uuid: target_uuid_for_task,
             state: TunnelJobState::Failed,
@@ -649,6 +660,32 @@ async fn run_active_job(
             message: last_message,
         })
         .await;
+}
+
+fn update_port_collision(
+    shared: &Arc<Mutex<SharedRuntimeState>>,
+    peer: i64,
+    attempt: u8,
+    active: bool,
+) {
+    let status = {
+        let state = shared.lock();
+        state
+            .status
+            .active_tunnel_jobs
+            .iter()
+            .find(|job| {
+                job.peer_device_id == peer
+                    && job.attempt == attempt
+                    && job.state == TunnelJobState::Running
+                    && job.port_collision != active
+            })
+            .cloned()
+    };
+    if let Some(mut status) = status {
+        status.port_collision = active;
+        update_active_tunnel_job_status(shared, status);
+    }
 }
 
 pub(super) async fn start_wgvpn_active_with_notify(
@@ -803,12 +840,19 @@ pub(super) async fn start_wgvpn_active_with_notify(
     }
     let blocking_config = config.clone();
     let runtime_handle = tokio::runtime::Handle::current();
+    let progress_shared = shared.clone();
+    let observer: p2premote_punch::progress::UdpProbeObserver = Arc::new(move |active| {
+        update_port_collision(&progress_shared, peer_device_id, attempt, active);
+    });
     let mut start_handle = tokio::task::spawn_blocking(move || {
-        runtime_handle.block_on(wgvpn_flow::start_active_wgvpn(
-            &blocking_config,
-            peer_device_id,
-            punch_token,
-            Vec::new(),
+        runtime_handle.block_on(p2premote_punch::progress::observe_udp_probes(
+            observer,
+            wgvpn_flow::start_active_wgvpn(
+                &blocking_config,
+                peer_device_id,
+                punch_token,
+                Vec::new(),
+            ),
         ))
     });
     let mut approval_signal_received = false;
@@ -970,6 +1014,8 @@ pub(super) fn publish_active_tunnel_job_failed(
             is_active: true,
             tcp_retry_recommended: false,
             symmetric_nat_help_recommended: false,
+            network_help_available: false,
+            port_collision: false,
             peer_device_id,
             peer_device_uuid,
             state: TunnelJobState::Failed,
@@ -1017,6 +1063,8 @@ pub(super) fn publish_active_tunnel_job_cancelled(
             is_active: true,
             tcp_retry_recommended: false,
             symmetric_nat_help_recommended: false,
+            network_help_available: false,
+            port_collision: false,
             peer_device_id,
             peer_device_uuid,
             state: TunnelJobState::Cancelled,

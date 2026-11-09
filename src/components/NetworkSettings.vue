@@ -14,8 +14,9 @@
       <div class="save-status" role="status" aria-live="polite">
         <span v-if="saving">{{ t('app.settings.saving') }}</span>
         <span v-else-if="saveState === 'saved'" class="is-success">{{ t('app.settings.saved') }}</span>
-        <span v-else>{{ t('app.settings.connection_scope') }}</span>
       </div>
+      <p class="settings-hint">{{ t('app.settings.connection_scope') }}</p>
+      <el-button text type="primary" @click="openHelp(locale, 'advanced-usage#tunnel-options')">{{ t('app.settings.tunnel_help') }}</el-button>
     </template>
     <template v-else>
       <div class="settings-section-header">
@@ -49,12 +50,13 @@ import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { invoke } from '../runtime/bridge'
 import { errorMessage } from '../utils/errorMessage'
+import { openHelp } from '../utils/help'
 const props = defineProps<{ section: 'connection' | 'lan' }>()
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const loading = ref(false), loaded = ref(false), saving = ref(false), loadError = ref('')
 const saveState = ref<'idle' | 'saved'>('idle')
 let saveStateTimer: ReturnType<typeof window.setTimeout> | undefined
-const preferences = reactive({ prefer_ipv6: false, prefer_tcp: false })
+const preferences = reactive({ prefer_ipv6: true, prefer_tcp: false })
 const savingKey = ref<keyof typeof preferences | null>(null)
 let savedPreferences = { ...preferences }
 const lan = reactive({ enabled: false, cidrsText: '' })

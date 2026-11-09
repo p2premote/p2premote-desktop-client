@@ -53,6 +53,18 @@ pub fn symmetric_nat_help_recommended(error_code: &str, local_nat: &str, remote_
     ) && (local_nat.eq_ignore_ascii_case("symm") || remote_nat.eq_ignore_ascii_case("symm"))
 }
 
+pub fn network_help_available(code: &crate::error::ErrorCode, attempted: &[String]) -> bool {
+    matches!(
+        code,
+        ErrorCode::TraversalExecutionExhausted
+            | ErrorCode::TraversalPunchTimeout
+            | ErrorCode::TraversalPunchIoFailed
+            | ErrorCode::TraversalPunchFailed
+            | ErrorCode::TraversalCandidateSelectionNoCommonNetwork
+            | ErrorCode::TraversalCandidateSelectionNoUsableCandidate
+    ) || (*code == ErrorCode::ConnectionExecutionDeadlineExceeded && !attempted.is_empty())
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
@@ -155,6 +167,25 @@ pub async fn collect_evidence(ipv6: Option<bool>) -> Vec<NatEvidence> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn network_help_requires_a_traversal_failure_or_deadline_after_probing() {
+        assert!(network_help_available(
+            &ErrorCode::TraversalPunchTimeout,
+            &[]
+        ));
+        assert!(!network_help_available(
+            &ErrorCode::ConnectionApprovalDenied,
+            &[]
+        ));
+        assert!(!network_help_available(
+            &ErrorCode::ConnectionExecutionDeadlineExceeded,
+            &[]
+        ));
+        assert!(network_help_available(
+            &ErrorCode::ConnectionExecutionDeadlineExceeded,
+            &["udp4".into()],
+        ));
+    }
     #[test]
     fn shared_protocol_vectors_match_android() {
         #[derive(Deserialize)]
