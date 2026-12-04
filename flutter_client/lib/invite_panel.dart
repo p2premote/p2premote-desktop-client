@@ -148,7 +148,8 @@ class _InvitePanelState extends State<InvitePanel> {
         children: [
           if (busy) const LinearProgressIndicator(),
           if (error != null) ...[
-            Text(error!),
+            Text(error!,
+                style: TextStyle(color: Theme.of(context).colorScheme.error)),
             TextButton(
                 onPressed: busy ? null : load, child: Text(context.tr('重试'))),
           ],

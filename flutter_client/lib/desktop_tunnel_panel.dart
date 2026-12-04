@@ -109,13 +109,15 @@ class _DesktopTunnelPanelState extends State<DesktopTunnelPanel> {
                           crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
                             Text(context.tr('隧道状态'),
-                                style: const TextStyle(
-                                    fontSize: 22, fontWeight: FontWeight.w600)),
+                                style: desktopHeadingStyle(context, 22)),
                             StatusBadge('${all.length}', accent: true)
                           ]),
                       const SizedBox(height: 6),
                       Text(context.tr('当前建立和连接到本机的活动隧道'),
-                          style: Theme.of(context).textTheme.bodySmall),
+                          style: Theme.of(context)
+                              .textTheme
+                              .bodySmall
+                              ?.copyWith(fontSize: 13)),
                     ])),
                 OutlinedButton.icon(
                     onPressed: widget.busy ? null : widget.onRefresh,
@@ -155,6 +157,7 @@ class _DesktopTunnelPanelState extends State<DesktopTunnelPanel> {
   }
 
   Widget tunnel(BuildContext context, Map session) {
+    final palette = FluentPalette.of(context);
     final peer = widget.devices
         .where((d) => d['device_id'] == session['peer_device_id'])
         .firstOrNull;
@@ -170,8 +173,15 @@ class _DesktopTunnelPanelState extends State<DesktopTunnelPanel> {
         child:
             Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
-            DeviceAvatar(peer ?? {},
-                size: 40, connected: ready, connecting: recovering),
+            Container(
+                width: 42,
+                height: 42,
+                decoration: BoxDecoration(
+                    color: palette.accentLight,
+                    borderRadius: BorderRadius.circular(6)),
+                child: Center(
+                    child: SourceIcon('Monitor',
+                        size: 20, color: palette.accent))),
             const SizedBox(width: 12),
             Expanded(
                 child: Column(
@@ -194,25 +204,32 @@ class _DesktopTunnelPanelState extends State<DesktopTunnelPanel> {
                                 : ready
                                     ? '已连接'
                                     : '等待允许'),
-                            online: ready),
+                            color: ready ? palette.success : palette.warning,
+                            backgroundColor: palette.statusBackground(
+                                ready ? palette.success : palette.warning)),
                       ]),
                   const SizedBox(height: 8),
-                  Wrap(spacing: 16, runSpacing: 6, children: [
-                    if (session['role'] == 'passive' &&
-                        session['source_username'] != null)
-                      Text(context.tr('来自 {user}').replaceAll(
-                          '{user}', '${session['source_username']}')),
-                    Text(duration(context, session['connected_at'])),
-                    Text(
-                        '${context.tr('延迟')} ${session['latency_ms'] == null ? '—' : '${session['latency_ms']} ms'}'),
-                    Text(
-                        '↓ ${bytes(session['received_bytes'])} · ↑ ${bytes(session['transmitted_bytes'])}'),
-                  ]),
+                  DefaultTextStyle.merge(
+                      style: TextStyle(
+                          fontSize: 13,
+                          color: FluentPalette.of(context).secondary),
+                      child: Wrap(spacing: 16, runSpacing: 6, children: [
+                        if (session['role'] == 'passive' &&
+                            session['source_username'] != null)
+                          Text(context.tr('来自 {user}').replaceAll(
+                              '{user}', '${session['source_username']}')),
+                        Text(duration(context, session['connected_at'])),
+                        Text(
+                            '${context.tr('延迟')} ${session['latency_ms'] == null ? '—' : '${session['latency_ms']} ms'}'),
+                        Text(
+                            '↓ ${bytes(session['received_bytes'])} · ↑ ${bytes(session['transmitted_bytes'])}'),
+                      ])),
                   if (recovering || session['lifecycle_message'] != null)
                     Text(
                         '${session['lifecycle_message'] ?? context.tr('连续健康检查失败，正在等待网络恢复')}',
                         style: TextStyle(
-                            color: Theme.of(context).colorScheme.error)),
+                            fontSize: 13,
+                            color: FluentPalette.of(context).warning)),
                 ])),
             if (recovering && session['is_active'] == true)
               TextButton(
@@ -222,13 +239,16 @@ class _DesktopTunnelPanelState extends State<DesktopTunnelPanel> {
                 onPressed:
                     widget.busy ? null : () => widget.onDisconnect(session),
                 style: TextButton.styleFrom(
-                    foregroundColor: const Color(0xffc42b1c)),
+                    foregroundColor: Theme.of(context).colorScheme.error),
                 child: Text(context.tr('断开'))),
           ]),
           const SizedBox(height: 12),
           Align(
               alignment: Alignment.centerLeft,
               child: TextButton(
+                  style: TextButton.styleFrom(
+                      foregroundColor: FluentPalette.of(context).secondary,
+                      textStyle: Theme.of(context).textTheme.bodySmall),
                   onPressed: () => setState(() {
                         if (!expanded.add(key)) expanded.remove(key);
                       }),
@@ -269,9 +289,9 @@ class _DesktopTunnelPanelState extends State<DesktopTunnelPanel> {
         margin: const EdgeInsets.only(left: 56, top: 10),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         decoration: BoxDecoration(
-            color: Theme.of(context).scaffoldBackgroundColor,
-            borderRadius: BorderRadius.circular(6),
-            border: Border.all(color: Theme.of(context).dividerColor)),
+          color: FluentPalette.of(context).subtle,
+          borderRadius: BorderRadius.circular(6),
+        ),
         child: LayoutBuilder(
             builder: (context, constraints) =>
                 Wrap(spacing: 24, runSpacing: 8, children: [
@@ -291,7 +311,7 @@ class _DesktopTunnelPanelState extends State<DesktopTunnelPanel> {
                               child: SelectableText(entry.value,
                                   style: const TextStyle(
                                       fontSize: 12,
-                                      fontWeight: FontWeight.w600))),
+                                      fontWeight: FontWeight.w500))),
                           if (entry.value != '—' &&
                               [context.tr('对端虚拟 IP'), context.tr('本机虚拟 IP')]
                                   .contains(entry.key))

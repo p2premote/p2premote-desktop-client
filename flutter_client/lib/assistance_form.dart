@@ -123,12 +123,14 @@ class _AssistanceFormState extends State<AssistanceForm> {
           Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         ClientPanel(
             title: context.tr('邀请对方远程协助'),
+            titleStyle: desktopHeadingStyle(context, 20),
             padding: 24,
             child: InvitePanel(
                 bridge: widget.bridge,
                 status: widget.status.isEmpty ? null : widget.status)),
         ClientPanel(
             title: context.tr('连接对方电脑'),
+            titleStyle: desktopHeadingStyle(context, 20),
             padding: 24,
             child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -234,12 +236,18 @@ class _AssistanceFormState extends State<AssistanceForm> {
                   Text(
                       context
                           .tr(verifiedDevice == null ? '本机设备 · 等待协助' : '远程设备'),
-                      style: Theme.of(context).textTheme.bodySmall),
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          fontWeight: FontWeight.w600, letterSpacing: .36)),
                   Text(deviceDisplayName(device),
-                      style: Theme.of(context).textTheme.titleLarge),
+                      style: Theme.of(context)
+                          .textTheme
+                          .titleLarge
+                          ?.copyWith(letterSpacing: -.33)),
                   const SizedBox(height: 5),
                   Text(
-                      '${device['device_name'] ?? ''} · ${device['device_type'] ?? ''}')
+                      '${device['device_name'] ?? ''} · ${device['device_type'] ?? ''}',
+                      style:
+                          TextStyle(color: FluentPalette.of(context).secondary))
                 ])),
             if (running)
               TextButton(
@@ -254,7 +262,8 @@ class _AssistanceFormState extends State<AssistanceForm> {
       const SizedBox(height: 14),
       Container(
           padding: const EdgeInsets.all(14),
-          color: Theme.of(context).colorScheme.primary.withOpacity(.06),
+          color: FluentPalette.of(context)
+              .statusBackground(FluentPalette.of(context).accent),
           child:
               Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text(
@@ -265,12 +274,18 @@ class _AssistanceFormState extends State<AssistanceForm> {
                             ? '已准备好接受远程协助'
                             : '对方设备已验证'
                         : desktopJobStateLabel(job)),
-                style: const TextStyle(fontWeight: FontWeight.w600)),
+                style:
+                    const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
             const SizedBox(height: 4),
-            Text(job?['message']?.toString() ??
-                context.tr(verifiedDevice == null
-                    ? '将左侧邀请信息发送给可信任的人，对方验证后即可建立连接。'
-                    : '正在等待后台服务返回连接状态。')),
+            Text(
+                job?['message']?.toString() ??
+                    context.tr(verifiedDevice == null
+                        ? '将左侧邀请信息发送给可信任的人，对方验证后即可建立连接。'
+                        : '正在等待后台服务返回连接状态。'),
+                style: Theme.of(context)
+                    .textTheme
+                    .bodySmall
+                    ?.copyWith(fontSize: 13)),
           ])),
       if (verifiedDevice != null && address.isNotEmpty) ...[
         const SizedBox(height: 20),
@@ -370,7 +385,9 @@ class _AssistanceFormState extends State<AssistanceForm> {
             controller: password,
             obscureText: true,
             decoration: InputDecoration(labelText: context.tr('一次性密码'))),
-        if (error != null) Text(error!),
+        if (error != null)
+          Text(error!,
+              style: TextStyle(color: Theme.of(context).colorScheme.error)),
         if (busy) const LinearProgressIndicator(),
         const SizedBox(height: 16),
         FilledButton(

@@ -148,6 +148,8 @@ class ServiceAccessFormState extends State<ServiceAccessForm> {
           if (loaded) ...[
             const SizedBox(height: 14),
             DropdownButtonFormField<String>(
+                style: Theme.of(context).textTheme.bodyLarge,
+                dropdownColor: Theme.of(context).cardColor,
                 value: mode,
                 isExpanded: true,
                 decoration: InputDecoration(labelText: context.tr('访问模式')),

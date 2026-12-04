@@ -169,7 +169,10 @@ class _SettingsFormState extends State<SettingsForm> {
             mainAxisSize: MainAxisSize.min,
             children: [
               if (loading) const LinearProgressIndicator(),
-              if (error != null) Text(error!),
+              if (error != null)
+                Text(error!,
+                    style:
+                        TextStyle(color: Theme.of(context).colorScheme.error)),
               if (Platform.isAndroid)
                 TextButton(
                     onPressed: loading ? null : requestNotifications,
@@ -459,13 +462,15 @@ class _SettingsFormState extends State<SettingsForm> {
   Widget heading(String title, [String? description]) => Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text(context.tr(title),
-            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+        Text(context.tr(title), style: desktopHeadingStyle(context, 16)),
         if (description != null)
           Padding(
               padding: const EdgeInsets.only(top: 4),
               child: Text(context.tr(description),
-                  style: Theme.of(context).textTheme.bodySmall)),
+                  style: Theme.of(context)
+                      .textTheme
+                      .bodySmall
+                      ?.copyWith(fontSize: 13))),
       ]));
   Widget settingRow(String label, Widget control, {String? hint}) => Container(
       constraints: const BoxConstraints(minHeight: 56),
@@ -541,6 +546,8 @@ class _SettingsFormState extends State<SettingsForm> {
                                   width: double.infinity,
                                   child: TextButton(
                                       style: TextButton.styleFrom(
+                                          textStyle: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                                              fontWeight: FontWeight.w500),
                                           alignment: Alignment.centerLeft,
                                           foregroundColor: section == entry.key
                                               ? Theme.of(context)
@@ -553,15 +560,15 @@ class _SettingsFormState extends State<SettingsForm> {
                                               ? Theme.of(context)
                                                   .colorScheme
                                                   .primary
-                                                  .withOpacity(.08)
+                                                  .withOpacity(Theme.of(context).brightness == Brightness.dark
+                                                      ? .12
+                                                      : .08)
                                               : null),
                                       onPressed: () =>
                                           setState(() => section = entry.key),
                                       child: Padding(
-                                          padding: const EdgeInsets.symmetric(
-                                              vertical: 8),
-                                          child:
-                                              Text(context.tr(entry.value)))))
+                                          padding: const EdgeInsets.symmetric(vertical: 8),
+                                          child: Text(context.tr(entry.value)))))
                           ])),
                       const SizedBox(width: 16),
                       const VerticalDivider(),
@@ -588,6 +595,10 @@ class _SettingsFormState extends State<SettingsForm> {
                               SizedBox(
                                   width: 150,
                                   child: DropdownButtonFormField<String>(
+                                      dropdownColor:
+                                          Theme.of(context).cardColor,
+                                      style:
+                                          Theme.of(context).textTheme.bodyLarge,
                                       value: clientLocale.value.languageCode ==
                                               'en'
                                           ? 'en'
@@ -608,6 +619,10 @@ class _SettingsFormState extends State<SettingsForm> {
                               SizedBox(
                                   width: 150,
                                   child: DropdownButtonFormField<ThemeMode>(
+                                      dropdownColor:
+                                          Theme.of(context).cardColor,
+                                      style:
+                                          Theme.of(context).textTheme.bodyLarge,
                                       value: clientThemeMode.value,
                                       isExpanded: true,
                                       items: [
@@ -648,8 +663,8 @@ class _SettingsFormState extends State<SettingsForm> {
                                   : (value) => saveConnection(ipv6, value)),
                           if (saveMessage != null)
                             Text(saveMessage!,
-                                style:
-                                    const TextStyle(color: Color(0xff0f7b0f))),
+                                style: TextStyle(
+                                    color: FluentPalette.of(context).success)),
                           const SizedBox(height: 12),
                           Text(context.tr('自动保存，下次由本机建立隧道时生效。'),
                               style: Theme.of(context).textTheme.bodySmall),

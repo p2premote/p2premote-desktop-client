@@ -85,14 +85,15 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
             ? desktopJobStateLabel(job)
             : '未建立';
     final idle = state == '未建立';
+    final palette = FluentPalette.of(context);
     final stripColor = ready
-        ? const Color(0xff0f7b0f)
+        ? palette.success
         : session?['health_state'] == 'degraded'
-            ? const Color(0xff9d5d00)
+            ? palette.warning
             : job?['state'] == 'failed'
-                ? const Color(0xffc42b1c)
+                ? palette.danger
                 : idle
-                    ? const Color(0xff767676)
+                    ? palette.tertiary
                     : Theme.of(context).colorScheme.primary;
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Padding(
@@ -111,15 +112,20 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
                         Text(deviceDisplayName(device),
-                            style: const TextStyle(
-                                fontSize: 22, fontWeight: FontWeight.w600)),
+                            style: desktopHeadingStyle(context, 22)),
                         if (widget.local)
                           StatusBadge(context.tr('本机'), accent: true),
                         StatusBadge(
                             context
                                 .tr(device['status'] == 'online' ? '在线' : '离线'),
                             online: device['status'] == 'online'),
-                        if (ready) StatusBadge(context.tr('已连接'), online: true),
+                        if (ready)
+                          StatusBadge(context.tr('已连接'),
+                              color: Color.lerp(
+                                  palette.text, palette.success, .88),
+                              backgroundColor: palette.success.withOpacity(.12),
+                              borderColor: palette.success.withOpacity(.38),
+                              fontWeight: FontWeight.w600),
                       ]),
                   const SizedBox(height: 5),
                   Text(
@@ -153,9 +159,11 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
             foregroundDecoration: BoxDecoration(
                 border: Border(left: BorderSide(color: stripColor, width: 4))),
             decoration: BoxDecoration(
-                color: idle ? Colors.transparent : stripColor.withOpacity(.08),
+                color: idle
+                    ? Colors.transparent
+                    : palette.statusBackground(stripColor),
                 borderRadius: BorderRadius.circular(6),
-                border: Border.all(color: Theme.of(context).dividerColor)),
+                border: Border.all(color: palette.stroke)),
             child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Padding(
                   padding: const EdgeInsets.only(top: 5),
@@ -165,21 +173,25 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
                   child: idle
                       ? Row(children: [
                           Text(context.tr(state),
-                              style:
-                                  const TextStyle(fontWeight: FontWeight.w600)),
+                              style: const TextStyle(
+                                  fontSize: 16, fontWeight: FontWeight.w700)),
                           const SizedBox(width: 8),
                           Expanded(
                               child: Text(context.tr('尚未与该设备建立隧道'),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: Theme.of(context).textTheme.bodySmall))
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .bodySmall
+                                      ?.copyWith(fontSize: 13)))
                         ])
                       : Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                               Text(context.tr(state),
                                   style: const TextStyle(
-                                      fontWeight: FontWeight.w600)),
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w700)),
                               const SizedBox(height: 4),
                               Text(
                                   session != null
@@ -188,7 +200,10 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
                                           : '${context.tr('虚拟 IP')}：$address'
                                       : job?['message']?.toString() ??
                                           context.tr('尚未与该设备建立隧道'),
-                                  style: Theme.of(context).textTheme.bodySmall),
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .bodySmall
+                                      ?.copyWith(fontSize: 13)),
                               if (session?['latency_ms'] != null)
                                 Text(
                                     '${context.tr('延迟')}：${session!['latency_ms']} ms',
@@ -256,17 +271,23 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
                         children: [
                       Row(children: [
                         Text(context.tr('自动保持隧道'),
-                            style:
-                                const TextStyle(fontWeight: FontWeight.w600)),
+                            style: const TextStyle(
+                                fontSize: 16, fontWeight: FontWeight.w700)),
                         if (!widget.pro &&
                             widget.autoKeep?['enabled'] != true) ...[
                           const SizedBox(width: 8),
-                          const StatusBadge('Pro', accent: true)
+                          StatusBadge('Pro',
+                              color: palette.warning,
+                              backgroundColor:
+                                  palette.statusBackground(palette.warning))
                         ]
                       ]),
                       const SizedBox(height: 5),
                       Text(context.tr('断线后自动重连'),
-                          style: Theme.of(context).textTheme.bodySmall),
+                          style: Theme.of(context)
+                              .textTheme
+                              .bodySmall
+                              ?.copyWith(fontSize: 13)),
                       if (!widget.pro && widget.autoKeep?['enabled'] != true)
                         TextButton(
                             onPressed: widget.onMembership,
@@ -335,7 +356,9 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
             TextButton(
                 onPressed: () => setState(() => expanded = !expanded),
                 child: Row(children: [
-                  Text(context.tr(expanded ? '收起设备信息' : '更多设备信息')),
+                  Text(context.tr(expanded ? '收起设备信息' : '更多设备信息'),
+                      style: const TextStyle(
+                          fontSize: 13, fontWeight: FontWeight.w500)),
                   const SizedBox(width: 6),
                   AnimatedRotation(
                       turns: expanded ? .5 : 0,
@@ -367,11 +390,11 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
 }
 
 Widget sectionTitle(BuildContext context, String title) =>
-    Text(context.tr(title),
-        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600));
+    Text(context.tr(title), style: desktopHeadingStyle(context, 16));
 Widget groupLabel(BuildContext context, String title) => Text(context.tr(title),
     style: TextStyle(
         fontSize: 12,
+        letterSpacing: .36,
         fontWeight: FontWeight.w600,
         color: Theme.of(context).colorScheme.onSurfaceVariant));
 
@@ -390,47 +413,78 @@ class ActionTile extends StatelessWidget {
   final bool primary;
   @override
   Widget build(BuildContext context) {
-    final color = onTap == null
-        ? const Color(0xffa6a6a6)
-        : primary
-            ? Colors.white
-            : Theme.of(context).colorScheme.onSurface;
-    return FluentPressFeedback(
-        enabled: onTap != null,
-        child: SizedBox(
-            width: primary ? 320 : 280,
-            child: OutlinedButton(
-                onPressed: onTap,
-                style: OutlinedButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 14, vertical: 14),
-                    alignment: Alignment.centerLeft,
-                    backgroundColor: primary
-                        ? onTap == null
-                            ? Theme.of(context).disabledColor.withOpacity(.12)
-                            : Theme.of(context).colorScheme.primary
-                        : Theme.of(context).cardColor,
-                    foregroundColor: color,
-                    minimumSize: const Size(0, 56)),
-                child: Row(children: [
-                  if (icon != null) SourceIcon(icon!, size: 22, color: color),
-                  if (image != null)
-                    Opacity(
-                        opacity: onTap == null ? .45 : 1,
-                        child: Image.asset('assets/icons/$image',
-                            width: 24, height: 24)),
-                  const SizedBox(width: 12),
-                  Expanded(
-                      child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                        Text(label,
-                            style: TextStyle(color: color, fontSize: 14)),
-                        if (subtitle != null)
-                          Text(subtitle!,
-                              style: TextStyle(color: color, fontSize: 12)),
-                      ])),
-                ]))));
+    final palette = FluentPalette.of(context);
+    final color = primary ? palette.onAccent : palette.text;
+    return Opacity(
+        opacity: onTap == null ? .45 : 1,
+        child: FluentPressFeedback(
+            enabled: onTap != null,
+            child: SizedBox(
+                width: primary ? 320 : 280,
+                child: OutlinedButton(
+                    onPressed: onTap,
+                    style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 14, vertical: 14),
+                            alignment: Alignment.centerLeft,
+                            foregroundColor: color,
+                            minimumSize: const Size(0, 56))
+                        .copyWith(
+                            foregroundColor: MaterialStatePropertyAll(color),
+                            backgroundColor: MaterialStateProperty.resolveWith(
+                                (states) => primary
+                                    ? states.contains(MaterialState.pressed)
+                                        ? palette.accentPressed
+                                        : states.contains(MaterialState.hovered)
+                                            ? palette.accentHover
+                                            : palette.accent
+                                    : states.contains(MaterialState.pressed)
+                                        ? palette.pressed
+                                        : states.contains(MaterialState.hovered)
+                                            ? palette.hover
+                                            : palette.surface),
+                            side: MaterialStateProperty.resolveWith((states) =>
+                                BorderSide(
+                                    color: primary
+                                        ? states.contains(MaterialState.pressed)
+                                            ? palette.accentPressed
+                                            : states.contains(
+                                                    MaterialState.hovered)
+                                                ? palette.accentHover
+                                                : palette.accent
+                                        : states.contains(MaterialState.hovered)
+                                            ? palette.strokeStrong
+                                            : palette.stroke))),
+                    child: Row(children: [
+                      if (icon != null)
+                        SourceIcon(icon!, size: 22, color: color),
+                      if (image != null)
+                        Image.asset('assets/icons/$image',
+                            width: 24, height: 24),
+                      const SizedBox(width: 12),
+                      Expanded(
+                          child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                            Text(label,
+                                style: TextStyle(
+                                    color: color,
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w500,
+                                    height: 1.3)),
+                            if (subtitle != null)
+                              Text(subtitle!,
+                                  style: TextStyle(
+                                      color: primary
+                                          ? palette.onAccent
+                                          : palette.secondary,
+                                      fontFamily: desktopMonospace,
+                                      fontFamilyFallback:
+                                          desktopMonospaceFallback,
+                                      fontWeight: FontWeight.w400,
+                                      fontSize: 12)),
+                          ])),
+                    ])))));
   }
 }
 
@@ -454,13 +508,22 @@ class DeviceInformation extends StatelessWidget {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(item.key,
-                                style: Theme.of(context).textTheme.bodySmall),
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .bodySmall
+                                    ?.copyWith(letterSpacing: .48)),
                             const SizedBox(height: 5),
                             SelectableText(
                                 item.value.isEmpty
                                     ? context.tr('未设置')
                                     : item.value,
-                                style: const TextStyle(fontSize: 15)),
+                                style: item.key == context.tr('设备 UUID')
+                                    ? const TextStyle(
+                                        fontSize: 13,
+                                        fontFamily: desktopMonospace,
+                                        fontFamilyFallback:
+                                            desktopMonospaceFallback)
+                                    : const TextStyle(fontSize: 15)),
                           ]))),
           ]));
 }

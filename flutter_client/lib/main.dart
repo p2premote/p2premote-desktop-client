@@ -649,7 +649,10 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                         child: Text(context.tr('取消'))),
                     FilledButton(
                         style: FilledButton.styleFrom(
-                            backgroundColor: const Color(0xffc42b1c)),
+                            backgroundColor:
+                                Theme.of(context).colorScheme.error,
+                            foregroundColor:
+                                Theme.of(context).colorScheme.onError),
                         onPressed: submitting
                             ? null
                             : () async {
@@ -808,8 +811,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                           const ClientLogo(size: 42),
                           const SizedBox(height: 16),
                           Text(context.tr('正在准备运行环境'),
-                              style: const TextStyle(
-                                  fontSize: 24, fontWeight: FontWeight.w600)),
+                              style: desktopHeadingStyle(context, 24)),
                           const SizedBox(height: 8),
                           Text(
                               context.tr(startupError != null
@@ -839,25 +841,36 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                                                         .colorScheme
                                                         .error
                                                     : value == 1
-                                                        ? const Color(
-                                                            0xff67c23a)
-                                                        : const Color(
-                                                            0xff409eff),
-                                                backgroundColor: Theme.of(
+                                                        ? FluentPalette.of(
                                                                 context)
-                                                            .brightness ==
-                                                        Brightness.dark
-                                                    ? const Color(0xff414243)
-                                                    : const Color(
-                                                        0xffebeef5)))),
+                                                            .success
+                                                        : Theme.of(context)
+                                                            .colorScheme
+                                                            .primary,
+                                                backgroundColor:
+                                                    FluentPalette.of(context)
+                                                        .stroke))),
                                     const SizedBox(width: 8),
                                     SizedBox(
                                         width: 38,
-                                        child: Text('${(value * 100).round()}%',
-                                            style: TextStyle(
-                                                color: Theme.of(context)
-                                                    .colorScheme
-                                                    .onSurfaceVariant))),
+                                        child: startupError != null ||
+                                                value == 1
+                                            ? Icon(
+                                                startupError != null
+                                                    ? Icons.cancel
+                                                    : Icons.check_circle,
+                                                size: 16,
+                                                color: startupError != null
+                                                    ? FluentPalette.of(context)
+                                                        .danger
+                                                    : FluentPalette.of(context)
+                                                        .success)
+                                            : Text('${(value * 100).round()}%',
+                                                style: TextStyle(
+                                                    fontSize: 16,
+                                                    color: FluentPalette.of(
+                                                            context)
+                                                        .regular))),
                                   ])),
                           const SizedBox(height: 18),
                           if (startupError != null) ...[
@@ -876,23 +889,37 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
   }
 
   Widget connectionBanner() => Material(
-      color: Theme.of(context).brightness == Brightness.dark
-          ? const Color(0xff493a20)
-          : const Color(0xfffff4ce),
-      child: Padding(
+      color: Color.alphaBlend(
+          FluentPalette.of(context).warning.withOpacity(.12),
+          FluentPalette.of(context).surface),
+      child: Container(
+          decoration: BoxDecoration(
+              border: Border(
+                  bottom: BorderSide(
+                      color:
+                          FluentPalette.of(context).warning.withOpacity(.32)))),
           padding: const EdgeInsets.fromLTRB(20, 8, 12, 8),
-          child: Row(children: [
-            const Icon(Icons.info_outline, size: 16),
-            const SizedBox(width: 8),
-            Expanded(
-                child: Text(context.tr(!serviceConnected
-                    ? '后台服务连接已断开，正在重连…'
-                    : '网络连接已断开，正在恢复连接…'))),
-            if (!serviceConnected)
-              TextButton(
-                  onPressed: startWindowsEvents,
-                  child: Text(context.tr('重新检查'))),
-          ])));
+          child: DefaultTextStyle.merge(
+              style: const TextStyle(fontSize: 13),
+              child: Row(children: [
+                const Icon(Icons.info_outline, size: 16),
+                const SizedBox(width: 8),
+                Expanded(
+                    child: Text(context.tr(!serviceConnected
+                        ? '后台服务连接已断开，正在重连…'
+                        : '网络连接已断开，正在恢复连接…'))),
+                if (!serviceConnected)
+                  TextButton(
+                      style: TextButton.styleFrom(
+                          foregroundColor: FluentPalette.of(context).warning,
+                          textStyle: Theme.of(context)
+                              .textTheme
+                              .bodyMedium
+                              ?.copyWith(
+                                  fontSize: 13, fontWeight: FontWeight.w600)),
+                      onPressed: startWindowsEvents,
+                      child: Text(context.tr('重新检查'))),
+              ]))));
 
   @override
   Widget build(BuildContext context) => PopScope(
@@ -1127,8 +1154,11 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                           FluentCard(
                               child: Padding(
                                   padding: const EdgeInsets.all(16),
-                                  child:
-                                      SelectableText(error ?? refreshError!))),
+                                  child: SelectableText(error ?? refreshError!,
+                                      style: TextStyle(
+                                          color: Theme.of(context)
+                                              .colorScheme
+                                              .error)))),
                         if (status['logged_in'] != true) ...[
                           Column(children: [
                             const ClientLogo(size: 36),
@@ -1141,7 +1171,13 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                                           .textTheme
                                           .headlineSmall
                                           ?.copyWith(
-                                              fontWeight: FontWeight.w600)),
+                                              fontWeight: FontWeight.w600,
+                                              letterSpacing: desktop &&
+                                                      clientLocale.value
+                                                              .languageCode ==
+                                                          'en'
+                                                  ? -.24
+                                                  : null)),
                                   const SizedBox(height: 4),
                                   Text(
                                       context.tr(desktop
@@ -1149,7 +1185,9 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                                           : '手机端 P2P 连接客户端'),
                                       style: Theme.of(context)
                                           .textTheme
-                                          .bodySmall),
+                                          .bodySmall
+                                          ?.copyWith(
+                                              fontSize: desktop ? 14 : null)),
                                 ])
                           ]),
                           const SizedBox(height: 28),
@@ -1398,7 +1436,9 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
     return ListView(padding: const EdgeInsets.all(18), children: [
       SectionHeading(context.tr('连接'), subtitle: context.tr('手机端主动连接')),
       if (error != null || refreshError != null)
-        ClientPanel(child: SelectableText(error ?? refreshError!)),
+        ClientPanel(
+            child: SelectableText(error ?? refreshError!,
+                style: TextStyle(color: Theme.of(context).colorScheme.error))),
       ClientPanel(
           title: context.tr('目标设备'),
           child: InkWell(
@@ -1476,7 +1516,9 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
         FluentCard(
             child: Padding(
                 padding: const EdgeInsets.all(16),
-                child: SelectableText(error ?? refreshError!))),
+                child: SelectableText(error ?? refreshError!,
+                    style: TextStyle(
+                        color: Theme.of(context).colorScheme.error)))),
       if ((selected != null && mobileDeviceDetails) ||
           showMobileConnection) ...[
         Text(
@@ -1564,6 +1606,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
   }
 
   Widget deviceListTitle(Map<String, dynamic> item) {
+    final palette = FluentPalette.of(context);
     final session = sessionFor(item['device_id']);
     final connected = peerReady(item['device_id']);
     final latency = session?['latency_ms'] as num?;
@@ -1582,10 +1625,13 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
             child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
                 decoration: BoxDecoration(
-                    color: const Color(0xff0f7b0f).withOpacity(.08),
-                    borderRadius: BorderRadius.circular(4)),
+                    color: palette.success.withOpacity(.12),
+                    border: Border.all(color: palette.success.withOpacity(.34)),
+                    borderRadius: BorderRadius.circular(999)),
                 child: Row(mainAxisSize: MainAxisSize.min, children: [
-                  const SourceIcon('Link', size: 12, color: Color(0xff0f7b0f)),
+                  SourceIcon('Link',
+                      size: 12,
+                      color: Color.lerp(palette.text, palette.success, .88)),
                   const SizedBox(width: 3),
                   Flexible(
                       child: Text(
@@ -1594,17 +1640,43 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                               : '被动隧道已连接'),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                              fontSize: 11, color: Color(0xff0f7b0f)))),
+                          style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: Color.lerp(
+                                  palette.text, palette.success, .88)))),
                 ]))),
         const SizedBox(width: 8),
         StatusBadge(latency == null ? '—' : '${latency.round()} ms',
-            online: true,
-            color: latency != null && latency > 300
-                ? const Color(0xffc42b1c)
-                : latency != null && latency > 100
-                    ? const Color(0xff9d5d00)
-                    : const Color(0xff0f7b0f)),
+            fontWeight: FontWeight.w600,
+            color: Color.lerp(
+                palette.text,
+                latency != null && latency > 300
+                    ? palette.danger
+                    : latency != null && latency > 100
+                        ? palette.warning
+                        : palette.success,
+                latency != null && latency > 100 && latency <= 300 ? .82 : .88),
+            backgroundColor: (latency != null && latency > 300
+                    ? palette.danger
+                    : latency != null && latency > 100
+                        ? palette.warning
+                        : palette.success)
+                .withOpacity(latency != null && latency > 300
+                    ? .13
+                    : latency != null && latency > 100
+                        ? .15
+                        : .12),
+            borderColor: (latency != null && latency > 300
+                    ? palette.danger
+                    : latency != null && latency > 100
+                        ? palette.warning
+                        : palette.success)
+                .withOpacity(latency != null && latency > 300
+                    ? .42
+                    : latency != null && latency > 100
+                        ? .45
+                        : .34)),
       ],
       if (item['device_id'] == status['device_id']) ...[
         const SizedBox(width: 8),
@@ -1629,7 +1701,8 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                     color: Theme.of(context).cardColor,
                     boxShadow: clientCardShadow(Theme.of(context).brightness),
                     borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: Theme.of(context).dividerColor)),
+                    border:
+                        Border.all(color: FluentPalette.of(context).stroke)),
                 child: Column(children: [
                   Padding(
                       padding: const EdgeInsets.fromLTRB(18, 18, 18, 14),
@@ -1638,13 +1711,14 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                             child: Text.rich(TextSpan(children: [
                           TextSpan(
                               text: context.tr('我的设备'),
-                              style: const TextStyle(
-                                  fontSize: 22, fontWeight: FontWeight.w600)),
+                              style: desktopHeadingStyle(context, 22)),
                           TextSpan(
                               text:
                                   ' (${devices.where((d) => d['status'] == 'online').length}/${devices.length})',
-                              style: const TextStyle(
-                                  fontSize: 14, color: desktopAccent)),
+                              style: TextStyle(
+                                  fontSize: 14,
+                                  color:
+                                      Theme.of(context).colorScheme.primary)),
                         ]))),
                         OutlinedButton.icon(
                             onPressed: busy ? null : refresh,
@@ -1665,7 +1739,11 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                                           ? Theme.of(context)
                                               .colorScheme
                                               .primary
-                                              .withOpacity(.08)
+                                              .withOpacity(
+                                                  Theme.of(context).brightness ==
+                                                          Brightness.dark
+                                                      ? .12
+                                                      : .08)
                                           : Colors.transparent,
                                   borderRadius: BorderRadius.circular(6),
                                   child: InkWell(
@@ -1678,51 +1756,47 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                                       child: Padding(
                                           padding: const EdgeInsets.fromLTRB(
                                               12, 12, 12, 11),
-                                          child: Row(
-                                              crossAxisAlignment:
-                                                  CrossAxisAlignment.start,
-                                              children: [
-                                                DeviceAvatar(item,
-                                                    size: 24,
-                                                    plain: true,
-                                                    connected: peerReady(
-                                                        item['device_id']),
-                                                    connecting: jobFor(item[
-                                                                'device_id'])?[
+                                          child:
+                                              Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                                            DeviceAvatar(item,
+                                                size: 24,
+                                                plain: true,
+                                                connected: peerReady(
+                                                    item['device_id']),
+                                                connecting:
+                                                    jobFor(item['device_id'])?[
                                                             'state'] ==
                                                         'running'),
-                                                const SizedBox(width: 10),
-                                                Expanded(
-                                                    child: Column(
-                                                        crossAxisAlignment:
-                                                            CrossAxisAlignment
-                                                                .start,
-                                                        children: [
-                                                      deviceListTitle(item),
-                                                      const SizedBox(height: 4),
-                                                      Row(children: [
-                                                        Expanded(
-                                                            child: Text(
-                                                                '${item['system_version'] ?? item['device_type'] ?? ''}',
-                                                                maxLines: 1,
-                                                                overflow:
-                                                                    TextOverflow
-                                                                        .ellipsis,
-                                                                style: Theme.of(
-                                                                        context)
-                                                                    .textTheme
-                                                                    .bodySmall)),
-                                                        const SizedBox(
-                                                            width: 8),
-                                                        Text(
-                                                            '${item['lan_ip'] ?? '0.0.0.0'}',
+                                            const SizedBox(width: 10),
+                                            Expanded(
+                                                child: Column(
+                                                    crossAxisAlignment:
+                                                        CrossAxisAlignment
+                                                            .start,
+                                                    children: [
+                                                  deviceListTitle(item),
+                                                  const SizedBox(height: 4),
+                                                  Row(children: [
+                                                    Expanded(
+                                                        child: Text(
+                                                            '${item['system_version'] ?? item['device_type'] ?? ''}',
+                                                            maxLines: 1,
+                                                            overflow:
+                                                                TextOverflow
+                                                                    .ellipsis,
                                                             style: Theme.of(
                                                                     context)
                                                                 .textTheme
-                                                                .bodySmall)
-                                                      ]),
-                                                    ])),
-                                              ]))))),
+                                                                .bodySmall)),
+                                                    const SizedBox(width: 8),
+                                                    Text(
+                                                        '${item['lan_ip'] ?? '0.0.0.0'}',
+                                                        style: Theme.of(context)
+                                                            .textTheme
+                                                            .bodySmall)
+                                                  ]),
+                                                ])),
+                                          ]))))),
                         if (devices.isEmpty)
                           Padding(
                               padding: const EdgeInsets.all(20),
@@ -1746,7 +1820,11 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                         FluentCard(
                             child: Padding(
                                 padding: const EdgeInsets.all(16),
-                                child: SelectableText(error ?? refreshError!))),
+                                child: SelectableText(error ?? refreshError!,
+                                    style: TextStyle(
+                                        color: Theme.of(context)
+                                            .colorScheme
+                                            .error)))),
                       ...approvalCards(),
                       if (needsRegistration) registrationCard(),
                       if (device != null) ...[

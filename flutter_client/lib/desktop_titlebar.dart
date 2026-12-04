@@ -102,7 +102,7 @@ class DesktopTitlebar extends StatelessWidget implements PreferredSizeWidget {
       decoration: BoxDecoration(
           color: Theme.of(context).cardColor,
           border: Border(
-              bottom: BorderSide(color: Theme.of(context).dividerColor))),
+              bottom: BorderSide(color: FluentPalette.of(context).stroke))),
       child: Row(children: [
         Expanded(
             child: GestureDetector(
@@ -113,14 +113,12 @@ class DesktopTitlebar extends StatelessWidget implements PreferredSizeWidget {
                 onDoubleTap: Platform.isWindows
                     ? () => windowAction('ToggleMaximize')
                     : null,
-                child: const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 16),
+                child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
                     child: Row(children: [
-                      ClientLogo(size: 24),
-                      SizedBox(width: 6),
-                      Text('p2pRemote',
-                          style: TextStyle(
-                              fontSize: 14, fontWeight: FontWeight.w600))
+                      const ClientLogo(size: 24),
+                      const SizedBox(width: 6),
+                      Text('p2pRemote', style: desktopHeadingStyle(context, 14))
                     ])))),
         IconButton(
             tooltip: context.tr('使用帮助'),
@@ -157,14 +155,22 @@ class DesktopTitlebar extends StatelessWidget implements PreferredSizeWidget {
                             style: const TextStyle(fontSize: 13),
                             overflow: TextOverflow.ellipsis)),
                     const SizedBox(width: 6),
-                    Text(
-                        context.tr(user?['member_level'] == 'pro'
-                            ? 'Pro'
-                            : user?['is_pro'] == true
-                                ? 'Pro 试用'
-                                : 'Free'),
-                        style: const TextStyle(
-                            fontSize: 11, color: desktopAccent)),
+                    Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 5, vertical: 1),
+                        decoration: BoxDecoration(
+                            color: FluentPalette.of(context).accentLight,
+                            borderRadius: BorderRadius.circular(999)),
+                        child: Text(
+                            context.tr(user?['member_level'] == 'pro'
+                                ? 'Pro'
+                                : user?['is_pro'] == true
+                                    ? 'Pro 试用'
+                                    : 'Free'),
+                            style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: Theme.of(context).colorScheme.primary))),
                     const SizedBox(width: 4),
                     const Icon(Icons.keyboard_arrow_down, size: 14)
                   ]))),
@@ -209,19 +215,26 @@ class _WindowButton extends StatelessWidget {
                   shape:
                       MaterialStateProperty.all(const RoundedRectangleBorder()),
                   foregroundColor: MaterialStateProperty.resolveWith((states) =>
-                      close && states.contains(MaterialState.hovered)
-                          ? Colors.white
+                      close &&
+                              (states.contains(MaterialState.hovered) ||
+                                  states.contains(MaterialState.pressed))
+                          ? FluentPalette.of(context).onDanger
                           : Theme.of(context).colorScheme.onSurface),
-                  overlayColor: MaterialStateProperty.all(close
-                      ? const Color(0xffc42b1c)
-                      : Theme.of(context)
-                          .colorScheme
-                          .onSurface
-                          .withOpacity(.04))),
+                  overlayColor:
+                      MaterialStateProperty.resolveWith((states) => close
+                          ? states.contains(MaterialState.pressed)
+                              ? const Color(0xffb12419)
+                              : FluentPalette.of(context).danger
+                          : states.contains(MaterialState.pressed)
+                              ? FluentPalette.of(context).pressed
+                              : FluentPalette.of(context).hover)),
               child: Builder(
                   builder: (context) => CustomPaint(
                       size: const Size(12, 12),
-                      painter: _CaptionGlyph(glyph, DefaultTextStyle.of(context).style.color ?? Colors.black))))));
+                      painter: _CaptionGlyph(
+                          glyph,
+                          DefaultTextStyle.of(context).style.color ??
+                              Colors.black))))));
 }
 
 class _CaptionGlyph extends CustomPainter {

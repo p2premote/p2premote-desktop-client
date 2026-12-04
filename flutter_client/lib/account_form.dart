@@ -30,6 +30,7 @@ class _AccountFormState extends State<AccountForm> {
       captcha = TextEditingController();
   bool busy = false, showPassword = false, showConfirmation = false;
   String? message;
+  bool messageError = false;
   int seconds = 0;
   Timer? timer;
   late String captchaText = newCaptcha();
@@ -61,7 +62,10 @@ class _AccountFormState extends State<AccountForm> {
   Future<void> submit({bool sendCode = false}) async {
     if (sendCode) {
       if (!RegExp(r'^\S+@\S+\.\S+$').hasMatch(email.text.trim())) {
-        setState(() => message = context.tr('请输入有效邮箱'));
+        setState(() {
+          message = context.tr('请输入有效邮箱');
+          messageError = true;
+        });
         return;
       }
     } else if (!form.currentState!.validate()) {
@@ -70,6 +74,7 @@ class _AccountFormState extends State<AccountForm> {
     setState(() {
       busy = true;
       message = null;
+      messageError = false;
     });
     try {
       if (sendCode) {
@@ -113,7 +118,12 @@ class _AccountFormState extends State<AccountForm> {
         back();
       }
     } catch (failure) {
-      if (mounted) setState(() => message = failure.toString());
+      if (mounted) {
+        setState(() {
+          message = failure.toString();
+          messageError = true;
+        });
+      }
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -218,7 +228,8 @@ class _AccountFormState extends State<AccountForm> {
           width: 80,
           child: Padding(
               padding: const EdgeInsets.only(top: 12),
-              child: Text(context.tr(fieldLabel)))),
+              child: Text(context.tr(fieldLabel),
+                  style: Theme.of(context).textTheme.bodyLarge))),
       Expanded(child: input)
     ]);
   }
@@ -276,7 +287,11 @@ class _AccountFormState extends State<AccountForm> {
               if (message != null)
                 Padding(
                     padding: const EdgeInsets.only(bottom: 16),
-                    child: Text(message!)),
+                    child: Text(message!,
+                        style: TextStyle(
+                            color: messageError
+                                ? Theme.of(context).colorScheme.error
+                                : FluentPalette.of(context).success))),
               if (busy) const LinearProgressIndicator(),
               SizedBox(
                   height: 42,
@@ -300,15 +315,16 @@ class _AccountFormState extends State<AccountForm> {
                 if (!widget.reset) ...[
                   const ClientLogo(size: 36),
                   const SizedBox(height: 10),
-                  const Text('p2pRemote',
-                      style:
-                          TextStyle(fontSize: 24, fontWeight: FontWeight.w600)),
+                  Text('p2pRemote', style: desktopHeadingStyle(context, 24)),
                   const SizedBox(height: 4)
                 ],
                 Text(context.tr(widget.reset ? '重置密码' : '创建账号'),
                     style: widget.reset
                         ? Theme.of(context).textTheme.titleLarge
-                        : Theme.of(context).textTheme.bodyMedium),
+                        : Theme.of(context).textTheme.bodyMedium?.copyWith(
+                            color: Theme.of(context)
+                                .colorScheme
+                                .onSurfaceVariant)),
                 const SizedBox(height: 28),
                 fields,
               ])));

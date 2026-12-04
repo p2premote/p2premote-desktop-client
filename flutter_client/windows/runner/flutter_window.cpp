@@ -30,6 +30,14 @@ bool FlutterWindow::OnCreate() {
   }
 
   RECT frame = GetClientArea();
+  wchar_t theme[16] = L"system";
+  DWORD theme_size = sizeof(theme), light = 1, light_size = sizeof(light);
+  RegGetValueW(HKEY_CURRENT_USER, L"Software\\p2pRemote\\Flutter", L"Theme",
+      RRF_RT_REG_SZ, nullptr, theme, &theme_size);
+  RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+      L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &light, &light_size);
+  startup_dark_ = wcscmp(theme, L"dark") == 0 ||
+      (wcscmp(theme, L"system") == 0 && light == 0);
   const MARGINS shadow{1, 1, 1, 1};
   DwmExtendFrameIntoClientArea(GetHandle(), &shadow);
   Show();
@@ -222,6 +230,12 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  // Engine shutdown waits for Dart FFI calls to return. Wake the event reader
+  // before destroying the engine; the background service stays independent.
+  if (HMODULE bridge = GetModuleHandleW(L"p2premote_flutter.dll")) {
+    auto stop = reinterpret_cast<void (*)()>(GetProcAddress(bridge, "p2premote_events_stop"));
+    if (stop) stop();
+  }
   window_channel_ = nullptr;
   if (tray_registered_) {
     Shell_NotifyIconW(NIM_DELETE, &tray_icon_);
@@ -232,6 +246,11 @@ void FlutterWindow::OnDestroy() {
   }
 
   Win32Window::OnDestroy();
+}
+
+void FlutterWindow::QuitInterface() {
+  SetPropW(GetHandle(), L"p2pRemote.Closing", reinterpret_cast<HANDLE>(1));
+  DestroyWindow(GetHandle());
 }
 
 void FlutterWindow::RegisterTrayIcon() {
@@ -259,7 +278,7 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     PAINTSTRUCT paint;
     HDC dc = BeginPaint(hwnd, &paint);
     RECT area; GetClientRect(hwnd, &area);
-    HBRUSH background = CreateSolidBrush(RGB(243, 243, 243));
+    HBRUSH background = CreateSolidBrush(startup_dark_ ? RGB(32, 32, 32) : RGB(243, 243, 243));
     FillRect(dc, &area, background);
     DeleteObject(background);
     const UINT dpi = FlutterDesktopGetDpiForMonitor(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
@@ -267,8 +286,8 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     const int center = (area.right - area.left) / 2;
     const int top = (area.bottom - px(48) - px(240)) / 2 + px(48);
     RECT card{center - px(280), top, center + px(280), top + px(240)};
-    HBRUSH surface = CreateSolidBrush(RGB(252, 252, 252));
-    HPEN border = CreatePen(PS_SOLID, 1, RGB(228, 228, 228));
+    HBRUSH surface = CreateSolidBrush(startup_dark_ ? RGB(43, 43, 43) : RGB(252, 252, 252));
+    HPEN border = CreatePen(PS_SOLID, 1, startup_dark_ ? RGB(62, 62, 62) : RGB(237, 237, 237));
     auto old_brush = SelectObject(dc, surface);
     auto old_pen = SelectObject(dc, border);
     RoundRect(dc, card.left, card.top, card.right, card.bottom, px(16), px(16));
@@ -279,13 +298,13 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     DestroyIcon(icon);
     HFONT font = CreateFontW(-px(24), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
     auto old_font = SelectObject(dc, font);
-    SetBkMode(dc, TRANSPARENT); SetTextColor(dc, RGB(26, 26, 26));
+    SetBkMode(dc, TRANSPARENT); SetTextColor(dc, startup_dark_ ? RGB(245, 245, 245) : RGB(26, 26, 26));
     RECT title{card.left, top + px(92), card.right, top + px(128)};
     DrawTextW(dc, L"正在准备运行环境", -1, &title, DT_CENTER | DT_SINGLELINE);
     SelectObject(dc, old_font); DeleteObject(font);
     font = CreateFontW(-px(14), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
     old_font = SelectObject(dc, font);
-    SetTextColor(dc, RGB(91, 91, 91));
+    SetTextColor(dc, startup_dark_ ? RGB(199, 199, 199) : RGB(91, 91, 91));
     RECT subtitle{card.left, top + px(140), card.right, top + px(164)};
     DrawTextW(dc, L"正在启动客户端...", -1, &subtitle, DT_CENTER | DT_SINGLELINE);
     SelectObject(dc, old_font); DeleteObject(font);
@@ -316,7 +335,7 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
         std::make_unique<flutter::EncodableValue>(IsZoomed(hwnd) != FALSE));
   }
   if (message == WM_APP + 2) {
-    DestroyWindow(hwnd);
+    QuitInterface();
     return 0;
   }
   if (message == WM_APP + 3) {
@@ -350,7 +369,7 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
           point.x, point.y, 0, hwnd, nullptr);
       DestroyMenu(menu);
       if (selection == 1) ShowClient(hwnd);
-      if (selection == 2) DestroyWindow(hwnd);
+      if (selection == 2) QuitInterface();
     }
     return 0;
   }

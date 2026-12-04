@@ -79,7 +79,10 @@ class _AutoKeepFormState extends State<AutoKeepForm> {
             width: 420,
             child: Column(mainAxisSize: MainAxisSize.min, children: [
               if (loading) const LinearProgressIndicator(),
-              if (error != null) Text(error!),
+              if (error != null)
+                Text(error!,
+                    style:
+                        TextStyle(color: Theme.of(context).colorScheme.error)),
               SwitchListTile(
                 title: Text(context.tr('断线后自动重连')),
                 value: enabled,

@@ -32,6 +32,7 @@ class FlutterWindow : public Win32Window {
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> window_channel_;
   bool first_frame_rendered_ = false;
+  bool startup_dark_ = false;
   std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> first_frame_result_;
   NOTIFYICONDATAW tray_icon_{};
   bool tray_registered_ = false;
@@ -41,6 +42,7 @@ class FlutterWindow : public Win32Window {
   POINT resize_origin_{};
   UINT taskbar_created_ = RegisterWindowMessageW(L"TaskbarCreated");
   void RegisterTrayIcon();
+  void QuitInterface();
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_
