@@ -4,6 +4,8 @@
 
 Windows 的逐页对应、实时事件与启动流程见 [Windows 界面对照](../docs/flutter-windows-ui-parity.md)。Windows 使用持久 IPC 接收运行状态，设备资料每分钟刷新；后台服务断开时保留页面并显示重连提示。
 
+Web 管理复用同一套 Flutter 业务页面，通过 HTTP 和 WebSocket 连接 Rust 服务。浏览器支持安全码解锁、首次访问设置、访问范围管理和日志下载。实现与验收说明见 [Flutter Web 管理界面](../docs/flutter-web-migration.md)。
+
 ## 开发环境
 
 Windows 7 SP1 x64 发行目标使用 Flutter 3.19.6、Dart 3.3.4 和 Rust 1.77.2。Android JNI 使用 Rust 1.94.1 和 Android NDK 27.0.12077973。Android 最低系统版本为 Android 10，支持 arm64-v8a 和 x86_64。
@@ -56,6 +58,19 @@ macOS 在 Mac 主机执行 `FLUTTER=/path/to/flutter/bin/flutter bash build-maco
 
 `--unsigned` 用于测试包。正式构建去掉该参数，并配置 `APPLE_SIGNING_IDENTITY` 和 `APPLE_NOTARY_KEYCHAIN_PROFILE`，完成应用签名和公证。RustDeskTiny 使用仓库固定版本的两个架构产物，合并后随安装包部署。
 
+## Web 管理构建
+
+在仓库根目录指定 Flutter 3.19.6 后构建：
+
+```powershell
+$env:FLUTTER = 'C:\sdk\flutter\bin\flutter.bat'
+npm run build:web-admin
+```
+
+脚本使用 HTML 渲染器，生成 `flutter_client/build/web`，并整理到 `src-tauri/resources/web`。安装包从此目录复制 Web 资源。Windows、Linux、macOS 和无界面 Linux / Docker 的构建入口均已接入；已有产物可通过 `P2PREMOTE_SKIP_WEB_BUILD=1` 复用。
+
+关闭桌面界面后，Rust 服务仍提供 `http://127.0.0.1:48083`。浏览器管理的是服务所在主机，原生窗口、托盘和远程桌面程序启动由桌面客户端提供。
+
 ## 自测试
 
 Windows 测试使用 `测试环境.md` 中的 `win10-2` 虚拟机，包括 Flutter 静态分析、界面测试、Rust 桥接测试、程序运行和安装升级。本机负责构建、打包和远程调度。Android 的 JVM 测试和本机模拟器测试可继续在本机执行。
@@ -95,7 +110,9 @@ flutter test integration_test/android_tunnel_test.dart -d emulator-5554 --dart-d
 
 ## 验证结果与待验证事项
 
-Windows 验证使用 `win10-2`（Windows 10 LTSC，build 17763）。Flutter 分析无问题，50 项界面测试通过，覆盖中英文邀请复制和粘贴、取消任务、失败重试、桌面启动注册刷新、远程桌面能力判断、工作区切换、通知去重与审批定位、弹窗草稿、启动重试、实时断线恢复，以及窗口边缘指针捕获。原生桌面版 1.12.4 覆盖升级到 Flutter 1.14.1 后，账号、设备身份和启动偏好保留，服务重启后恢复自动登录。Rust 桥接已验证两种语言的邀请解析、自启动切换、日志导出、事件读取取消及服务重启恢复。无边框窗口已验证标题栏拖动、最大化、最小化、托盘恢复和边缘缩放。
+Windows 验证使用 `win10-2`（Windows 10 LTSC，build 17763）。Flutter 分析无问题，55 项界面与资源测试通过，覆盖中英文邀请复制和粘贴、取消任务、失败重试、桌面启动注册刷新、远程桌面能力判断、工作区切换、通知去重与审批定位、弹窗草稿、启动重试、实时断线恢复、窗口边缘指针捕获、SVG 图标解码和 125% 缩放布局。原生桌面版 1.12.4 覆盖升级到 Flutter 1.14.1 后，账号、设备身份和启动偏好保留，服务重启后恢复自动登录。Rust 桥接已验证两种语言的邀请解析、自启动切换、日志导出、事件读取取消及服务重启恢复。无边框窗口已验证标题栏拖动、最大化、最小化、托盘恢复和边缘缩放。
+
+完整 Web 页面已在 `win10-2` 的浏览器和 Win7 SP1 的 Firefox 115.46 ESR 中验证。浏览器测试覆盖解锁、设备列表、页面切换、偏好保存、主题恢复、日志 ZIP 下载、修改安全码、锁定和实时事件。首次本地使用在真实 Rust 服务上验证；首次信任界面的确认与请求参数通过模拟认证端点验证。Rust Web 管理模块的 17 项测试通过。Web 真实建连、健康检查和断开测试按要求跳过。
 
 普通 Windows 包与 Win7 目标包已在 `win10-2` 上完成双向覆盖安装。每次安装后加载对应的 Rust 桥接 DLL，账号和设备身份保持不变。安装器移除另一目标的 RustDeskTiny 服务和主程序，只保留当前目标的远程桌面组件。此项验证覆盖安装包组装和升级行为，Win7 兼容性仍需在 Win7 SP1 上验收。
 

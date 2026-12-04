@@ -1,4 +1,6 @@
-import 'dart:io';
+import 'client_platform.dart';
+import 'package:flutter/foundation.dart';
+import 'web_host.dart';
 import 'package:flutter/material.dart';
 import 'client_bridge.dart';
 import 'client_style.dart';
@@ -29,11 +31,18 @@ class _SettingsFormState extends State<SettingsForm> {
   final cidrs = TextEditingController();
   final serviceKey = GlobalKey<ServiceAccessFormState>();
   bool savedLan = false;
-  String savedCidrs = '', version = '';
+  String savedCidrs = '',
+      version = kIsWeb
+          ? const String.fromEnvironment('P2PREMOTE_CLIENT_VERSION',
+              defaultValue: '1.14.1')
+          : '';
   String? saveMessage;
   bool get lanDirty => lan != savedLan || cidrs.text != savedCidrs;
   bool get desktop =>
-      Platform.isWindows || Platform.isMacOS || Platform.isLinux;
+      kIsWeb ||
+      ClientPlatform.isWindows ||
+      ClientPlatform.isMacOS ||
+      ClientPlatform.isLinux;
 
   @override
   void initState() {
@@ -54,8 +63,10 @@ class _SettingsFormState extends State<SettingsForm> {
       Map? access;
       if (desktop) {
         access = await widget.bridge.value('GetWgvpnLanAccessConfig') as Map;
-        backgroundService =
-            await widget.bridge.value('GetBackgroundService') as Map;
+        if (!kIsWeb) {
+          backgroundService =
+              await widget.bridge.value('GetBackgroundService') as Map;
+        }
         final loginPreferences =
             await widget.bridge.value('GetLoginPreferences') as Map;
         autoStart = loginPreferences['auto_start'] == true;
@@ -74,7 +85,7 @@ class _SettingsFormState extends State<SettingsForm> {
     } finally {
       if (mounted) setState(() => loading = false);
     }
-    if (Platform.isWindows) {
+    if (ClientPlatform.isWindows) {
       try {
         final current = await desktopWindow.invokeMethod<String>('GetVersion');
         if (mounted) setState(() => version = current?.split('+').first ?? '');
@@ -173,7 +184,7 @@ class _SettingsFormState extends State<SettingsForm> {
                 Text(error!,
                     style:
                         TextStyle(color: Theme.of(context).colorScheme.error)),
-              if (Platform.isAndroid)
+              if (ClientPlatform.isAndroid)
                 TextButton(
                     onPressed: loading ? null : requestNotifications,
                     child: Text(context.tr('启用连接通知'))),
@@ -341,6 +352,7 @@ class _SettingsFormState extends State<SettingsForm> {
         value == 'en' ? const Locale('en') : const Locale('zh', 'CN');
     try {
       await widget.bridge.command('SetLocale', {'locale': value});
+      if (kIsWeb) await saveUiPreferences();
     } catch (failure) {
       clientLocale.value = previous;
       if (mounted) setState(() => error = failure.toString());
@@ -360,10 +372,10 @@ class _SettingsFormState extends State<SettingsForm> {
 
   Future<void> external(String url) async {
     try {
-      if (Platform.isWindows) {
+      if (ClientPlatform.isWindows) {
         await desktopWindow.invokeMethod<void>('OpenExternal', url);
       } else {
-        await Process.start(Platform.isMacOS ? 'open' : 'xdg-open', [url]);
+        await openClientUrl(url);
       }
     } catch (failure) {
       if (mounted) setState(() => error = failure.toString());
@@ -508,7 +520,8 @@ class _SettingsFormState extends State<SettingsForm> {
       2: '局域网访问',
       3: '安全',
       if (widget.loggedIn) 4: '账户与产品',
-      5: '关于与支持'
+      5: '关于与支持',
+      if (kIsWeb) 6: 'Web 管理',
     };
     return PopScope(
         canPop: false,
@@ -582,7 +595,7 @@ class _SettingsFormState extends State<SettingsForm> {
                               title: Text(context.tr('登录系统时启动 p2pRemote')),
                               value: autoStart,
                               onChanged: loading ? null : setAutoStart),
-                          if (Platform.isMacOS)
+                          if (ClientPlatform.isMacOS)
                             settingRow(
                                 '允许后台网络服务运行',
                                 Switch(
@@ -746,14 +759,17 @@ class _SettingsFormState extends State<SettingsForm> {
                                   'https://github.com/p2premote/p2premote-desktop-client')),
                           actionRow(
                               '打包并导出日志',
-                              Platform.isWindows
-                                  ? () =>
-                                      exportWindowsLogs(context, widget.bridge)
-                                  : () => showClientDialog<void>(
-                                      context: context,
-                                      builder: (_) => LogExportForm(
-                                          bridge: widget.bridge))),
+                              kIsWeb
+                                  ? () => widget.bridge.command('ExportLogs')
+                                  : ClientPlatform.isWindows
+                                      ? () => exportWindowsLogs(
+                                          context, widget.bridge)
+                                      : () => showClientDialog<void>(
+                                          context: context,
+                                          builder: (_) => LogExportForm(
+                                              bridge: widget.bridge))),
                         ]),
+                        if (kIsWeb) scrollSection([const WebAdminSettings()]),
                       ])),
                     ])),
               ])),

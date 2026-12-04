@@ -38,6 +38,7 @@ if [[ ! "$git_commit" =~ ^[0-9a-f]{6}$ ]]; then
   exit 1
 fi
 artifact_version="${version}-${git_commit}"
+node "$repo_dir/scripts/build-flutter-web.mjs"
 
 # RustDeskTiny deb 不进 git：本地已有直接复用，缺失时（CI）按钉版自动下载。
 # 容器内 repack-linux-gui-deb.sh 会通过 workspace 挂载读到它。
@@ -59,6 +60,7 @@ fi
 docker_env=(
   -e P2PREMOTE_CLIENT_VERSION="$artifact_version"
   -e P2PREMOTE_PREBUILT_RESOURCES=1
+  -e P2PREMOTE_SKIP_WEB_BUILD=1
   -e CARGO_NET_GIT_FETCH_WITH_CLI=true
   -e TAURI_TRAY=appindicator
   -e CARGO_TARGET_DIR="$cargo_target_dir"

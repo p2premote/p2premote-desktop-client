@@ -1,4 +1,4 @@
-import 'dart:io';
+import 'client_platform.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -600,6 +600,7 @@ class SourceIcon extends StatelessWidget {
   @override
   Widget build(BuildContext context) =>
       SvgPicture.asset('assets/icons/$name.svg',
+          excludeFromSemantics: true,
           width: size,
           height: size,
           colorFilter: ColorFilter.mode(
@@ -643,7 +644,7 @@ class FluentCard extends StatelessWidget {
   final EdgeInsetsGeometry? margin;
   @override
   Widget build(BuildContext context) {
-    if (Platform.isAndroid || Platform.isIOS) {
+    if (ClientPlatform.isAndroid || ClientPlatform.isIOS) {
       return Card(margin: margin, child: child);
     }
     return Container(
@@ -764,73 +765,87 @@ class _WorkspaceNavigationState extends State<WorkspaceNavigation> {
           for (var index = 0; index < labels.length; index++)
             Padding(
                 padding: const EdgeInsets.only(bottom: 4),
-                child: Tooltip(
-                    message: context.tr(labels[index]),
-                    child: FluentInteractiveSurface(
-                        color: widget.selected == index
-                            ? FluentPalette.of(context).accentLight
-                            : Colors.transparent,
-                        borderRadius: BorderRadius.circular(6),
-                        child: InkWell(
-                            hoverDuration: clientMotionDuration(context, 120),
+                child: Semantics(
+                    button: true,
+                    selected: widget.selected == index,
+                    label: context.tr(labels[index]),
+                    excludeSemantics: true,
+                    onTap: () =>
+                        (widget.onKeyboardSelect ?? widget.onSelect)(index),
+                    child: Tooltip(
+                        message: context.tr(labels[index]),
+                        child: FluentInteractiveSurface(
+                            color: widget.selected == index
+                                ? FluentPalette.of(context).accentLight
+                                : Colors.transparent,
                             borderRadius: BorderRadius.circular(6),
-                            onTapDown: (_) => pointerSelection = true,
-                            onTapCancel: () => pointerSelection = false,
-                            onTap: () {
-                              final action = pointerSelection
-                                  ? widget.onSelect
-                                  : widget.onKeyboardSelect ?? widget.onSelect;
-                              pointerSelection = false;
-                              action(index);
-                            },
-                            child: SizedBox(
-                                height: 40,
-                                child: Row(children: [
-                                  Container(
-                                      width: 3,
-                                      height: 18,
-                                      decoration: BoxDecoration(
+                            child: InkWell(
+                                hoverDuration:
+                                    clientMotionDuration(context, 120),
+                                borderRadius: BorderRadius.circular(6),
+                                onTapDown: (_) => pointerSelection = true,
+                                onTapCancel: () => pointerSelection = false,
+                                onTap: () {
+                                  final action = pointerSelection
+                                      ? widget.onSelect
+                                      : widget.onKeyboardSelect ??
+                                          widget.onSelect;
+                                  pointerSelection = false;
+                                  action(index);
+                                },
+                                child: SizedBox(
+                                    height: 40,
+                                    child: Row(children: [
+                                      Container(
+                                          width: 3,
+                                          height: 18,
+                                          decoration: BoxDecoration(
+                                              color: widget.selected == index
+                                                  ? theme.colorScheme.primary
+                                                  : Colors.transparent,
+                                              borderRadius:
+                                                  BorderRadius.circular(3))),
+                                      const SizedBox(width: 11),
+                                      SourceIcon(icons[index],
+                                          size: 20,
                                           color: widget.selected == index
                                               ? theme.colorScheme.primary
-                                              : Colors.transparent,
-                                          borderRadius:
-                                              BorderRadius.circular(3))),
-                                  const SizedBox(width: 11),
-                                  SourceIcon(icons[index],
-                                      size: 20,
-                                      color: widget.selected == index
-                                          ? theme.colorScheme.primary
-                                          : theme.colorScheme.onSurfaceVariant),
-                                  AnimatedContainer(
-                                      width: collapsed ? 0 : 12,
-                                      duration:
-                                          clientMotionDuration(context, 220),
-                                      curve: fluentStandard),
-                                  Flexible(
-                                      child: AnimatedSwitcher(
+                                              : theme.colorScheme
+                                                  .onSurfaceVariant),
+                                      AnimatedContainer(
+                                          width: collapsed ? 0 : 12,
                                           duration: clientMotionDuration(
-                                              context, 120),
-                                          child: collapsed
-                                              ? const SizedBox.shrink()
-                                              : Text(context.tr(labels[index]),
-                                                  maxLines: 1,
-                                                  overflow:
-                                                      TextOverflow.ellipsis,
-                                                  style: TextStyle(
-                                                      fontSize: 14,
-                                                      color: widget
-                                                                  .selected ==
-                                                              index
-                                                          ? theme.colorScheme
-                                                              .primary
-                                                          : theme.colorScheme
-                                                              .onSurfaceVariant,
-                                                      fontWeight:
-                                                          widget.selected ==
+                                              context, 220),
+                                          curve: fluentStandard),
+                                      Flexible(
+                                          child: AnimatedSwitcher(
+                                              duration: clientMotionDuration(
+                                                  context, 120),
+                                              child: collapsed
+                                                  ? const SizedBox.shrink()
+                                                  : Text(
+                                                      context.tr(labels[index]),
+                                                      maxLines: 1,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style: TextStyle(
+                                                          fontSize: 14,
+                                                          color: widget
+                                                                      .selected ==
                                                                   index
-                                                              ? FontWeight.w600
-                                                              : null)))),
-                                ])))))),
+                                                              ? theme
+                                                                  .colorScheme
+                                                                  .primary
+                                                              : theme
+                                                                  .colorScheme
+                                                                  .onSurfaceVariant,
+                                                          fontWeight:
+                                                              widget.selected ==
+                                                                      index
+                                                                  ? FontWeight
+                                                                      .w600
+                                                                  : null)))),
+                                    ]))))))),
           const Spacer(),
           const Divider(),
           Tooltip(

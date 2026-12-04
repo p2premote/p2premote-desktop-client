@@ -253,7 +253,10 @@ elif [[ "$unsigned" == 0 ]]; then
   exit 1
 fi
 
-(cd "$repo_dir" && npm ci && npm run build)
+if [[ "$flutter_client" != 1 ]]; then
+  (cd "$repo_dir" && npm ci && npm run build)
+fi
+node "$repo_dir/scripts/build-flutter-web.mjs"
 if [[ "$flutter_client" == 1 ]]; then
   (
     cd "$repo_dir/flutter_client"
@@ -267,7 +270,7 @@ if [[ "$flutter_client" == 1 ]]; then
     cp "$resources_dir/$artifact" "$bundle_resources/"
   done
   mkdir -p "$bundle_resources/web"
-  cp -a "$repo_dir/dist/." "$bundle_resources/web/"
+  cp -a "$resources_dir/web/." "$bundle_resources/web/"
   lipo -create "$build_dir/x86_64/libp2premote_flutter.dylib" \
     "$build_dir/arm64/libp2premote_flutter.dylib" \
     -output "$app_path/Contents/MacOS/libp2premote_flutter.dylib"

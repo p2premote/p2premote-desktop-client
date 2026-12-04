@@ -1295,6 +1295,14 @@ async fn handle_web_command(
     state: &WebAdminState,
 ) -> Result<serde_json::Value, crate::control::CommandFailure> {
     match command {
+        "flutter_command" => {
+            let data: Data = command_args(args)?;
+            if !flutter_web_command_allowed(&data) {
+                return Err("unsupported browser command".to_string().into());
+            }
+            let response = dispatch_web_data(data, state).await?;
+            serde_json::to_value(response).map_err(|error| error.to_string().into())
+        }
         "check_required_client_files" => Ok(serde_json::json!([])),
         "ensure_background_service_session" | "get_service_status" => Ok(web_status_value(state)),
         "listen_service_events" => Ok(serde_json::json!(true)),
@@ -1665,6 +1673,54 @@ async fn handle_web_command(
     }
 }
 
+fn flutter_web_command_allowed(data: &Data) -> bool {
+    matches!(
+        data,
+        Data::Status
+            | Data::RegisterDevice
+            | Data::RefreshTunnelStatus
+            | Data::GetDeviceList
+            | Data::UpdateDeviceAlias { .. }
+            | Data::DeleteDevice { .. }
+            | Data::WakeDevice { .. }
+            | Data::SetDevicePassword { .. }
+            | Data::GenerateConnectCode { .. }
+            | Data::GetAutoKeepStatuses
+            | Data::SetAutoKeep { .. }
+            | Data::Login { .. }
+            | Data::Logout
+            | Data::RegisterByEmailCode { .. }
+            | Data::SendVerificationCode { .. }
+            | Data::ResetPasswordByEmailCode { .. }
+            | Data::CheckUpdate { .. }
+            | Data::TryAutoLogin
+            | Data::ResumeSavedSession { .. }
+            | Data::GetUserProfile
+            | Data::GetInviteInfo
+            | Data::SaveLoginSettings { .. }
+            | Data::GetSavedLogin
+            | Data::GetLoginPreferences
+            | Data::SetAutoStartConfig { .. }
+            | Data::SetLocale { .. }
+            | Data::GetWgvpnLanAccessConfig
+            | Data::GetServiceAccessPolicy
+            | Data::SaveServiceAccessPolicy { .. }
+            | Data::GetConnectionPreferences
+            | Data::SaveConnectionPreferences { .. }
+            | Data::SaveWgvpnLanAccessConfig { .. }
+            | Data::StartActiveTunnelJob { .. }
+            | Data::StartAnonymousActiveTunnelJob { .. }
+            | Data::StopActiveTunnelJob { .. }
+            | Data::StopActiveTunnel { .. }
+            | Data::DisconnectActiveTunnel { .. }
+            | Data::StopTunnel { .. }
+            | Data::TestTunnelSpeed { .. }
+            | Data::ApproveInboundTunnel { .. }
+            | Data::RejectInboundTunnel { .. }
+            | Data::AcknowledgeDeviceIdentityNotification
+    )
+}
+
 async fn dispatch_web_data(
     data: Data,
     state: &WebAdminState,
@@ -1924,6 +1980,26 @@ mod coverage_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn flutter_transport_accepts_ui_commands_and_rejects_process_control() {
+        assert!(super::flutter_web_command_allowed(
+            &crate::control::Data::Status
+        ));
+        assert!(super::flutter_web_command_allowed(
+            &crate::control::Data::SaveConnectionPreferences {
+                prefer_ipv6: true,
+                prefer_tcp: false,
+            }
+        ));
+        assert!(!super::flutter_web_command_allowed(
+            &crate::control::Data::ShutdownGracefully
+        ));
+        assert!(!super::flutter_web_command_allowed(
+            &crate::control::Data::Handshake {
+                secret: String::new(),
+            }
+        ));
+    }
     use super::*;
     use axum::http::{HeaderMap, HeaderValue};
 

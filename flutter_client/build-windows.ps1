@@ -45,12 +45,9 @@ try {
     foreach ($asset in @('p2premote-wg.dll', 'wintun.dll', '.p2premote_default.json')) {
         Copy-Item -LiteralPath "$repository\src-tauri\resources\$asset" -Destination $resources
     }
-    if (!(Test-Path -LiteralPath "$repository\dist\index.html")) {
-        & npm ci
-        if ($LASTEXITCODE -ne 0) { throw 'Web dependencies installation failed' }
-        & npm run build
-        if ($LASTEXITCODE -ne 0) { throw 'Web management build failed' }
-    }
-    Copy-Item -Path "$repository\dist\*" -Destination "$resources\web" -Recurse -Force
+    $env:FLUTTER = $Flutter
+    & node (Join-Path $repository 'scripts\build-flutter-web.mjs')
+    if ($LASTEXITCODE -ne 0) { throw 'Flutter Web management build failed' }
+    Copy-Item -Path "$repository\src-tauri\resources\web\*" -Destination "$resources\web" -Recurse -Force
     Write-Output $output
 } finally { Pop-Location }

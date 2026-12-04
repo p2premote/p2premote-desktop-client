@@ -18,7 +18,7 @@ stage_linux_prefix() {
   cp "$app_dir/src-tauri/resources/.p2premote_default.json" "$root/resources/.p2premote_default.json"
   cp "$app_dir/packaging/linux/common/configure-installation.sh" "$root/resources/configure-installation"
   cp "$app_dir/packaging/linux/common/configure-kysec.sh" "$root/resources/configure-kysec"
-  cp -a "$app_dir/dist/." "$root/resources/web/"
+  cp -a "$app_dir/src-tauri/resources/web/." "$root/resources/web/"
   cp "$app_dir/packaging/linux/common/p2premote-service.service" "$root/p2premote-service.service"
   cp "$app_dir/packaging/linux/common/p2premote-web.desktop" "$root/p2premote-web.desktop"
   cp "$app_dir/src-tauri/icons/icon.png" "$root/p2premote.png"

@@ -1,4 +1,4 @@
-import 'dart:io';
+import 'client_platform.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'client_style.dart';
@@ -51,7 +51,7 @@ class DesktopResizeFrame extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Stack(fit: StackFit.expand, children: [
         child,
-        if (Platform.isWindows && !maximized) ...[
+        if (ClientPlatform.isWindows && !maximized) ...[
           edge(1, SystemMouseCursors.resizeLeftRight,
               left: 0, top: 8, bottom: 8, width: 6),
           edge(2, SystemMouseCursors.resizeLeftRight,
@@ -107,10 +107,10 @@ class DesktopTitlebar extends StatelessWidget implements PreferredSizeWidget {
         Expanded(
             child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
-                onPanStart: Platform.isWindows
+                onPanStart: ClientPlatform.isWindows
                     ? (_) => windowAction('BeginMove')
                     : null,
-                onDoubleTap: Platform.isWindows
+                onDoubleTap: ClientPlatform.isWindows
                     ? () => windowAction('ToggleMaximize')
                     : null,
                 child: Padding(
@@ -174,7 +174,7 @@ class DesktopTitlebar extends StatelessWidget implements PreferredSizeWidget {
                     const SizedBox(width: 4),
                     const Icon(Icons.keyboard_arrow_down, size: 14)
                   ]))),
-        if (Platform.isWindows) ...[
+        if (ClientPlatform.isWindows) ...[
           _WindowButton(
               label: context.tr('最小化窗口'),
               glyph: '−',

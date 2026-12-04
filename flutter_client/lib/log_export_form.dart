@@ -1,4 +1,4 @@
-import 'dart:io';
+import 'client_platform.dart';
 import 'package:flutter/material.dart';
 import 'client_bridge.dart';
 import 'localization.dart';
@@ -41,8 +41,8 @@ class _LogExportFormState extends State<LogExportForm> {
   @override
   void initState() {
     super.initState();
-    final home =
-        Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'];
+    final home = ClientPlatform.environment['USERPROFILE'] ??
+        ClientPlatform.environment['HOME'];
     if (home != null) destination.text = '$home/p2premote-logs.zip';
   }
 

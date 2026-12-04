@@ -170,9 +170,8 @@ if [[ "${P2PREMOTE_IN_BUILDER_CONTAINER:-0}" != "1" ]]; then
     -e "RUSTUP_TOOLCHAIN=1.77.2"
     -e "CARGO_TARGET_DIR=$CARGO_TARGET_DIR"
   )
-  if [[ "${P2PREMOTE_SKIP_WEB_BUILD:-0}" == "1" ]]; then
-    RUN_ENV+=(-e "P2PREMOTE_SKIP_WEB_BUILD=1")
-  fi
+  node "$APP_DIR/scripts/build-flutter-web.mjs"
+  RUN_ENV+=(-e "P2PREMOTE_SKIP_WEB_BUILD=1")
   if [[ -n "$BUILDER_PROXY" ]]; then
     RUN_ENV+=(-e "http_proxy=${BUILDER_PROXY}" -e "https_proxy=${BUILDER_PROXY}"
       -e "HTTP_PROXY=${BUILDER_PROXY}" -e "HTTPS_PROXY=${BUILDER_PROXY}")
@@ -242,38 +241,8 @@ bash "$APP_DIR/scripts/build-wireguard-go.sh" -o "$WIREGUARD_GO" -a "$LINUX_ARCH
 echo "==> Building static WireGuard CLI"
 bash "$APP_DIR/scripts/build-wireguard-tools.sh" -o "$WG_CLI" -a "$LINUX_ARCH"
 
-echo "==> Building browser management UI"
-if [[ "${P2PREMOTE_SKIP_WEB_BUILD:-0}" == "1" ]]; then
-  if [[ ! -f "$APP_DIR/dist/index.html" ]]; then
-    echo "P2PREMOTE_SKIP_WEB_BUILD=1 requires a prebuilt frontend under $APP_DIR/dist." >&2
-    exit 1
-  fi
-  echo "Skipping browser management UI build; using existing $APP_DIR/dist"
-else
-  if ! command -v node >/dev/null 2>&1; then
-    echo "Node.js 22 or newer is required to build the browser management UI." >&2
-    exit 1
-  fi
-  NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]')"
-  if [[ ! "$NODE_MAJOR" =~ ^[0-9]+$ ]] || (( NODE_MAJOR < 22 )); then
-    echo "Node.js 22 or newer is required (found $(node --version))." >&2
-    exit 1
-  fi
-  # 前端在临时目录构建（与 build-linux-gui-container.sh 同款隔离）：npm ci 的
-  # node_modules 是平台相关的，直接在仓库根安装会把挂载进来的 Windows 工作树
-  # 换成 Linux 树，与本地 Windows 构建互踩；这里只把 dist 产物拷回仓库
-  frontend_stage="$(mktemp -d /tmp/p2premote-frontend.XXXXXX)"
-  cp "$APP_DIR"/{package.json,package-lock.json,index.html,tsconfig.json,tsconfig.node.json,vite.config.ts} "$frontend_stage/"
-  cp -a "$APP_DIR/src" "$APP_DIR/public" "$frontend_stage/"
-  (
-    cd "$frontend_stage"
-    npm ci
-    npm run build
-  )
-  rm -rf "$APP_DIR/dist"
-  cp -a "$frontend_stage/dist/." "$APP_DIR/dist/"
-  rm -rf "$frontend_stage"
-fi
+echo "==> Building Flutter browser management UI"
+node "$APP_DIR/scripts/build-flutter-web.mjs"
 
 echo "==> Building Rust headless binaries ($RUST_TARGET)"
 (

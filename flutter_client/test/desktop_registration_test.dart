@@ -6,6 +6,7 @@ import 'package:p2premote_client/main.dart';
 
 class RegisteredBackend extends WidgetBackend {
   String deviceType = 'Windows';
+  String deviceName = 'This computer';
   String? registrationError;
   bool refuseRegistration = false;
   int registrations = 0;
@@ -24,7 +25,7 @@ class RegisteredBackend extends WidgetBackend {
         return [
           {
             'device_id': 1,
-            'device_name': 'This computer',
+            'device_name': deviceName,
             'device_type': deviceType,
             'status': 'online',
           }
@@ -57,6 +58,22 @@ class RegisteredBackend extends WidgetBackend {
 }
 
 void main() {
+  testWidgets('Desktop device details fit a 1024 screen at 125 percent scaling',
+      (tester) async {
+    tester.view.physicalSize = const Size(1024, 768);
+    tester.view.devicePixelRatio = 1.25;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final backend = RegisteredBackend()..deviceName = 'DESKTOP-UR6PGB6';
+    await tester.pumpWidget(ClientApp(bridge: backend));
+    await tester.pumpAndSettle();
+    final heading = find.byWidgetPredicate((widget) =>
+        widget is Text &&
+        widget.data == backend.deviceName &&
+        widget.style?.fontSize == 22);
+    expect(tester.getSize(heading).height, lessThan(40));
+    await tester.pumpWidget(const SizedBox());
+  });
   testWidgets('Existing backend registration refusal waits for manual retry',
       (tester) async {
     final backend = RegisteredBackend()

@@ -1,4 +1,5 @@
-import 'dart:io';
+import 'client_platform.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'client_style.dart';
 import 'connection_display.dart';
@@ -111,8 +112,12 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
                       runSpacing: 6,
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
-                        Text(deviceDisplayName(device),
-                            style: desktopHeadingStyle(context, 22)),
+                        Tooltip(
+                            message: deviceDisplayName(device),
+                            child: Text(deviceDisplayName(device),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: desktopHeadingStyle(context, 22))),
                         if (widget.local)
                           StatusBadge(context.tr('本机'), accent: true),
                         StatusBadge(
@@ -130,6 +135,8 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
                   const SizedBox(height: 5),
                   Text(
                       '${device['device_name'] ?? ''} · ${device['device_type'] ?? ''}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                           color:
                               Theme.of(context).colorScheme.onSurfaceVariant)),
@@ -315,20 +322,21 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
                     ? () => widget.onCopy(
                         '$address:${remote?['port'] ?? device['service_port'] ?? 3389}')
                     : null),
-          if (Platform.isWindows && remote?['protocol'] == 'rdp')
+          if (ClientPlatform.isWindows && remote?['protocol'] == 'rdp')
             ActionTile(
                 label: context.tr('连接远程桌面'),
                 image: 'mstsc.png',
                 onTap: ready && !widget.busy ? widget.onRdp : null),
-          ActionTile(
-              label: context.tr('连接 p2pRemote 桌面'),
-              image: 'rustdesk-tiny.png',
-              onTap: ready &&
-                      capabilities.contains('rustdesk_tiny') &&
-                      session['is_active'] == true &&
-                      !widget.busy
-                  ? widget.onRemote
-                  : null),
+          if (!kIsWeb)
+            ActionTile(
+                label: context.tr('连接 p2pRemote 桌面'),
+                image: 'rustdesk-tiny.png',
+                onTap: ready &&
+                        capabilities.contains('rustdesk_tiny') &&
+                        session['is_active'] == true &&
+                        !widget.busy
+                    ? widget.onRemote
+                    : null),
         ]),
         if (address.isNotEmpty) ...[
           const SizedBox(height: 18),
@@ -353,19 +361,26 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
           padding: const EdgeInsets.only(top: 22, bottom: 14),
           child: Row(children: [
             Expanded(child: sectionTitle(context, '设备详情')),
-            TextButton(
-                onPressed: () => setState(() => expanded = !expanded),
-                child: Row(children: [
-                  Text(context.tr(expanded ? '收起设备信息' : '更多设备信息'),
-                      style: const TextStyle(
-                          fontSize: 13, fontWeight: FontWeight.w500)),
-                  const SizedBox(width: 6),
-                  AnimatedRotation(
-                      turns: expanded ? .5 : 0,
-                      duration: clientMotionDuration(context, 120),
-                      curve: fluentColorCurve,
-                      child: const Icon(Icons.keyboard_arrow_down, size: 16))
-                ])),
+            Flexible(
+                flex: 2,
+                child: TextButton(
+                    onPressed: () => setState(() => expanded = !expanded),
+                    child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      Flexible(
+                          child: Text(
+                              context.tr(expanded ? '收起设备信息' : '更多设备信息'),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                  fontSize: 13, fontWeight: FontWeight.w500))),
+                      const SizedBox(width: 6),
+                      AnimatedRotation(
+                          turns: expanded ? .5 : 0,
+                          duration: clientMotionDuration(context, 120),
+                          curve: fluentColorCurve,
+                          child:
+                              const Icon(Icons.keyboard_arrow_down, size: 16))
+                    ]))),
           ])),
       DeviceInformation({
         context.tr('设备名称'): '${device['device_name'] ?? ''}',

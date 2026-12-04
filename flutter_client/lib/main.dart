@@ -1,5 +1,7 @@
 import 'dart:async';
-import 'dart:io';
+import 'package:flutter/foundation.dart';
+import 'web_host.dart';
+import 'client_platform.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'client_bridge.dart';
@@ -17,7 +19,14 @@ import 'desktop_tunnel_panel.dart';
 import 'ui_preferences.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
-void main() => runApp(const ClientApp());
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  if (kIsWeb) {
+    WidgetsBinding.instance.ensureSemantics();
+    await restoreUiPreferences();
+  }
+  runApp(const ClientApp());
+}
 
 class ClientApp extends StatelessWidget {
   const ClientApp({super.key, this.bridge});
@@ -29,25 +38,27 @@ class ClientApp extends StatelessWidget {
           valueListenable: clientThemeMode,
           builder: (context, themeMode, _) => MaterialApp(
                 themeMode: themeMode,
-                themeAnimationDuration: Platform.isAndroid || Platform.isIOS
-                    ? kThemeAnimationDuration
-                    : WidgetsBinding.instance.platformDispatcher
-                            .accessibilityFeatures.disableAnimations
-                        ? Duration.zero
-                        : const Duration(milliseconds: 150),
-                themeAnimationCurve: Platform.isAndroid || Platform.isIOS
-                    ? Curves.linear
-                    : fluentEaseOut,
+                themeAnimationDuration:
+                    ClientPlatform.isAndroid || ClientPlatform.isIOS
+                        ? kThemeAnimationDuration
+                        : WidgetsBinding.instance.platformDispatcher
+                                .accessibilityFeatures.disableAnimations
+                            ? Duration.zero
+                            : const Duration(milliseconds: 150),
+                themeAnimationCurve:
+                    ClientPlatform.isAndroid || ClientPlatform.isIOS
+                        ? Curves.linear
+                        : fluentEaseOut,
                 locale: locale,
                 supportedLocales: const [Locale('zh', 'CN'), Locale('en')],
                 localizationsDelegates: GlobalMaterialLocalizations.delegates,
                 title: 'p2pRemote',
                 debugShowCheckedModeBanner: false,
                 theme: clientTheme(Brightness.light,
-                    mobile: Platform.isAndroid || Platform.isIOS),
+                    mobile: ClientPlatform.isAndroid || ClientPlatform.isIOS),
                 darkTheme: clientTheme(Brightness.dark,
-                    mobile: Platform.isAndroid || Platform.isIOS),
-                home: ClientHome(bridge: bridge),
+                    mobile: ClientPlatform.isAndroid || ClientPlatform.isIOS),
+                home: WebHost(child: ClientHome(bridge: bridge)),
               )));
 }
 
@@ -179,8 +190,11 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
   bool autoLogin = false;
   String? savedIdentifier;
   bool get desktop =>
-      Platform.isWindows || Platform.isMacOS || Platform.isLinux;
-  bool get backendUnavailable => Platform.isWindows && !serviceConnected;
+      kIsWeb ||
+      ClientPlatform.isWindows ||
+      ClientPlatform.isMacOS ||
+      ClientPlatform.isLinux;
+  bool get backendUnavailable => ClientPlatform.isWindows && !serviceConnected;
   final workspaceScrollController = ScrollController();
   Set<String> knownApprovals = {};
   static const windowChannel = MethodChannel('top.p2premote/window');
@@ -197,26 +211,53 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
           setState(() => error = failure.toString());
         }
       });
-      windowChannel.setMethodCallHandler((call) async {
-        if (call.method == 'WindowStateChanged' && mounted) {
-          setState(() => maximized = call.arguments == true);
-        }
-        if (call.method == 'OpenApprovals') {
-          Navigator.of(context).popUntil((route) => route.isFirst);
-          setState(() => workspace = 0);
-          await refresh();
-          if (!mounted) return;
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted && workspaceScrollController.hasClients) {
-              workspaceScrollController.animateTo(0,
-                  duration: const Duration(milliseconds: 200),
-                  curve: Curves.easeOut);
-            }
+      if (!kIsWeb) {
+        windowChannel.setMethodCallHandler((call) async {
+          if (call.method == 'WindowStateChanged' && mounted) {
+            setState(() => maximized = call.arguments == true);
+          }
+          if (call.method == 'OpenApprovals') {
+            Navigator.of(context).popUntil((route) => route.isFirst);
+            setState(() => workspace = 0);
+            await refresh();
+            if (!mounted) return;
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted && workspaceScrollController.hasClients) {
+                workspaceScrollController.animateTo(0,
+                    duration: const Duration(milliseconds: 200),
+                    curve: Curves.easeOut);
+              }
+            });
+          }
+        });
+      }
+    }
+    if (kIsWeb) {
+      tunnelEvents = bridge.watchChanges().listen((event) {
+        if (!mounted) return;
+        if (event['kind'] == 'status') {
+          final next = Map<String, dynamic>.from(event['data'] as Map);
+          final accountChanged = status['logged_in'] != next['logged_in'] ||
+              status['device_id'] != next['device_id'] ||
+              status['service_session_id'] != next['service_session_id'];
+          final approvals = (next['pending_inbound_approvals'] as List? ?? [])
+              .map((request) => request['attempt_id'].toString())
+              .toSet();
+          if (approvals.difference(knownApprovals).isNotEmpty) {
+            flashClientTitle();
+          }
+          knownApprovals = approvals;
+          setState(() {
+            status = next;
+            refreshError = null;
           });
+          if (accountChanged) unawaited(refresh());
+        } else if (event['kind'] == 'disconnected') {
+          setState(() => refreshError = context.tr('后台服务连接已断开，正在重连'));
         }
       });
     }
-    if (Platform.isAndroid) {
+    if (ClientPlatform.isAndroid) {
       tunnelEvents = bridge.watchChanges().listen((event) {
         if (mounted) {
           final key =
@@ -237,7 +278,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
         if (mounted) setState(() => refreshError = failure.toString());
       });
     }
-    if (Platform.isWindows) {
+    if (ClientPlatform.isWindows) {
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         try {
           await windowChannel.invokeMethod<void>('WaitForFirstFrame');
@@ -391,11 +432,11 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (Platform.isWindows && state == AppLifecycleState.resumed) {
+    if (ClientPlatform.isWindows && state == AppLifecycleState.resumed) {
       refresh();
       return;
     }
-    if (!Platform.isAndroid) return;
+    if (!ClientPlatform.isAndroid) return;
     timer?.cancel();
     if (state == AppLifecycleState.resumed) {
       timer = Timer.periodic(const Duration(seconds: 3), (_) => refresh());
@@ -414,11 +455,13 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
 
   Future<void> refresh() async {
     if (refreshing || busy) return;
-    if (Platform.isWindows && (!startupReady || !serviceConnected)) return;
+    if (ClientPlatform.isWindows && (!startupReady || !serviceConnected)) {
+      return;
+    }
     final generation = statusGeneration;
     refreshing = true;
     try {
-      var next = Platform.isWindows
+      var next = ClientPlatform.isWindows
           ? status
           : Map<String, dynamic>.from(await bridge.value('Status') as Map);
       String? registrationFailure;
@@ -444,7 +487,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
         } catch (failure) {
           registrationFailure = failure.toString();
         }
-        next = Platform.isWindows
+        next = ClientPlatform.isWindows
             ? status
             : Map<String, dynamic>.from(await bridge.value('Status') as Map);
       }
@@ -470,18 +513,19 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
             .map((e) => Map<String, dynamic>.from(e as Map))
             .toList();
       }
-      if (mounted && (!Platform.isWindows || generation == statusGeneration)) {
+      if (mounted &&
+          (!ClientPlatform.isWindows || generation == statusGeneration)) {
         setState(() {
-          if (!Platform.isWindows) status = next;
+          if (!ClientPlatform.isWindows) status = next;
           devices = nextDevices;
-          refreshError = (Platform.isWindows
+          refreshError = (ClientPlatform.isWindows
                       ? status
                       : next)['device_registration_error'] ==
                   null
               ? registrationFailure
               : null;
         });
-        if (desktop && !Platform.isWindows) {
+        if (desktop && !ClientPlatform.isWindows && !kIsWeb) {
           final ids = (next['pending_inbound_approvals'] as List? ?? [])
               .map((request) => request['attempt_id'].toString())
               .toSet();
@@ -497,7 +541,9 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
       if (mounted) setState(() => refreshError = failure.toString());
     } finally {
       refreshing = false;
-      if (mounted && Platform.isWindows && generation != statusGeneration) {
+      if (mounted &&
+          ClientPlatform.isWindows &&
+          generation != statusGeneration) {
         unawaited(refresh());
       }
     }
@@ -505,10 +551,10 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
 
   Future<void> openExternal(String url) async {
     try {
-      if (Platform.isWindows) {
+      if (ClientPlatform.isWindows) {
         await desktopWindow.invokeMethod<void>('OpenExternal', url);
       } else {
-        await Process.start(Platform.isMacOS ? 'open' : 'xdg-open', [url]);
+        await openClientUrl(url);
       }
     } catch (failure) {
       if (mounted) setState(() => error = failure.toString());
@@ -516,7 +562,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
   }
 
   Future<void> syncWindowLocale() async {
-    if (Platform.isWindows) {
+    if (ClientPlatform.isWindows) {
       await windowChannel.invokeMethod<void>(
           'SetWindowLocale', clientLocale.value.languageCode);
     }
@@ -691,7 +737,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
   }
 
   Future<void> perform(String command, [Map<String, dynamic>? content]) async {
-    if (Platform.isWindows && !serviceConnected) {
+    if (ClientPlatform.isWindows && !serviceConnected) {
       setState(() => error = context.tr('后台服务连接已断开，正在重连…'));
       return;
     }
@@ -702,7 +748,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
       error = null;
     });
     try {
-      if (command == 'TestTunnelSpeed' && Platform.isAndroid) {
+      if (command == 'TestTunnelSpeed' && ClientPlatform.isAndroid) {
         setState(() => mobileSpeedTesting = true);
       }
       final response = await bridge.command(command, content);
@@ -725,7 +771,9 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
           loginPreferencesEdited = false;
         });
       }
-      if (command == 'TestTunnelSpeed' && !Platform.isAndroid && mounted) {
+      if (command == 'TestTunnelSpeed' &&
+          !ClientPlatform.isAndroid &&
+          mounted) {
         final values = (response['c'] as Map)['data'] as Map;
         showClientDialog<void>(
             context: context,
@@ -741,7 +789,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
       }
       if (command == 'Login') {
         password.clear();
-        if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+        if (desktop) {
           await bridge.command('SaveLoginSettings', {
             'identifier': content!['identifier'],
             'remember_me': remember,
@@ -760,7 +808,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
             loginPreferencesLoaded = false;
             savedIdentifier = null;
           }
-          if (command == 'StartActiveTunnelJob' && Platform.isAndroid) {
+          if (command == 'StartActiveTunnelJob' && ClientPlatform.isAndroid) {
             showMobileConnection = false;
           }
         });
@@ -923,7 +971,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) => PopScope(
-      canPop: !Platform.isAndroid ||
+      canPop: !ClientPlatform.isAndroid ||
           (!mobileDeviceDetails && !showMobileConnection),
       onPopInvoked: (didPop) {
         if (!didPop) mobileBack();
@@ -952,12 +1000,12 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                             loggedIn: status['logged_in'] == true)),
                     onLogout: () => perform('Logout'),
                     onError: (message) => setState(() => error = message))
-                : Platform.isAndroid &&
+                : ClientPlatform.isAndroid &&
                         status['logged_in'] == true &&
                         !mobileDeviceDetails
                     ? null
                     : AppBar(
-                        leading: Platform.isAndroid &&
+                        leading: ClientPlatform.isAndroid &&
                                 (mobileDeviceDetails || showMobileConnection)
                             ? BackButton(onPressed: mobileBack)
                             : null,
@@ -1001,18 +1049,18 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                                             SettingsForm(bridge: bridge)),
                                 icon: const Icon(Icons.settings_outlined),
                                 tooltip: context.tr('设置')),
-                            if (!Platform.isAndroid)
+                            if (!ClientPlatform.isAndroid)
                               IconButton(
                                   onPressed: busy ? null : refresh,
                                   icon: const Icon(Icons.refresh),
                                   tooltip: context.tr('刷新')),
                             if (status['logged_in'] == true &&
-                                !Platform.isAndroid)
+                                !ClientPlatform.isAndroid)
                               TextButton(
                                   onPressed:
                                       busy ? null : () => perform('Logout'),
                                   child: Text(context.tr('退出账号'))),
-                            if (Platform.isAndroid)
+                            if (ClientPlatform.isAndroid)
                               PopupMenuButton<String>(
                                 enabled: !busy,
                                 onSelected: (action) {
@@ -1031,7 +1079,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                               ),
                           ]),
             bottomNavigationBar:
-                Platform.isAndroid && status['logged_in'] == true
+                ClientPlatform.isAndroid && status['logged_in'] == true
                     ? NavigationBar(
                         selectedIndex: mobileTab,
                         onDestinationSelected: (index) => setState(() {
@@ -1053,7 +1101,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                     : null,
             body: SafeArea(
                 child: Column(children: [
-              if (Platform.isWindows &&
+              if (ClientPlatform.isWindows &&
                   startupReady &&
                   (!serviceConnected ||
                       (status['logged_in'] == true &&
@@ -1064,10 +1112,10 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                       child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: double.infinity),
                 child: LayoutBuilder(builder: (context, constraints) {
-                  if (Platform.isWindows && !startupReady) {
+                  if (ClientPlatform.isWindows && !startupReady) {
                     return startupPanel();
                   }
-                  if (status['logged_in'] == true && Platform.isAndroid) {
+                  if (status['logged_in'] == true && ClientPlatform.isAndroid) {
                     return mobileWorkspace();
                   }
                   if (status['logged_in'] == true && desktop) {
@@ -1691,7 +1739,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
     final device =
         selected.isNotEmpty ? selected.first : orderedDevices.firstOrNull;
     return LayoutBuilder(builder: (context, constraints) {
-      const listWidth = 360.0;
+      final listWidth = (constraints.maxWidth * .4).clamp(240.0, 360.0);
       return Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         SizedBox(
             width: listWidth,
@@ -1925,7 +1973,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                                 !canConnectDevice(device, status['device_id'])
                             ? null
                             : () {
-                                if (Platform.isAndroid) {
+                                if (ClientPlatform.isAndroid) {
                                   setState(() {
                                     showMobileConnection = true;
                                     mobileTab = 0;
@@ -1952,8 +2000,8 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                   TextButton(
                       onPressed: busy ? null : () => renameDevice(device),
                       child: Text(context.tr('修改备注'))),
-                  if (!Platform.isAndroid &&
-                      !Platform.isIOS &&
+                  if (!ClientPlatform.isAndroid &&
+                      !ClientPlatform.isIOS &&
                       !local &&
                       (device['capabilities'] as List? ?? [])
                           .contains('structured_tunnel_stop_reason'))
@@ -2108,7 +2156,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                       : () => perform('StartDesktopSession',
                           {'peer_device_id': session['peer_device_id']}),
                   child: Text(context.tr('远程桌面'))),
-            if (Platform.isWindows &&
+            if (ClientPlatform.isWindows &&
                 access?['enabled'] == true &&
                 access?['protocol'] == 'rdp')
               OutlinedButton(

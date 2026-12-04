@@ -70,8 +70,8 @@ void main() {
       expect(
           copied,
           language == 'zh'
-              ? '设备代码: ABC123\n临时密码: 123456'
-              : 'Device code: ABC123\nTemporary password: 123456');
+              ? '✦ P2P Remote｜远程协助邀请\n\n设备代码: ABC123\n临时密码: 123456\n\n操作指引:\n1. 打开 P2P Remote，进入「远程协助」\n2. 粘贴本邀请信息，点击「建立远程连接」\n\n⚠ 临时密码仅可使用一次，请勿转发给无关人员。'
+              : '✦ P2P Remote | Remote Assistance Invitation\n\nDevice code: ABC123\nTemporary password: 123456\n\nHow to connect:\n1. Open P2P Remote and go to Remote Assistance.\n2. Paste this invitation, then select Establish remote connection.\n\n⚠ This temporary password works once. Do not share it with anyone else.');
       await tester.pumpWidget(const SizedBox());
       tester.binding.defaultBinaryMessenger
           .setMockMethodCallHandler(SystemChannels.platform, null);

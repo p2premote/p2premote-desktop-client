@@ -1,15 +1,17 @@
-import 'dart:io';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import 'preference_store.dart';
+import 'localization.dart';
 
 final clientThemeMode = ValueNotifier(ThemeMode.system);
 final sidebarCollapsed = ValueNotifier(false);
-const _window = MethodChannel('top.p2premote/window');
 
 Future<void> restoreUiPreferences() async {
-  if (!Platform.isWindows) return;
-  final saved =
-      await _window.invokeMapMethod<String, dynamic>('GetUiPreferences');
+  final saved = await readUiPreferences();
+  if (saved?['locale'] is String) {
+    clientLocale.value = saved?['locale'] == 'en'
+        ? const Locale('en')
+        : const Locale('zh', 'CN');
+  }
   clientThemeMode.value = switch (saved?['theme']) {
     'light' => ThemeMode.light,
     'dark' => ThemeMode.dark,
@@ -19,8 +21,7 @@ Future<void> restoreUiPreferences() async {
 }
 
 Future<void> saveUiPreferences() async {
-  if (!Platform.isWindows) return;
-  await _window.invokeMethod<void>('SetUiPreferences', {
+  await writeUiPreferences({
     'theme': clientThemeMode.value.name,
     'collapsed': sidebarCollapsed.value
   });

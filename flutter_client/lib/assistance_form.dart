@@ -128,6 +128,7 @@ class _AssistanceFormState extends State<AssistanceForm> {
             child: InvitePanel(
                 bridge: widget.bridge,
                 status: widget.status.isEmpty ? null : widget.status)),
+        const SizedBox(height: 16),
         ClientPanel(
             title: context.tr('连接对方电脑'),
             titleStyle: desktopHeadingStyle(context, 20),
@@ -143,16 +144,35 @@ class _AssistanceFormState extends State<AssistanceForm> {
                       maxLines: 5,
                       maxLength: 200,
                       decoration: InputDecoration(
-                          hintText: context.tr('请粘贴对方发来的邀请信息'))),
+                          hintText:
+                              '${context.tr('请粘贴对方发来的邀请信息')}\n${context.tr('例如：设备代码：709621823 临时密码：123456')}')),
                   if (error != null)
                     Text(error!,
                         style: TextStyle(
                             color: Theme.of(context).colorScheme.error)),
-                  if (busy) const LinearProgressIndicator(),
-                  const SizedBox(height: 16),
-                  FilledButton(
-                      onPressed: busy || !widget.available ? null : connect,
-                      child: Text(context.tr('建立远程连接'))),
+                  const SizedBox(height: 10),
+                  Align(
+                      alignment: Alignment.centerLeft,
+                      child: SizedBox(
+                          height: 38,
+                          child: FilledButton(
+                              style: FilledButton.styleFrom(
+                                  minimumSize: const Size(148, 38)),
+                              onPressed:
+                                  busy || !widget.available ? null : connect,
+                              child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    if (busy) ...[
+                                      const SizedBox(
+                                          width: 14,
+                                          height: 14,
+                                          child: CircularProgressIndicator(
+                                              strokeWidth: 2)),
+                                      const SizedBox(width: 8)
+                                    ],
+                                    Flexible(child: Text(context.tr('建立远程连接'))),
+                                  ])))),
                 ])),
       ]);
       return Padding(
@@ -211,126 +231,297 @@ class _AssistanceFormState extends State<AssistanceForm> {
               padding: const EdgeInsets.all(40),
               child: Text(context.tr('暂未找到本设备，请先确认后台服务已启动并完成设备注册'))));
     }
-    final job = (widget.status['active_tunnel_jobs'] as List? ?? [])
-        .cast<Map>()
-        .where((j) => j['peer_device_id'] == device['device_id'])
-        .firstOrNull;
-    final session = (widget.status['wgvpn_sessions'] as List? ?? [])
-        .cast<Map>()
-        .where((s) => s['peer_device_id'] == device['device_id'])
-        .firstOrNull;
-    final address = session?['peer_virtual_ip']?.toString() ?? '';
-    final ready = session != null && desktopSessionReady(session);
-    final running = job?['state'] == 'running' || job?['state'] == 'waiting';
-    final content =
-        Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      Padding(
-          padding: const EdgeInsets.symmetric(vertical: 22),
-          child: Row(children: [
-            DeviceAvatar(device, size: 48),
-            const SizedBox(width: 16),
-            Expanded(
-                child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                  Text(
-                      context
-                          .tr(verifiedDevice == null ? '本机设备 · 等待协助' : '远程设备'),
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          fontWeight: FontWeight.w600, letterSpacing: .36)),
-                  Text(deviceDisplayName(device),
-                      style: Theme.of(context)
-                          .textTheme
-                          .titleLarge
-                          ?.copyWith(letterSpacing: -.33)),
-                  const SizedBox(height: 5),
-                  Text(
-                      '${device['device_name'] ?? ''} · ${device['device_type'] ?? ''}',
-                      style:
-                          TextStyle(color: FluentPalette.of(context).secondary))
-                ])),
-            if (running)
-              TextButton(
-                  onPressed: busy
-                      ? null
-                      : () => cancelContext(device['device_id'] as int),
-                  child: Text(context.tr('取消建立'))),
-          ])),
-      const Divider(),
-      const SizedBox(height: 22),
-      sectionTitle(context, '连接管理'),
-      const SizedBox(height: 14),
-      Container(
-          padding: const EdgeInsets.all(14),
-          color: FluentPalette.of(context)
-              .statusBackground(FluentPalette.of(context).accent),
-          child:
-              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(
-                context.tr(ready
-                    ? '已连接'
-                    : job == null
-                        ? verifiedDevice == null
-                            ? '已准备好接受远程协助'
-                            : '对方设备已验证'
-                        : desktopJobStateLabel(job)),
-                style:
-                    const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
-            const SizedBox(height: 4),
-            Text(
-                job?['message']?.toString() ??
-                    context.tr(verifiedDevice == null
-                        ? '将左侧邀请信息发送给可信任的人，对方验证后即可建立连接。'
-                        : '正在等待后台服务返回连接状态。'),
-                style: Theme.of(context)
-                    .textTheme
-                    .bodySmall
-                    ?.copyWith(fontSize: 13)),
-          ])),
-      if (verifiedDevice != null && address.isNotEmpty) ...[
-        const SizedBox(height: 20),
-        sectionTitle(context, '连接地址'),
-        const SizedBox(height: 10),
-        SelectableText(
-            '$address:${(device['remote_access'] as Map?)?['port'] ?? device['service_port'] ?? 3389}'),
-        TextButton.icon(
-            onPressed: () => Clipboard.setData(ClipboardData(
-                text:
-                    '$address:${(device['remote_access'] as Map?)?['port'] ?? device['service_port'] ?? 3389}')),
-            icon: const SourceIcon('CopyDocument'),
-            label: Text(context.tr('复制连接地址'))),
-        TextButton(
-            onPressed:
-                busy ? null : () => cancelContext(device['device_id'] as int),
-            child: Text(context.tr('断开隧道'))),
-      ],
-      if (job?['tcp_retry_recommended'] == true)
-        TextButton(
-            onPressed: busy ? null : disableTcpAndRetry,
-            child: Text(context.tr('关闭 TCP 优先并重试'))),
-      if (showNetworkHelp(job))
-        TextButton(
-            onPressed: widget.onNetworkHelp, child: Text(context.tr('连接优化帮助'))),
-      const SizedBox(height: 22),
-      const Divider(),
-      const SizedBox(height: 22),
-      sectionTitle(context, '设备详情'),
-      const SizedBox(height: 14),
-      DeviceInformation({
-        context.tr('设备名称'): '${device['device_name'] ?? ''}',
-        context.tr('设备类型'): '${device['device_type'] ?? ''}',
-        context.tr('系统版本'): '${device['system_version'] ?? '-'}',
-        context.tr('客户端版本'): '${device['client_version'] ?? '-'}'
-      }),
-    ]);
-    return Container(
+    final job = verifiedDevice == null
+        ? null
+        : (widget.status['active_tunnel_jobs'] as List? ?? [])
+            .cast<Map>()
+            .where((j) => j['peer_device_id'] == device['device_id'])
+            .firstOrNull;
+    final state = job?['state']?.toString();
+    final succeeded = state == 'succeeded';
+    final running = state == 'running' || state == 'waiting';
+    final result = job?['result'] as Map?;
+    final address =
+        (result?['remote_address'] ?? result?['rdp_address'] ?? '').toString();
+    final palette = FluentPalette.of(context);
+    final statusColor = verifiedDevice == null || succeeded
+        ? palette.success
+        : state == 'waiting'
+            ? palette.warning
+            : state == 'failed' || state == 'cancelled'
+                ? palette.danger
+                : palette.accent;
+    final title = verifiedDevice == null
+        ? '已准备好接受远程协助'
+        : switch (state) {
+            'running' => '正在自动建立隧道',
+            'waiting' => '本次尝试失败，等待重试',
+            'succeeded' => '隧道已建立',
+            'failed' => '自动建立失败',
+            'cancelled' => '自动建立已取消',
+            _ => '对方设备已验证',
+          };
+    final prefix = running
+        ? context
+            .tr('第 {attempt}/{max} 次，')
+            .replaceAll('{attempt}', '${job?['attempt'] ?? 0}')
+            .replaceAll('{max}', '${job?['max_attempts'] ?? 0}')
+        : '';
+    final description = verifiedDevice == null
+        ? context.tr('将左侧邀请信息发送给可信任的人，对方验证后即可建立连接。')
+        : job == null
+            ? context.tr('正在等待后台服务返回连接状态。')
+            : '$prefix${job['message']?.toString().isNotEmpty == true ? job['message'] : context.tr('等待后台服务更新状态')}';
+    Widget section(List<Widget> children) => Container(
+        padding: const EdgeInsets.symmetric(vertical: 22),
         decoration: BoxDecoration(
-            color: Theme.of(context).cardColor,
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: Theme.of(context).dividerColor)),
+            border: Border(bottom: BorderSide(color: palette.divider))),
+        child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: children));
+    Widget action(String label, String icon, VoidCallback? onPressed) =>
+        Expanded(
+            child: Opacity(
+                opacity: onPressed == null ? .45 : 1,
+                child: FluentPressFeedback(
+                    enabled: onPressed != null,
+                    child: OutlinedButton(
+                        onPressed: onPressed,
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size(0, 46),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 12),
+                          side: BorderSide(color: palette.stroke),
+                          textStyle: const TextStyle(
+                              fontSize: 14, fontWeight: FontWeight.w600),
+                        ).copyWith(
+                            foregroundColor:
+                                MaterialStatePropertyAll(palette.text)),
+                        child: Row(children: [
+                          SourceIcon(icon, size: 20),
+                          const SizedBox(width: 10),
+                          Flexible(child: Text(context.tr(label))),
+                        ])))));
+    return FluentCard(
         child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 24),
-            child: content));
+            padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
+            child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Padding(
+                      padding: const EdgeInsets.only(top: 22, bottom: 20),
+                      child: Row(children: [
+                        Container(
+                            width: 48,
+                            height: 48,
+                            decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(8),
+                                color: device['status'] == 'online'
+                                    ? palette.onlineBackground
+                                    : palette.hover),
+                            child: Center(
+                                child: SourceIcon('Monitor',
+                                    size: 24,
+                                    color: device['status'] == 'online'
+                                        ? palette.online
+                                        : palette.tertiary))),
+                        const SizedBox(width: 16),
+                        Expanded(
+                            child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                              Text(
+                                  context.tr(verifiedDevice == null
+                                      ? '本机设备 · 等待协助'
+                                      : '远程设备'),
+                                  style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      letterSpacing: .36,
+                                      color: palette.secondary)),
+                              const SizedBox(height: 4),
+                              Wrap(
+                                  spacing: 8,
+                                  runSpacing: 6,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    Text(deviceDisplayName(device),
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .titleLarge
+                                            ?.copyWith(letterSpacing: -.33)),
+                                    if (verifiedDevice == null)
+                                      StatusBadge(context.tr('本机'),
+                                          accent: true),
+                                    StatusBadge(
+                                        context.tr(device['status'] == 'online'
+                                            ? '在线'
+                                            : '离线'),
+                                        online: device['status'] == 'online'),
+                                  ]),
+                              const SizedBox(height: 5),
+                              Text(
+                                  '${device['device_name'] ?? ''} · ${device['device_type'] ?? ''}',
+                                  style: TextStyle(color: palette.secondary)),
+                            ])),
+                        if (running)
+                          OutlinedButton(
+                              onPressed: busy
+                                  ? null
+                                  : () =>
+                                      cancelContext(device['device_id'] as int),
+                              child: Text(context.tr('取消建立'))),
+                      ])),
+                  Divider(height: 1, color: palette.divider),
+                  section([
+                    sectionTitle(context, '连接管理'),
+                    const SizedBox(height: 14),
+                    ClipRRect(
+                        borderRadius: BorderRadius.circular(6),
+                        child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 14, vertical: 12),
+                            decoration: BoxDecoration(
+                                color: state == 'failed' || state == 'cancelled'
+                                    ? palette.hover
+                                    : palette.statusBackground(statusColor),
+                                border: Border(
+                                    left: BorderSide(
+                                        color: statusColor, width: 4),
+                                    top: BorderSide(color: palette.stroke),
+                                    right: BorderSide(color: palette.stroke),
+                                    bottom: BorderSide(color: palette.stroke))),
+                            child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Container(
+                                      width: 9,
+                                      height: 9,
+                                      margin: const EdgeInsets.only(top: 5),
+                                      decoration: BoxDecoration(
+                                          shape: BoxShape.circle,
+                                          color: statusColor)),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                      child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                        Text(context.tr(title),
+                                            style: const TextStyle(
+                                                fontSize: 16,
+                                                fontWeight: FontWeight.w700)),
+                                        const SizedBox(height: 3),
+                                        Text(description,
+                                            style: TextStyle(
+                                                fontSize: 13,
+                                                color: palette.secondary)),
+                                      ])),
+                                ]))),
+                    if (verifiedDevice != null) ...[
+                      const SizedBox(height: 14),
+                      Text(context.tr('远程控制'),
+                          style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              letterSpacing: .36,
+                              color: palette.secondary)),
+                      const SizedBox(height: 8),
+                      Row(children: [
+                        action(
+                            '复制连接地址',
+                            'CopyDocument',
+                            succeeded && address.isNotEmpty
+                                ? () async {
+                                    await Clipboard.setData(
+                                        ClipboardData(text: address));
+                                    if (mounted) {
+                                      ScaffoldMessenger.of(context)
+                                          .showSnackBar(SnackBar(
+                                              content:
+                                                  Text(context.tr('连接地址已复制'))));
+                                    }
+                                  }
+                                : null),
+                        const SizedBox(width: 10),
+                        action(
+                            '断开隧道',
+                            'Close',
+                            succeeded && !busy
+                                ? () =>
+                                    cancelContext(device['device_id'] as int)
+                                : null),
+                      ]),
+                    ],
+                  ]),
+                  if (state == 'failed' &&
+                      job?['tcp_retry_recommended'] == true)
+                    section([
+                      Align(
+                          alignment: Alignment.centerLeft,
+                          child: OutlinedButton(
+                              onPressed: busy ? null : disableTcpAndRetry,
+                              child: Text(context.tr('关闭 TCP 优先并重试'))))
+                    ]),
+                  if (showNetworkHelp(job))
+                    section([
+                      Align(
+                          alignment: Alignment.centerLeft,
+                          child: OutlinedButton(
+                              onPressed: widget.onNetworkHelp,
+                              child: Text(context.tr('连接优化帮助'))))
+                    ]),
+                  if (succeeded)
+                    section([
+                      sectionTitle(context, '连接地址'),
+                      const SizedBox(height: 14),
+                      if (address.isNotEmpty)
+                        Align(
+                            alignment: Alignment.centerLeft,
+                            child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 10, vertical: 8),
+                                decoration: BoxDecoration(
+                                    color: palette.hover,
+                                    borderRadius: BorderRadius.circular(4)),
+                                child: SelectableText(address,
+                                    style: const TextStyle(
+                                        fontFamily: desktopMonospace,
+                                        fontFamilyFallback:
+                                            desktopMonospaceFallback))))
+                      else
+                        Text(context.tr('隧道已建立，但暂未返回连接地址。'),
+                            style: TextStyle(
+                                fontSize: 12, color: palette.secondary)),
+                      const SizedBox(height: 10),
+                      Text(
+                          context.tr(result?['remote_protocol'] == 'vnc'
+                              ? '该 VNC 地址可用于 macOS“屏幕共享”或其他 VNC 客户端。'
+                              : '默认地址按 RDP 端口生成，可直接用于 Windows 远程桌面。'),
+                          style: TextStyle(
+                              fontSize: 12,
+                              height: 1.6,
+                              color: palette.secondary)),
+                      if (result?['remote_protocol'] == 'rdp') ...[
+                        const SizedBox(height: 10),
+                        Text(
+                            '${context.tr('如果你使用 VNC、RustDesk 等其他远程工具，可复制地址后把端口 ')}${address.split(':').last}${context.tr(' 改成对应服务端口，例如 RustDesk 直连端口为 ')}21121。',
+                            style: TextStyle(
+                                fontSize: 12,
+                                height: 1.6,
+                                color: palette.secondary)),
+                      ],
+                    ]),
+                  const SizedBox(height: 22),
+                  sectionTitle(context, '设备详情'),
+                  const SizedBox(height: 14),
+                  DeviceInformation({
+                    context.tr('设备名称'): '${device['device_name'] ?? ''}',
+                    context.tr('设备类型'): '${device['device_type'] ?? ''}',
+                    context.tr('系统版本'): '${device['system_version'] ?? '-'}',
+                    context.tr('客户端版本'): '${device['client_version'] ?? '-'}'
+                  }),
+                ])));
   }
 
   Future<void> cancelContext(int peer) async {

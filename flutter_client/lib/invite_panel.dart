@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'client_bridge.dart';
 import 'localization.dart';
+import 'client_style.dart';
 
 class InvitePanel extends StatefulWidget {
   const InvitePanel({super.key, required this.bridge, this.status});
@@ -133,8 +134,18 @@ class _InvitePanelState extends State<InvitePanel> {
 
   Future<void> copyInvite() async {
     await Clipboard.setData(ClipboardData(
-        text:
-            '${context.tr('设备代码')}: $code\n${context.tr('临时密码')}: $password'));
+        text: [
+      context.tr('✦ P2P Remote｜远程协助邀请'),
+      '',
+      '${context.tr('设备代码')}: $code',
+      '${context.tr('临时密码')}: $password',
+      '',
+      '${context.tr('操作指引')}:',
+      context.tr('1. 打开 P2P Remote，进入「远程协助」'),
+      context.tr('2. 粘贴本邀请信息，点击「建立远程连接」'),
+      '',
+      context.tr('⚠ 临时密码仅可使用一次，请勿转发给无关人员。'),
+    ].join('\n')));
     if (mounted) {
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(context.tr('已复制'))));
@@ -153,12 +164,14 @@ class _InvitePanelState extends State<InvitePanel> {
             TextButton(
                 onPressed: busy ? null : load, child: Text(context.tr('重试'))),
           ],
-          Text(context.tr('设备代码')),
+          Text(context.tr('设备代码'),
+              style: const TextStyle(fontWeight: FontWeight.w600)),
           const SizedBox(height: 8),
           TextFormField(
               key: ValueKey('code-$code'), initialValue: code, readOnly: true),
           const SizedBox(height: 16),
-          Text(context.tr('临时密码')),
+          Text(context.tr('临时密码'),
+              style: const TextStyle(fontWeight: FontWeight.w600)),
           const SizedBox(height: 8),
           TextFormField(
               key: ValueKey('password-$password'),
@@ -166,14 +179,25 @@ class _InvitePanelState extends State<InvitePanel> {
               readOnly: true),
           const SizedBox(height: 8),
           Text(context.tr('临时密码只能使用一次'),
-              style: Theme.of(context).textTheme.bodySmall),
-          const SizedBox(height: 16),
-          FilledButton(
-              onPressed:
-                  busy || code.isEmpty || password.isEmpty || error != null
-                      ? null
-                      : copyInvite,
-              child: Text(context.tr('复制邀请信息'))),
+              style: TextStyle(
+                  fontSize: 13,
+                  height: 1.5,
+                  color: FluentPalette.of(context).tertiary)),
+          const SizedBox(height: 10),
+          Align(
+              alignment: Alignment.centerLeft,
+              child: SizedBox(
+                  height: 38,
+                  child: FilledButton(
+                      style: FilledButton.styleFrom(
+                          minimumSize: const Size(148, 38)),
+                      onPressed: busy ||
+                              code.isEmpty ||
+                              password.isEmpty ||
+                              error != null
+                          ? null
+                          : copyInvite,
+                      child: Text(context.tr('复制邀请信息'))))),
         ],
       );
 }

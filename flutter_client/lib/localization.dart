@@ -11,6 +11,21 @@ extension ClientTranslation on BuildContext {
 
 final english = {
   ...originalEnglish,
+  '设置 Web 管理安全码': 'Set up Web management security code',
+  '解锁 Web 管理界面': 'Unlock Web management',
+  '安全码': 'Security code',
+  '确认安全码': 'Confirm security code',
+  '保存安全码': 'Save security code',
+  '解锁': 'Unlock',
+  '允许访问的 IP / CIDR': 'Allowed IP / CIDR',
+  'Web 管理访问': 'Web management access',
+  '允许远程浏览器访问': 'Allow remote browser access',
+  '保存访问设置': 'Save access settings',
+  '修改安全码': 'Change security code',
+  '锁定 Web 界面': 'Lock Web management',
+  '后台服务连接已断开，正在重连': 'Background service disconnected. Reconnecting…',
+  '当前浏览器已不在允许范围内。请从允许范围内的设备重新访问，或在服务所在机器打开 http://127.0.0.1:48083 修改设置。':
+      'This browser is outside the allowed range. Connect from an allowed device, or open http://127.0.0.1:48083 on the service host to change access settings.',
   '正在准备运行环境': 'Preparing runtime environment',
   '正在校验必要文件...': 'Verifying required files...',
   '正在检查后台服务...': 'Checking background service...',
