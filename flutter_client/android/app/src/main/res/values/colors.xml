@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 仅保留资源文件（styles/mipmap）引用的颜色；纯代码 UI 的色值在
+         MainActivity 等处以字面量使用（审计 B-12，2026-09-30 删除 18 个
+         未接线的设计系统残留项）。 -->
+    <!-- 品牌色：主操作、选中态、链接 -->
+    <color name="brand">#FF2563EB</color>
+    <color name="launcher_background">#FFFFFFFF</color>
+    <color name="bg_status_bar">#FFF4F7FB</color>
+    <color name="surface_card">#FFFFFFFF</color>
+</resources>

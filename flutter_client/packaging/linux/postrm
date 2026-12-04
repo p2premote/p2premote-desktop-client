@@ -1,0 +1,12 @@
+#!/bin/sh
+set -e
+case "$1" in
+  remove|purge)
+    rm -f /usr/bin/rustdesktiny /lib/systemd/system/rustdesktiny.service
+    ;;
+esac
+if [ "$1" = purge ]; then
+  rm -rf /opt/p2premote
+fi
+systemctl daemon-reload >/dev/null 2>&1 || true
+exit 0

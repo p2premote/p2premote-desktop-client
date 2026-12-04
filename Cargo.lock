@@ -3368,6 +3368,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "p2premote-flutter"
+version = "0.1.0"
+dependencies = [
+ "p2premote-core",
+ "serde_json",
+ "tokio",
+ "winreg",
+]
+
+[[package]]
 name = "p2premote-notifier"
 version = "0.1.0"
 dependencies = [

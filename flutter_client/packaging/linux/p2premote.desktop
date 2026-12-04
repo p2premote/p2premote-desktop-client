@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=p2pRemote
+Comment=Connect to your remote devices
+Exec=p2premote
+Icon=p2premote
+Terminal=false
+DBusActivatable=true
+StartupNotify=true
+X-GNOME-UsesNotifications=true
+StartupWMClass=p2premote_client
+Categories=Network;RemoteAccess;

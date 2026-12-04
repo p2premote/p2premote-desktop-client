@@ -6,6 +6,7 @@ members = [
     "cli",
     "notifier",
     "src-tauri",
+    "flutter_client/native/desktop",
 ]
 
 [workspace.package]

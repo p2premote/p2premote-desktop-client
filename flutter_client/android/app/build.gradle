@@ -1,0 +1,70 @@
+plugins {
+    id "com.android.application"
+    id "kotlin-android"
+    // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
+    id "dev.flutter.flutter-gradle-plugin"
+}
+
+def flutterProperties = new Properties()
+rootProject.file('local.properties').withInputStream { flutterProperties.load(it) }
+apply from: rootProject.file('scripts/release-config.gradle')
+
+android {
+    namespace "top.p2premote.android"
+    compileSdk = 35
+    ndkVersion = flutter.ndkVersion
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_1_8
+        targetCompatibility = JavaVersion.VERSION_1_8
+    }
+
+    kotlinOptions {
+        jvmTarget = JavaVersion.VERSION_1_8
+    }
+
+    defaultConfig {
+        applicationId "top.p2premote.android"
+        minSdk = 29
+        targetSdk = 35
+        buildConfigField "boolean", "SIGNAL_WS_ENABLED", "true"
+        versionCode = flutterProperties.getProperty('flutter.versionCode', '1').toInteger()
+        versionName = flutterProperties.getProperty('flutter.versionName', '1.0.0')
+    }
+
+    signingConfigs {
+        release {
+            if (releaseSigning.storeFile) storeFile rootProject.file(releaseSigning.storeFile)
+            storePassword releaseSigning.storePassword
+            keyAlias releaseSigning.keyAlias
+            keyPassword releaseSigning.keyPassword
+        }
+    }
+
+    buildTypes {
+        release {
+            signingConfig = signingConfigs.release
+            proguardFiles 'proguard-rules.pro'
+        }
+    }
+    buildFeatures { buildConfig = true }
+    sourceSets.test.resources.srcDir('../../../../p2premote-punch-rs/testdata')
+}
+
+gradle.taskGraph.whenReady { graph ->
+    if (graph.allTasks.any { it.project == project && it.name in ['validateSigningRelease', 'signReleaseBundle', 'packageRelease'] }) {
+        requireReleaseSigning()
+    }
+}
+
+dependencies {
+    implementation "androidx.core:core:1.13.1"
+    implementation fileTree(dir: "libs", include: ["*.aar"])
+    implementation "org.java-websocket:Java-WebSocket:1.6.0"
+    testImplementation "junit:junit:4.13.2"
+    testImplementation "org.json:json:20240303"
+}
+
+flutter {
+    source = "../.."
+}

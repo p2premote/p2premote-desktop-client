@@ -1,0 +1,210 @@
+import 'dart:async';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:p2premote_client/client_bridge.dart';
+import 'package:p2premote_client/main.dart';
+import 'package:p2premote_client/localization.dart';
+
+class EventBackend extends ClientBridge {
+  final events = StreamController<Map<String, dynamic>>();
+  final deviceReply = Completer<List<Map<String, dynamic>>>();
+  bool failStartup = false;
+  bool startupSteps = false;
+  int subscriptions = 0;
+  final snapshot = <String, dynamic>{
+    'logged_in': true,
+    'device_id': 1,
+    'locale': 'en',
+    'service_session_id': 'first',
+    'ws_connected': true,
+  };
+
+  @override
+  Stream<Map<String, dynamic>> watchChanges() async* {
+    subscriptions++;
+    if (startupSteps) {
+      for (final step in [
+        ('verifying_files', 0),
+        ('checking_service', 25),
+        ('connecting_events', 40),
+        ('ready', 75),
+      ]) {
+        yield {
+          'kind': 'startup',
+          'data': {'step': step.$1, 'progress': step.$2}
+        };
+      }
+    }
+    if (failStartup) {
+      yield {
+        'kind': 'startup_error',
+        'data': {'message': 'Service unavailable'}
+      };
+      return;
+    }
+    yield {
+      'kind': 'connection',
+      'data': {'connected': true}
+    };
+    yield {
+      'kind': 'status',
+      'data': {...snapshot},
+      'initial': true
+    };
+    yield* events.stream;
+  }
+
+  void connection(bool connected) => events.add({
+        'kind': 'connection',
+        'data': {'connected': connected}
+      });
+
+  void update(Map<String, dynamic> value) {
+    snapshot.addAll(value);
+    events.add({
+      'kind': 'status',
+      'data': {...snapshot}
+    });
+  }
+
+  @override
+  Future<dynamic> value(String type, [Map<String, dynamic>? content]) async {
+    switch (type) {
+      case 'GetLoginPreferences':
+        return {'remember_me': false, 'auto_login': false};
+      case 'GetSavedLogin':
+        return null;
+      case 'GetUserProfile':
+        return {'username': 'Owner'};
+      case 'GetDeviceList':
+        return deviceReply.future;
+      default:
+        throw StateError('Unexpected one-shot request: $type');
+    }
+  }
+
+  @override
+  Future<Map<String, dynamic>> command(String type,
+          [Map<String, dynamic>? content]) async =>
+      {
+        't': 'CommandResponse',
+        'c': {'ok': true}
+      };
+}
+
+void main() {
+  testWidgets(
+      'Startup waits for a presented window before starting backend checks',
+      (tester) async {
+    final presented = Completer<void>();
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('top.p2premote/window'), (call) async {
+      if (call.method == 'WaitForFirstFrame') await presented.future;
+      return null;
+    });
+    final backend = EventBackend();
+    await tester.pumpWidget(ClientApp(bridge: backend));
+    await tester.pump(const Duration(seconds: 2));
+    expect(backend.subscriptions, 0);
+    expect(find.text('0%'), findsOneWidget);
+    presented.complete();
+    await tester.pumpAndSettle();
+    expect(backend.subscriptions, 1);
+    expect(find.text('My devices'), findsWidgets);
+    await tester.pumpWidget(const SizedBox());
+    unawaited(backend.events.close());
+  });
+  testWidgets(
+      'Fast local checks still paint each startup step before opening workspace',
+      (tester) async {
+    clientLocale.value = const Locale('zh', 'CN');
+    final backend = EventBackend()..startupSteps = true;
+    await tester.pumpWidget(ClientApp(bridge: backend));
+    await tester.pump();
+    expect(find.text('正在校验必要文件...'), findsOneWidget);
+    expect(find.text('My devices'), findsNothing);
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(find.text('正在检查后台服务...'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(find.text('正在连接后台事件...'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(find.text('运行环境已就绪'), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(find.text('My devices'), findsWidgets);
+    await tester.pumpWidget(const SizedBox());
+    unawaited(backend.events.close());
+  });
+  testWidgets(
+      'Signed-out service does not present its idle signal channel as a network failure',
+      (tester) async {
+    final backend = EventBackend();
+    backend.snapshot
+        .addAll({'logged_in': false, 'device_id': null, 'ws_connected': false});
+    await tester.pumpWidget(ClientApp(bridge: backend));
+    await tester.pumpAndSettle();
+    expect(find.text('Email or username'), findsOneWidget);
+    expect(find.text('Network disconnected. Reconnecting…'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    unawaited(backend.events.close());
+  });
+  testWidgets('Local startup completes before the device HTTP request',
+      (tester) async {
+    final backend = EventBackend();
+    await tester.pumpWidget(ClientApp(bridge: backend));
+    await tester.pumpAndSettle();
+    expect(find.text('My devices'), findsWidgets);
+    expect(find.text('Preparing runtime environment'), findsNothing);
+    backend.update({'ws_connected': false});
+    await tester.pumpAndSettle();
+    expect(find.text('Network disconnected. Reconnecting…'), findsOneWidget);
+    backend.deviceReply.complete([
+      {'device_id': 1, 'device_name': 'My PC', 'status': 'online'}
+    ]);
+    await tester.pumpAndSettle();
+    expect(find.text('Network disconnected. Reconnecting…'), findsOneWidget);
+    expect(find.text('My PC'), findsWidgets);
+    await tester.pumpWidget(const SizedBox());
+    unawaited(backend.events.close());
+  });
+
+  testWidgets('Service loss keeps the workspace and recovery clears the banner',
+      (tester) async {
+    final backend = EventBackend();
+    backend.deviceReply.complete([
+      {'device_id': 1, 'device_name': 'My PC', 'status': 'online'}
+    ]);
+    await tester.pumpWidget(ClientApp(bridge: backend));
+    await tester.pumpAndSettle();
+    backend.connection(false);
+    await tester.pumpAndSettle();
+    expect(find.text('Background service disconnected. Reconnecting…'),
+        findsOneWidget);
+    expect(find.text('My PC'), findsWidgets);
+    backend.connection(true);
+    backend.update({'service_session_id': 'second'});
+    await tester.pumpAndSettle();
+    expect(find.text('Background service disconnected. Reconnecting…'),
+        findsNothing);
+    expect(find.text('My PC'), findsWidgets);
+    await tester.pumpWidget(const SizedBox());
+    unawaited(backend.events.close());
+  });
+
+  testWidgets('Startup failure can start a fresh event subscription',
+      (tester) async {
+    final backend = EventBackend()..failStartup = true;
+    backend.deviceReply.complete([]);
+    await tester.pumpWidget(ClientApp(bridge: backend));
+    await tester.pumpAndSettle();
+    expect(find.text('Service unavailable'), findsOneWidget);
+    backend.failStartup = false;
+    await tester.tap(find.byType(FilledButton));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pumpAndSettle();
+    expect(backend.subscriptions, 2);
+    expect(find.text('My devices'), findsWidgets);
+    await tester.pumpWidget(const SizedBox());
+    unawaited(backend.events.close());
+  });
+}

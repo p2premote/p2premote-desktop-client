@@ -1,0 +1,238 @@
+use p2premote_core::control::{send_command, Data};
+use std::ffi::{c_char, CStr, CString};
+use std::sync::OnceLock;
+mod desktop;
+#[cfg(windows)]
+mod events;
+mod startup;
+
+static RUNTIME: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
+
+fn runtime() -> Result<&'static tokio::runtime::Runtime, String> {
+    RUNTIME
+        .get_or_init(|| tokio::runtime::Runtime::new().map_err(|error| error.to_string()))
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+fn execute(request: &str) -> Result<String, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(request).map_err(|error| error.to_string())?;
+    match value["t"].as_str() {
+        Some("ParseInviteInfo") => {
+            let input = value["c"]["input"]
+                .as_str()
+                .ok_or_else(|| "input must be a string".to_owned())?;
+            let parsed = p2premote_core::invite::parse_invite_info(input);
+            return Ok(serde_json::json!({
+                "t":"CommandResponse", "c":{"ok":true,"data":parsed}
+            })
+            .to_string());
+        }
+        Some("SetAutoStart") => {
+            let enabled = value["c"]["enabled"]
+                .as_bool()
+                .ok_or_else(|| "enabled must be a boolean".to_owned())?;
+            startup::set(runtime()?, enabled)?;
+            return Ok(serde_json::json!({"t":"CommandResponse","c":{"ok":true,"data":{"auto_start":enabled}}}).to_string());
+        }
+        Some("LaunchWindowsRdp") => {
+            let address = value["c"]["address"]
+                .as_str()
+                .ok_or_else(|| "缺少远程桌面地址".to_owned())?;
+            desktop::launch_windows_rdp(address)?;
+            return Ok(serde_json::json!({"t":"CommandResponse","c":{"ok":true}}).to_string());
+        }
+        Some("GetBackgroundService") => {
+            let status = p2premote_core::service_control::query_service_status()
+                .map_err(|error| error.to_string())?;
+            return Ok(serde_json::json!({
+                "t": "CommandResponse", "c": {"ok": true, "data": status}
+            })
+            .to_string());
+        }
+        Some("SetBackgroundService") => {
+            let enabled = value["c"]["enabled"]
+                .as_bool()
+                .ok_or_else(|| "enabled must be a boolean".to_owned())?;
+            #[cfg(target_os = "linux")]
+            {
+                let action = if enabled { "enable" } else { "disable" };
+                let result = std::process::Command::new("pkexec")
+                    .args([
+                        "/usr/bin/systemctl",
+                        action,
+                        "--now",
+                        "p2premote-service.service",
+                    ])
+                    .output()
+                    .map_err(|error| format!("无法管理后台服务：{error}"))?;
+                if !result.status.success() {
+                    return Err(format!(
+                        "后台服务操作失败：{}",
+                        String::from_utf8_lossy(&result.stderr).trim()
+                    ));
+                }
+                return Ok(serde_json::json!({"t":"CommandResponse","c":{"ok":true}}).to_string());
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                if enabled {
+                    #[cfg(windows)]
+                    let executable = std::env::current_exe()
+                        .map_err(|error| error.to_string())?
+                        .with_file_name("resources")
+                        .join("p2premote-service.exe");
+                    #[cfg(not(windows))]
+                    let executable = p2premote_core::config::default_service_path();
+                    p2premote_core::service_control::install_service(&executable)
+                        .and_then(|_| p2premote_core::service_control::enable_service())
+                        .and_then(|_| p2premote_core::service_control::start_service())
+                        .map_err(|error| error.to_string())?;
+                } else {
+                    p2premote_core::service_control::stop_service()
+                        .and_then(|_| p2premote_core::service_control::disable_service())
+                        .map_err(|error| error.to_string())?;
+                }
+                return Ok(
+                    serde_json::json!({"t": "CommandResponse", "c": {"ok": true}}).to_string(),
+                );
+            }
+        }
+        Some("ExportLogs") => {
+            let destination = value["c"]["destination"]
+                .as_str()
+                .filter(|path| !path.trim().is_empty())
+                .ok_or_else(|| "请选择日志导出路径".to_owned())?;
+            let count = p2premote_core::logging::export_logs(std::path::Path::new(destination))
+                .map_err(|error| error.to_string())?;
+            return Ok(serde_json::json!({
+                "t": "CommandResponse", "c": {"ok": true, "data": count}
+            })
+            .to_string());
+        }
+        _ => {}
+    }
+    let command: Data = serde_json::from_value(value).map_err(|error| error.to_string())?;
+    let runtime = runtime()?;
+    if let Data::StartDesktopSession {
+        peer_device_id,
+        rustdesk_tiny_port,
+    } = command
+    {
+        return desktop::launch(runtime, peer_device_id, rustdesk_tiny_port);
+    }
+    let response = runtime
+        .block_on(send_command(command))
+        .map_err(|error| error.to_string())?;
+    serde_json::to_string(&response).map_err(|error| error.to_string())
+}
+
+/// The caller supplies a UTF-8, NUL-terminated request and releases the returned
+/// buffer with p2premote_free after copying it.
+///
+/// # Safety
+/// request must point to a valid C string for the duration of this call.
+#[no_mangle]
+pub unsafe extern "C" fn p2premote_command(request: *const c_char) -> *mut c_char {
+    let result = std::panic::catch_unwind(|| {
+        if request.is_null() {
+            return Err("Empty request".to_owned());
+        }
+        let request = unsafe { CStr::from_ptr(request) }
+            .to_str()
+            .map_err(|error| error.to_string())?;
+        execute(request)
+    })
+    .unwrap_or_else(|_| Err("Native command failed".to_owned()));
+    let envelope = match result {
+        Ok(response) => serde_json::json!({"response": response}),
+        Err(error) => serde_json::json!({"error": error}),
+    };
+    CString::new(envelope.to_string()).unwrap().into_raw()
+}
+
+/// Starts the Windows service event subscription for the installed application.
+/// # Safety
+/// directory must be a valid, NUL-terminated UTF-8 application directory.
+#[cfg(windows)]
+#[no_mangle]
+pub unsafe extern "C" fn p2premote_events_start(directory: *const c_char) -> *mut c_char {
+    let result = std::panic::catch_unwind(|| {
+        if directory.is_null() {
+            return Err("Application directory is required".to_owned());
+        }
+        let path = unsafe { CStr::from_ptr(directory) }
+            .to_str()
+            .map_err(|error| error.to_string())?;
+        events::start(std::path::PathBuf::from(path))
+    })
+    .unwrap_or_else(|_| Err("Cannot start service events".to_owned()));
+    let value = match result {
+        Ok(()) => serde_json::json!({"ok":true}),
+        Err(error) => serde_json::json!({"error":error}),
+    };
+    CString::new(value.to_string()).unwrap().into_raw()
+}
+
+/// Blocks until the next event. A null result marks the end of the subscription.
+/// Release non-null buffers with p2premote_free.
+#[cfg(windows)]
+#[no_mangle]
+pub extern "C" fn p2premote_events_next() -> *mut c_char {
+    match std::panic::catch_unwind(events::next)
+        .unwrap_or_else(|_| Err("Service event reader failed".to_owned()))
+    {
+        Ok(Some(value)) => CString::new(value).unwrap().into_raw(),
+        Ok(None) => std::ptr::null_mut(),
+        Err(error) => {
+            CString::new(serde_json::json!({"kind":"fatal","data":{"message":error}}).to_string())
+                .unwrap()
+                .into_raw()
+        }
+    }
+}
+
+/// Cancels the subscription and releases a blocked event reader.
+#[cfg(windows)]
+#[no_mangle]
+pub extern "C" fn p2premote_events_stop() {
+    let _ = std::panic::catch_unwind(events::stop);
+}
+
+/// # Safety
+/// response must be an unreleased pointer returned by p2premote_command.
+#[no_mangle]
+pub unsafe extern "C" fn p2premote_free(response: *mut c_char) {
+    if !response.is_null() {
+        drop(unsafe { CString::from_raw(response) });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_command_returns_a_releasable_error() {
+        let request = CString::new(r#"{"t":"UnknownCommand"}"#).unwrap();
+        unsafe {
+            let response = p2premote_command(request.as_ptr());
+            let value: serde_json::Value =
+                serde_json::from_slice(CStr::from_ptr(response).to_bytes()).unwrap();
+            p2premote_free(response);
+            assert!(value["error"].as_str().unwrap().contains("UnknownCommand"));
+        }
+    }
+
+    #[test]
+    fn null_request_returns_an_error() {
+        unsafe {
+            let response = p2premote_command(std::ptr::null());
+            let value: serde_json::Value =
+                serde_json::from_slice(CStr::from_ptr(response).to_bytes()).unwrap();
+            p2premote_free(response);
+            assert_eq!(value["error"], "Empty request");
+        }
+    }
+}

@@ -5,12 +5,13 @@ export LANG=${LANG:-en_US.UTF-8}
 export LC_ALL=${LC_ALL:-en_US.UTF-8}
 
 usage() {
-  echo "Usage: scripts/build-macos.sh -v <version> [--no-sccache] [--unsigned]"
+  echo "Usage: scripts/build-macos.sh -v <version> [--flutter] [--no-sccache] [--unsigned]"
 }
 
 version=""
 use_sccache=1
 unsigned=0
+flutter_client=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -v)
@@ -20,6 +21,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     --no-sccache) use_sccache=0; shift ;;
     --unsigned) unsigned=1; shift ;;
+    --flutter) flutter_client=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
   esac
@@ -39,6 +41,13 @@ if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]]; then
 fi
 
 repo_dir="$(cd "$(dirname "$0")/.." && pwd)"
+if [[ "$flutter_client" == 1 ]]; then
+  command -v "${FLUTTER:-flutter}" >/dev/null || { echo "Set FLUTTER to the Flutter SDK executable." >&2; exit 1; }
+  xcodebuild -version >/dev/null 2>&1 || {
+    echo "Flutter macOS builds require full Xcode. Install Xcode and select its developer directory with xcode-select." >&2
+    exit 1
+  }
+fi
 cargo_target_dir="$repo_dir/target/macos-universal"
 dist_dir="$repo_dir/artifacts/macos-universal"
 export CARGO_TARGET_DIR="$cargo_target_dir"
@@ -66,7 +75,11 @@ if [[ ! "$git_commit" =~ ^[0-9a-f]{6}$ ]]; then
   echo "Failed to resolve the current git commit id" >&2
   exit 1
 fi
-if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+if [[ "$flutter_client" == 1 ]]; then
+  build_version="$version"
+  flutter_version="$(awk '/^version:/ {split($2, parts, "+"); print parts[1]}' "$repo_dir/flutter_client/pubspec.yaml")"
+  [[ "$version" == "$flutter_version" ]] || { echo "Flutter version must match pubspec.yaml ($flutter_version)" >&2; exit 1; }
+elif [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   build_version="$version-$git_commit"
 else
   build_version="$version"
@@ -183,13 +196,20 @@ mkdir -p "$resources_dir" "$build_dir/x86_64" "$build_dir/arm64"
 build_rust_helper() {
   local triple="$1"
   local arch_dir="$2"
+  local packages=(-p p2premote-service -p p2premote-cli)
+  if [[ "$flutter_client" == 1 ]]; then
+    packages+=(-p p2premote-flutter)
+  fi
   P2PREMOTE_CLIENT_VERSION="$build_version" \
   P2PREMOTE_PUNCH_LIB_DIR="$arch_dir" cargo build \
     --manifest-path "$repo_dir/Cargo.toml" \
     --release --target "$triple" \
-    -p p2premote-service -p p2premote-cli
+    "${packages[@]}"
   cp "$cargo_target_dir/$triple/release/p2premote-service" "$arch_dir/p2premote-service"
   cp "$cargo_target_dir/$triple/release/p2premote-cli" "$arch_dir/p2premote-cli"
+  if [[ "$flutter_client" == 1 ]]; then
+    cp "$cargo_target_dir/$triple/release/libp2premote_flutter.dylib" "$arch_dir/libp2premote_flutter.dylib"
+  fi
 }
 
 build_wg() {
@@ -234,6 +254,25 @@ elif [[ "$unsigned" == 0 ]]; then
 fi
 
 (cd "$repo_dir" && npm ci && npm run build)
+if [[ "$flutter_client" == 1 ]]; then
+  (
+    cd "$repo_dir/flutter_client"
+    "${FLUTTER:-flutter}" build macos --release
+  )
+  app_path="$repo_dir/flutter_client/build/macos/Build/Products/Release/p2pRemote.app"
+  [[ -d "$app_path" ]] || { echo "Flutter app bundle was not produced" >&2; exit 1; }
+  bundle_resources="$app_path/Contents/Resources/resources"
+  mkdir -p "$bundle_resources"
+  for artifact in p2premote-service p2premote-cli libp2premote-wg.dylib .p2premote_default.json; do
+    cp "$resources_dir/$artifact" "$bundle_resources/"
+  done
+  mkdir -p "$bundle_resources/web"
+  cp -a "$repo_dir/dist/." "$bundle_resources/web/"
+  lipo -create "$build_dir/x86_64/libp2premote_flutter.dylib" \
+    "$build_dir/arm64/libp2premote_flutter.dylib" \
+    -output "$app_path/Contents/MacOS/libp2premote_flutter.dylib"
+  lipo "$app_path/Contents/MacOS/libp2premote_flutter.dylib" -verify_arch x86_64 arm64
+else
 macos_config="$build_dir/tauri.macos.conf.json"
 {
   printf '{\n  "package": { "version": "%s" },\n' "$build_version"
@@ -249,6 +288,7 @@ macos_config="$build_dir/tauri.macos.conf.json"
 )
 
 app_path="$(find "$cargo_target_dir/universal-apple-darwin/release/bundle/macos" -maxdepth 1 -name '*.app' -print -quit)"
+fi
 [[ -n "$app_path" ]] || { echo "Universal app bundle was not produced." >&2; exit 1; }
 # Tauri v1 resource copying dereferences framework links. Copy the whole nested
 # app with ditto instead, before the final signature seals the outer app.
@@ -270,10 +310,14 @@ lipo "$app_path/Contents/MacOS/p2pRemote" -verify_arch x86_64 arm64
 # 优化器拆进指令立即数（字节扫描不可靠），改为运行 --version 取真实值；
 # 历史上 tag 触发的构建曾因 Cargo.toml 未盖章出现"文件名 1.13.x、软件内
 # 1.12.4-fb23c3"
+if [[ "$flutter_client" == 1 ]]; then
+  /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app_path/Contents/Info.plist" | grep -qxF "$build_version"
+else
 "$app_path/Contents/MacOS/p2pRemote" --version | grep -qF "$build_version" || {
   echo "GUI binary does not report build version $build_version" >&2
   exit 1
 }
+fi
 "$app_path/Contents/Resources/resources/p2premote-service" --version | grep -qF "$build_version" || {
   echo "service binary does not report build version $build_version" >&2
   exit 1
@@ -323,6 +367,9 @@ python3 "$repo_dir/scripts/verify-macos-app-links.py" "$bundled_tiny_app" \
 cp "$repo_dir/src-tauri/macos/top.p2premote.service.plist" \
   "$pkg_staging/Library/LaunchDaemons/top.p2premote.service.plist"
 pkg_path="$dist_dir/p2pRemote_${build_version}_macos-universal.pkg"
+if [[ "$flutter_client" == 1 ]]; then
+  pkg_path="$repo_dir/flutter_client/build/p2premote-${build_version}-macos-universal.pkg"
+fi
 rm -f "$pkg_path"
 pkgbuild \
   --root "$pkg_staging" \
