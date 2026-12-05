@@ -65,9 +65,11 @@ Unicode true
   ; (Tauri's template deletes the app entry, PREUNINSTALL deletes the notifier's).
   ${If} $1 == "on"
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "p2premote" '"$INSTDIR\p2premote.exe"'
-    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "p2premote-notifier" '"$INSTDIR\resources\p2premote-notifier.exe" --agent'
     DetailPrint "Restored autostart registry entries (auto_start enabled)"
   ${EndIf}
+
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "p2premote-notifier" '"$INSTDIR\resources\p2premote-notifier.exe" --agent'
+  nsis_tauri_utils::RunAsUser "$INSTDIR\resources\p2premote-notifier.exe" "--agent"
 
   ; Install + enable(AutoStart) + start the service. Retry to survive the SCM
   ; marked-for-delete window that the uninstall phase can leave behind; a failed

@@ -107,7 +107,9 @@ mod platform {
             let executable = std::env::current_exe().map_err(|error| error.to_string())?;
             let command = format!("\"{}\"", executable.display());
             self.save("p2premote", if enabled { Some(&command) } else { None })?;
-            self.save("p2premote-notifier", None)
+            let notifier = executable.parent().ok_or("无法定位通知程序")?
+                .join("resources").join("p2premote-notifier.exe");
+            self.save("p2premote-notifier", Some(&format!("\"{}\" --agent", notifier.display())))
         }
         pub fn restore(&self) -> Result<(), String> {
             self.save("p2premote", self.previous.as_deref())?;

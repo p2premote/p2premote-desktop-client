@@ -28,9 +28,11 @@ Windows 7 SP1 x64 发行目标使用 Flutter 3.19.6、Dart 3.3.4 和 Rust 1.77.2
 .\build-installer.ps1
 ```
 
-安装包位于 `build/p2premote-1.14.1-windows-win7-x64-setup.exe`，普通 Windows 目标为 `build/p2premote-1.14.1-windows-x64-setup.exe`。打包脚本读取构建目录中的目标记录；显式传入的 `-ReleaseTarget` 必须与构建目标一致。Windows 窗口关闭后保留托盘入口；收到连接请求时显示通知，点击通知可打开审批位置。已建立的连接可启动 RustDeskTiny，Windows 对端上报 RDP 服务时还可打开系统远程桌面配置。
+安装包位于 `build/p2premote-1.14.1-windows-win7-x64-setup.exe`，普通 Windows 目标为 `build/p2premote-1.14.1-windows-x64-setup.exe`。打包脚本读取构建目录中的目标记录；显式传入的 `-ReleaseTarget` 必须与构建目标一致。脚本使用仓库原有 Tauri CLI 和 `src-tauri/installer-v1.nsi` 模板，将已编译的 Flutter 程序及依赖交给原打包器，沿用安装向导、升级、快捷方式和卸载数据选项。打包前需安装仓库的 npm 依赖。Windows 窗口关闭后保留托盘入口；收到连接请求时显示通知，点击通知可打开审批位置。已建立的连接可启动 RustDeskTiny，Windows 对端上报 RDP 服务时还可打开系统远程桌面配置。
 
 Windows 图形入口为 `p2premote.exe`。服务、CLI、网络组件和 Web 管理资源位于 `resources/`，机器数据继续使用安装目录中的 `data/`。桌面登录页可保存账号会话并启用自动登录；恢复会话通过后台持有的 refresh token 完成，界面不保存密码。设置页的自启动开关同步更新用户启动项和后台服务的启动方式。
+
+Windows 安装包保留独立的 `resources/p2premote-notifier.exe`。安装后启动通知代理，并为用户登录设置独立启动项；GUI 自启动关闭时仍保留通知代理。后台服务在被动隧道建立后向代理投递通知，因此无需启动 Flutter GUI 即可收到提醒。
 
 桌面启动时，对已登录账号刷新一次本机注册信息，沿用后台保存的设备身份。注册失败时，页面保留原因并提供重试。
 

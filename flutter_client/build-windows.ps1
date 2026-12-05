@@ -19,7 +19,7 @@ $env:P2PREMOTE_CLIENT_VERSION = ($versionLine -replace '^version:\s*', '').Split
 $env:P2PREMOTE_RELEASE_TARGET = $ReleaseTarget
 Push-Location $repository
 try {
-    $cargoArguments = @('build', '-p', 'p2premote-flutter', '-p', 'p2premote-service', '-p', 'p2premote-cli', '--target-dir', $TargetDirectory)
+    $cargoArguments = @('build', '-p', 'p2premote-flutter', '-p', 'p2premote-service', '-p', 'p2premote-cli', '-p', 'p2premote-notifier', '--target-dir', $TargetDirectory)
     if ($Mode -eq 'release') { $cargoArguments += '--release' }
     & cargo "+$RustToolchain" @cargoArguments
     if ($LASTEXITCODE -ne 0) { throw 'Rust bridge build failed' }
@@ -39,7 +39,7 @@ try {
     $resources = Join-Path $output 'resources'
     New-Item -ItemType Directory -Path "$resources\web" -Force | Out-Null
     Set-Content -LiteralPath "$resources\.release-target" -Value $ReleaseTarget -Encoding ASCII
-    foreach ($binary in @('p2premote-service.exe', 'p2premote-cli.exe')) {
+    foreach ($binary in @('p2premote-service.exe', 'p2premote-cli.exe', 'p2premote-notifier.exe')) {
         Copy-Item -LiteralPath "$TargetDirectory\$Mode\$binary" -Destination $resources
     }
     foreach ($asset in @('p2premote-wg.dll', 'wintun.dll', '.p2premote_default.json')) {
