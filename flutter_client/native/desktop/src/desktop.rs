@@ -58,8 +58,8 @@ fn executable() -> Result<PathBuf, String> {
         .to_path_buf();
     #[cfg(windows)]
     let candidates = vec![
-        directory.join("RustDeskTiny/RustDeskTiny.exe"),
-        directory.join("RustDeskTiny/RustDeskTinyLegacy.exe"),
+        directory.join("resources/RustDeskTiny/RustDeskTiny.exe"),
+        directory.join("resources/RustDeskTiny/RustDeskTinyLegacy.exe"),
     ];
     #[cfg(target_os = "macos")]
     let candidates =
