@@ -60,7 +60,9 @@ def main():
         try:
             with urlopen("http://127.0.0.1:48083/", timeout=1) as response:
                 page = response.read().lower()
-                assert response.status == 200 and b"assets/" in page
+                assert response.status == 200 and b"flutter.js" in page
+            with urlopen("http://127.0.0.1:48083/main.dart.js", timeout=1) as response:
+                assert response.status == 200 and len(response.read()) > 100000
             break
         except URLError:
             if time.monotonic() >= deadline:

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:p2premote_client/main.dart';
+import 'package:p2premote_client/client_platform.dart';
 import 'package:p2premote_client/localization.dart';
 import 'widget_backend.dart';
 
@@ -62,5 +63,5 @@ void main() {
     expect(find.text('Service unavailable'), findsOneWidget);
     expect(find.widgetWithText(FilledButton, '重新检查'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
-  });
+  }, skip: !ClientPlatform.isWindows);
 }

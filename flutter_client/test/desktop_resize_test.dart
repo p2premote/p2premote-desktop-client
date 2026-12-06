@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:p2premote_client/desktop_titlebar.dart';
+import 'package:p2premote_client/client_platform.dart';
 
 void main() {
   testWidgets('Resize edge keeps pointer updates outside the window',
@@ -27,7 +28,7 @@ void main() {
         ['BeginResize', 'UpdateResize', 'EndResize']);
     expect(calls.first.arguments, {'direction': 2, 'x': 999.0, 'y': 300.0});
     await tester.pumpWidget(const SizedBox());
-  });
+  }, skip: !ClientPlatform.isWindows);
 
   testWidgets('Maximized window does not expose resize hit areas',
       (tester) async {

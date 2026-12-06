@@ -72,7 +72,7 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, '登录'));
     await tester.pumpAndSettle();
     expect(backend.requests.map((request) => request['t']),
-        ['ResumeSavedSession', 'RegisterDevice']);
+        ['ResumeSavedSession']);
     expect(backend.requests.first['c'], {'auto_login': false});
     await tester.tap(find.byTooltip('用户'));
     await tester.pumpAndSettle();

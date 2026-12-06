@@ -119,7 +119,11 @@ static void my_application_activate(GApplication* application) {
                                             window_method_call, self, nullptr);
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
-  self->indicator = app_indicator_new("p2premote", "network-vpn",
+  g_autofree gchar* executable = g_file_read_link("/proc/self/exe", nullptr);
+  g_autofree gchar* executable_dir = g_path_get_dirname(executable);
+  g_autofree gchar* tray_icon = g_build_filename(
+      executable_dir, "data", "tray_icon.png", nullptr);
+  self->indicator = app_indicator_new("p2premote", tray_icon,
       APP_INDICATOR_CATEGORY_APPLICATION_STATUS);
   app_indicator_set_title(self->indicator, "p2pRemote");
   GtkWidget* menu = gtk_menu_new();

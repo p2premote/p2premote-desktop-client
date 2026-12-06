@@ -42,7 +42,7 @@ case "$kind" in
     asset="RustDeskTiny.deb"
     release_asset="RustDeskTiny-${RUSTDESK_TINY_VERSION}.deb"
     base_url="$RUSTDESK_TINY_BASE_URL"
-    version="$RUSTDESK_TINY_VERSION"
+    version="${RUSTDESK_TINY_LINUX_VERSION:-$RUSTDESK_TINY_VERSION}"
     sha="$RUSTDESK_TINY_LINUX_AMD64_SHA256" ;;
   macos-x86_64)
     asset="RustDeskTiny-macos-x86_64.zip"

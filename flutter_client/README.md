@@ -52,6 +52,8 @@ Linux 使用 `FLUTTER=/path/to/flutter/bin/flutter bash build-linux.sh` 构建�
 
 在同一 Linux 构建环境执行 `bash build-deb.sh` 生成 `build/p2premote_1.14.1_amd64.deb`，还需安装 `dpkg-dev`。脚本按实际 ELF 依赖生成运行库要求，并合并项目指定的 RustDeskTiny DEB。使用 `sudo apt install ./build/p2premote_1.14.1_amd64.deb` 安装。
 
+Linux 安装包已在 Ubuntu 20.04.6 x64 编译并验证首次安装、覆盖安装、服务、自启动、GUI 和 Web 资源访问，详见 [Ubuntu 20.04 验证记录](../docs/flutter-ubuntu20-validation.md)。内置 RustDeskTiny 使用 1.5.2 Release 下的 `RustDeskTiny-1.5.1.deb`，由构建脚本解包合入安装包。该三方产物要求 GLIBC 2.28，Ubuntu 18.04 的 glibc 2.27 无法满足。
+
 Linux 安装目录为 `/opt/p2premote`：Flutter 程序和资源在 `gui/`，服务、CLI、WireGuard 和 Web 资源在 `resources/`，机器状态仍在 `data/`。`p2premote` 和 `p2premote-cli` 为启动入口，`/opt/p2premote/p2premote` 保持为用户自启动项可调用的固定路径。覆盖安装保留机器状态和服务自启动设置。普通卸载保留机器数据，purge 删除机器数据。
 
 Linux 的应用 ID 为 `top.p2premote.client`，桌面入口为 `top.p2premote.client.desktop`，并安装同名 D-Bus 服务。系统通知中的 `p2pRemote` 按钮可打开窗口和审批区。桌面入口、应用 ID 和通知动作遵循 [GIO 通知约定](https://docs.gtk.org/gio/class.Notification.html)。

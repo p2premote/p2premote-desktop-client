@@ -1,10 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
+// ignore: avoid_web_libraries_in_flutter
 import 'dart:html' as html;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
-import '../lib/fluent_palette.dart';
+import 'package:p2premote_client/fluent_palette.dart';
 
 void main() => runApp(const CompatibilityProbe());
 

@@ -5,7 +5,7 @@ repository="$(dirname "$project")"
 bundle="$project/build/linux/x64/release/bundle"
 version="$(awk '/^version:/ {split($2, parts, "+"); print parts[1]}' "$project/pubspec.yaml")"
 [[ "$(dpkg --print-architecture)" == amd64 ]] || { echo 'The Linux desktop bundle requires amd64' >&2; exit 1; }
-for file in p2premote_client libp2premote_flutter.so lib/libapp.so lib/libflutter_linux_gtk.so data/icudtl.dat resources/p2premote-service resources/p2premote-cli resources/wg resources/wireguard-go resources/web/index.html; do
+for file in p2premote_client libp2premote_flutter.so lib/libapp.so lib/libflutter_linux_gtk.so data/icudtl.dat data/tray_icon.png resources/p2premote-service resources/p2premote-cli resources/wg resources/wireguard-go resources/web/index.html; do
   [[ -f "$bundle/$file" ]] || { echo "Missing $file; run build-linux.sh first" >&2; exit 1; }
 done
 bash "$repository/scripts/fetch-rustdesktiny-artifact.sh" linux-amd64
@@ -19,7 +19,7 @@ mkdir -p "$gui/lib" "$gui/data" "$prefix/resources" "$root/DEBIAN"
 # Only immutable application assets belong in the package.
 cp "$bundle/p2premote_client" "$bundle/libp2premote_flutter.so" "$gui/"
 cp -a "$bundle/lib/." "$gui/lib/"
-cp -a "$bundle/data/flutter_assets" "$bundle/data/icudtl.dat" "$gui/data/"
+cp -a "$bundle/data/flutter_assets" "$bundle/data/icudtl.dat" "$bundle/data/tray_icon.png" "$gui/data/"
 cp -a "$bundle/resources/." "$prefix/resources/"
 install -m 0755 "$repository/packaging/linux/common/configure-installation.sh" "$prefix/resources/configure-installation"
 find "$prefix" -type d -exec chmod 0755 {} +
