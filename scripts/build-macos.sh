@@ -248,6 +248,8 @@ if [[ "$unsigned" == 0 && -n "${APPLE_SIGNING_IDENTITY:-}" ]]; then
     --sign "$APPLE_SIGNING_IDENTITY" "$resources_dir/p2premote-service"
   codesign --force --timestamp --options runtime \
     --sign "$APPLE_SIGNING_IDENTITY" "$resources_dir/p2premote-cli"
+elif [[ "$unsigned" == 1 ]]; then
+  codesign --force --deep --sign - "$resources_dir/RustDeskTiny.app"
 elif [[ "$unsigned" == 0 ]]; then
   echo "APPLE_SIGNING_IDENTITY is required for a distributable Developer ID build." >&2
   exit 1
@@ -330,6 +332,7 @@ for artifact in p2premote-service p2premote-cli libp2premote-wg.dylib; do
 done
 lipo "$app_path/Contents/Resources/resources/RustDeskTiny.app/Contents/MacOS/RustDeskTiny" \
   -verify_arch x86_64 arm64
+codesign --verify --deep --strict --verbose=2 "$bundled_tiny_app"
 codesign --verify --deep --strict --verbose=2 "$app_path"
 
 mkdir -p "$dist_dir"
