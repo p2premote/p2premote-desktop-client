@@ -48,6 +48,7 @@ install -m 755 "$BUNDLE_RESOURCES/libp2premote-wg.dylib" "$ROOT/resources/libp2p
 if [[ -f "$BUNDLE_RESOURCES/p2premote-cli" ]]; then
   install -m 755 "$BUNDLE_RESOURCES/p2premote-cli" "$ROOT/resources/p2premote-cli"
 fi
+/usr/bin/ditto "$BUNDLE_RESOURCES/web" "$ROOT/resources/web"
 
 # GUI 以 console 用户运行，需要能写 machine logs（服务自身的
 # ensure_machine_dirs 也会做同样的收敛，这里保证首启即就绪）。
