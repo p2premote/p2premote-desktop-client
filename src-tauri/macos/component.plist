@@ -7,7 +7,7 @@
      BundleIsRelocatable=false：不向 LaunchServices 查询重定位目标，固定装到
      /Applications（否则会被别处注册的同 ID app——如构建产物、废纸篓里的
      副本——劫持安装位置）；
-     BundleOverwriteAction=update：目标已存在时无条件替换文件。 -->
+     BundleOverwriteAction=upgrade：整体替换应用包，清除旧版遗留文件。 -->
 <array>
     <dict>
         <key>RootRelativeBundlePath</key>
@@ -17,7 +17,7 @@
         <key>BundleIsRelocatable</key>
         <false/>
         <key>BundleOverwriteAction</key>
-        <string>update</string>
+        <string>upgrade</string>
     </dict>
 </array>
 </plist>
