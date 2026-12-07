@@ -32,7 +32,7 @@ class AppDelegate: FlutterAppDelegate, UNUserNotificationCenterDelegate {
     NSApp.activate(ignoringOtherApps: true)
   }
 
-  func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+  override func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
     showClient()
     return true
   }
