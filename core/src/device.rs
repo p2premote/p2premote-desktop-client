@@ -109,7 +109,7 @@ pub(crate) fn current_device_type() -> String {
 fn resolve_device_type<'a>(release_target: Option<&str>, host_os: &'a str) -> &'a str {
     match release_target {
         Some("windows-win7-x64") => "win7",
-        Some("linux-gui-x64") => "linux-gui",
+        Some("linux-gui-x64" | "linux-gui-aarch64") => "linux-gui",
         Some(target) if target.starts_with("linux-docker-") => "linux-headless-docker",
         Some(target) if target.starts_with("linux-headless-") => "linux-headless",
         _ => match host_os {
@@ -1097,6 +1097,10 @@ mod tests {
         assert_eq!(resolve_device_type(None, "windows"), "win10");
         assert_eq!(
             resolve_device_type(Some("linux-gui-x64"), "linux"),
+            "linux-gui"
+        );
+        assert_eq!(
+            resolve_device_type(Some("linux-gui-aarch64"), "linux"),
             "linux-gui"
         );
         assert_eq!(

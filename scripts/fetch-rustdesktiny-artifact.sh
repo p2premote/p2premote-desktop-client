@@ -5,10 +5,10 @@ set -euo pipefail
 # 本地已存在时直接复用（本地构建语义，不校验哈希）；缺失时按
 # scripts/rustdesktiny-artifacts.env 钉版从 GitHub Release 下载并校验 SHA-256。
 #
-# 用法: fetch-rustdesktiny-artifact.sh <windows-x64|windows-win7-x64|linux-amd64|macos-x86_64|macos-aarch64>
+# 用法: fetch-rustdesktiny-artifact.sh <windows-x64|windows-win7-x64|linux-amd64|linux-arm64|macos-x86_64|macos-aarch64>
 
 usage() {
-  echo "usage: $0 <windows-x64|windows-win7-x64|linux-amd64|macos-x86_64|macos-aarch64>" >&2
+  echo "usage: $0 <windows-x64|windows-win7-x64|linux-amd64|linux-arm64|macos-x86_64|macos-aarch64>" >&2
   exit 2
 }
 
@@ -44,6 +44,12 @@ case "$kind" in
     base_url="$RUSTDESK_TINY_BASE_URL"
     version="${RUSTDESK_TINY_LINUX_VERSION:-$RUSTDESK_TINY_VERSION}"
     sha="$RUSTDESK_TINY_LINUX_AMD64_SHA256" ;;
+  linux-arm64)
+    asset="RustDeskTiny-arm64.deb"
+    release_asset="${RUSTDESK_TINY_LINUX_ARM64_ASSET:-}"
+    base_url="$RUSTDESK_TINY_BASE_URL"
+    version="${RUSTDESK_TINY_LINUX_ARM64_VERSION:-}"
+    sha="${RUSTDESK_TINY_LINUX_ARM64_SHA256:-}" ;;
   macos-x86_64)
     asset="RustDeskTiny-macos-x86_64.zip"
     release_asset="$asset"
@@ -66,8 +72,8 @@ if [[ -f "$target" ]]; then
 fi
 
 # 只有确实需要下载时才要求钉版信息齐全（本地复用不校验）
-[[ -n "${base_url:-}" && -n "${version:-}" && -n "$sha" ]] || {
-  echo "RustDeskTiny pin file is missing base URL, version, or the $kind SHA-256" >&2
+[[ -n "${base_url:-}" && -n "${version:-}" && -n "$release_asset" && -n "$sha" ]] || {
+  echo "RustDeskTiny pin file is missing base URL, version, asset name, or the $kind SHA-256; provide the prebuilt artifact at $target" >&2
   exit 1
 }
 

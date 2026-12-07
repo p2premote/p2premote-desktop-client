@@ -104,5 +104,3 @@ Linux 托盘使用原客户端的 `src-tauri/icons/32x32.png`。构建时将图�
 RustDeskTiny 在测试会话显示 “Login screen using Wayland is not supported”。本轮只确认其动态库、版本命令和 GUI 启动；真实远程桌面、锁屏及登录屏幕控制未验收。
 
 真实账号登录、隧道建连、审批和拒绝、完整 Web 管理交互、托盘点击及通知动作未验收。
-
-Linux 的 `core/build.rs` 会跟踪本平台不需要且不存在的 WireGuard 共享库路径。重复执行原生构建会触发 Rust 重编译，影响构建耗时。

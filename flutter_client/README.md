@@ -48,9 +48,22 @@ APK 位于 `build/app/outputs/flutter-apk`。正式签名通过 `android/signing
 
 当前版本为 `1.14.1+1014001`。Android 沿用 `top.p2premote.android` 和原存储键，设备列表、详情与连接状态分别呈现。隧道由 `WgvpnService` 持有，返回设备列表或关闭 Flutter 页面不会主动断开。
 
-Linux 使用 `FLUTTER=/path/to/flutter/bin/flutter bash build-linux.sh` 构建，需要 GTK 3、Ayatana AppIndicator、Rust 1.77.2、Go 和现有 WireGuard 构建脚本所需的工具。产物位于 `build/linux/x64/release/bundle`。
+Linux 使用 `FLUTTER=/path/to/flutter/bin/flutter bash build-linux.sh` 构建，需要 GTK 3、Ayatana AppIndicator、Rust 1.77.2、Go、Node.js 20 和 WireGuard 构建脚本所需的 musl 编译器等工具。脚本按构建机架构选择 x64 或 ARM64，产物分别位于 `build/linux/x64/release/bundle` 和 `build/linux/arm64/release/bundle`。ARM64 必须在 64 位 ARM Linux 上构建，并使用可在该环境运行的 Flutter SDK；Flutter 3.19.6 不支持从 Linux x64 交叉构建 Linux ARM64。
 
-在同一 Linux 构建环境执行 `bash build-deb.sh` 生成 `build/p2premote_1.14.1_amd64.deb`，还需安装 `dpkg-dev`。脚本按实际 ELF 依赖生成运行库要求，并合并项目指定的 RustDeskTiny DEB。使用 `sudo apt install ./build/p2premote_1.14.1_amd64.deb` 安装。
+ARM64 可从 Flutter 源码安装相同版本的 SDK，启动脚本会下载对应的 ARM64 Dart SDK 和 Linux 引擎：
+
+```bash
+git clone --depth 1 --branch 3.19.6 https://github.com/flutter/flutter.git /path/to/flutter
+/path/to/flutter/bin/flutter config --enable-linux-desktop
+/path/to/flutter/bin/flutter precache --linux --web
+FLUTTER=/path/to/flutter/bin/flutter P2PREMOTE_WG_CC=musl-gcc bash build-linux.sh
+```
+
+在同一 Linux 构建环境执行 `bash build-deb.sh`，生成 `build/p2premote_1.14.1_amd64.deb` 或 `build/p2premote_1.14.1_arm64.deb`，还需安装 `dpkg-dev`。脚本校验程序与 RustDeskTiny 的架构，按实际 ELF 依赖生成运行库要求，并解包合入三方组件。使用 `sudo apt install ./build/p2premote_1.14.1_amd64.deb` 安装；ARM64 使用对应的 `arm64.deb`。
+
+ARM64 的 RustDeskTiny 预编译 DEB 放在 `src-tauri/resources/RustDeskTiny-arm64.deb`，也可通过 `RUSTDESK_TINY_DEB=/path/to/arm64.deb bash build-deb.sh` 指定。自动下载使用 `scripts/rustdesktiny-artifacts.env` 中的 `RUSTDESK_TINY_LINUX_ARM64_VERSION`、`RUSTDESK_TINY_LINUX_ARM64_ASSET` 和 `RUSTDESK_TINY_LINUX_ARM64_SHA256`。正式产物发布后填写这些钉版信息。版本策略服务需同步支持 `linux-gui-aarch64` 目标，并配置对应的 ARM64 下载地址。
+
+树莓派 Debian 13 ARM64 已完成含本地 RustDeskTiny 的调试 DEB 构建、首次安装、覆盖安装、服务和图形验证。调试包默认通过 XWayland 运行，正式三方产物配置保持独立。构建环境、产物和图形限制见 [Linux ARM64 验证记录](../docs/flutter-linux-arm64-validation.md)。
 
 Linux 安装包已在 Ubuntu 20.04.6 x64 编译并验证首次安装、覆盖安装、服务、自启动、GUI 和 Web 资源访问，详见 [Ubuntu 20.04 验证记录](../docs/flutter-ubuntu20-validation.md)。内置 RustDeskTiny 使用 1.5.2 Release 下的 `RustDeskTiny-1.5.1.deb`，由构建脚本解包合入安装包。该三方产物要求 GLIBC 2.28，Ubuntu 18.04 的 glibc 2.27 无法满足。
 
@@ -140,7 +153,7 @@ Win7 SP1 的整包运行仍需实机验证。Linux 已在 Ubuntu 22.04 的 WSL �
 
 Linux 图形程序已在虚拟机的普通用户 X11 会话中验证启动、设备列表读取、关窗保留进程，以及通过托盘菜单重新打开。`gapplication launch top.p2premote.client` 已验证安装包的 D-Bus 启动入口，启动后可读取账号设备列表。
 
-系统通知探针已验证中文提示展示、通知按钮恢复窗口，以及原生动作回调到 Flutter。图形测试使用 Xvfb、Openbox、trayer 和 Xfce 通知服务，通过 PAM 注册用户会话。Ubuntu 测试虚拟机上的静态分析和 32 项页面测试通过，新界面 DEB 的覆盖安装、身份和配置保留、运行依赖及 Web 管理检查通过。较早发行版、GNOME 和 Wayland 尚未验证。
+系统通知探针已验证中文提示展示、通知按钮恢复窗口，以及原生动作回调到 Flutter。图形测试使用 Xvfb、Openbox、trayer 和 Xfce 通知服务，通过 PAM 注册用户会话。Ubuntu 测试虚拟机上的静态分析和 32 项页面测试通过，新界面 DEB 的覆盖安装、身份和配置保留、运行依赖及 Web 管理检查通过。较早发行版和 GNOME 尚未验证；树莓派 Wayland 会话中的运行方式与限制见 Linux ARM64 验证记录。
 
 macOS 14.8.9 测试虚拟机已完成 x86_64、arm64 的 Rust 桥接库、后台服务、CLI 和 WireGuard 库编译，并合并为 Universal 产物。x86_64 下的服务和 CLI 版本检查通过。桥接库按应用包目录布局加载，中英文邀请解析通过。Flutter 静态分析无问题，31 项页面测试通过。
 

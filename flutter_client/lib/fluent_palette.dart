@@ -50,7 +50,12 @@ class FluentPalette {
 }
 
 const desktopFontFamily = 'Segoe UI Variable';
-const desktopFontFallback = ['Segoe UI', 'Microsoft YaHei', 'sans-serif'];
+const desktopFontFallback = [
+  'Segoe UI',
+  'Microsoft YaHei',
+  'Noto Sans CJK SC',
+  'sans-serif',
+];
 const desktopMonospace = 'Cascadia Code';
 const desktopMonospaceFallback = ['Consolas', 'Courier New', 'monospace'];
 

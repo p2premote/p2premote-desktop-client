@@ -27,7 +27,9 @@ fn main() {
     if target_os != "windows" {
         println!("cargo:rustc-link-search=native={}", resources_dir.display());
     }
-    println!("cargo:rerun-if-changed={}", punch_library.display());
+    if target_os != "linux" {
+        println!("cargo:rerun-if-changed={}", punch_library.display());
+    }
 
     // Punch/Exchange is compiled in from source on every platform via the
     // p2premote-punch path dependency. Windows/macOS additionally load the

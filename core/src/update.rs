@@ -109,6 +109,7 @@ fn is_supported_update_target(target: &str) -> bool {
         "windows"
             | "windows-win7-x64"
             | "linux-gui-x64"
+            | "linux-gui-aarch64"
             | "linux-headless-x64"
             | "linux-headless-aarch64"
             | "linux-docker-x64"
@@ -203,6 +204,7 @@ mod tests {
             "windows",
             "windows-win7-x64",
             "linux-gui-x64",
+            "linux-gui-aarch64",
             "linux-headless-x64",
             "linux-headless-aarch64",
             "linux-docker-x64",
@@ -212,7 +214,6 @@ mod tests {
         ] {
             assert!(is_supported_update_target(target), "missing {target}");
         }
-        assert!(!is_supported_update_target("linux-gui-aarch64"));
         assert!(!is_supported_update_target(""));
     }
 

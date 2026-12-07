@@ -123,8 +123,12 @@ static void my_application_activate(GApplication* application) {
   g_autofree gchar* executable_dir = g_path_get_dirname(executable);
   g_autofree gchar* tray_icon = g_build_filename(
       executable_dir, "data", "tray_icon.png", nullptr);
-  self->indicator = app_indicator_new("p2premote", tray_icon,
-      APP_INDICATOR_CATEGORY_APPLICATION_STATUS);
+  const gchar* indicator_icon =
+      gtk_icon_theme_has_icon(gtk_icon_theme_get_default(), "p2premote")
+          ? "p2premote" : tray_icon;
+  self->indicator = APP_INDICATOR(g_object_new(
+      APP_INDICATOR_TYPE, "id", "p2premote", "icon-name", indicator_icon,
+      "category", "ApplicationStatus", nullptr));
   app_indicator_set_title(self->indicator, "p2pRemote");
   GtkWidget* menu = gtk_menu_new();
   GtkWidget* open = gtk_menu_item_new_with_label("Open p2pRemote");
@@ -193,6 +197,5 @@ static void my_application_init(MyApplication* self) {}
 MyApplication* my_application_new() {
   return MY_APPLICATION(g_object_new(my_application_get_type(),
                                      "application-id", APPLICATION_ID,
-                                     "flags", G_APPLICATION_FLAGS_NONE,
                                      nullptr));
 }
