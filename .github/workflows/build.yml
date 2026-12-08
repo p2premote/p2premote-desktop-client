@@ -115,6 +115,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ${{ github.repository_owner }}/p2premote-punch-rs
+          # 锁定远端 master 提交 SHA（2026-12-08 经 git ls-remote 验证存在），保证历史 tag 可复现构建
+          ref: 08d415b3900f791a12d3fb2c42d0325d791bf675
           path: p2premote-punch-rs
           token: ${{ env.CHECKOUT_TOKEN }}
 
@@ -122,6 +124,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ${{ github.repository_owner }}/p2premote-wg-ffi
+          # 锁定远端 master 提交 SHA（2026-12-08 经 git ls-remote 验证存在），保证历史 tag 可复现构建
+          ref: 9c5b8ae6ed15f111629abf46118aa8a415411d11
           path: p2premote-wg-ffi
           token: ${{ env.CHECKOUT_TOKEN }}
 
@@ -184,6 +188,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ${{ github.repository_owner }}/p2premote-punch-rs
+          # 锁定远端 master 提交 SHA（2026-12-08 经 git ls-remote 验证存在），保证历史 tag 可复现构建
+          ref: 08d415b3900f791a12d3fb2c42d0325d791bf675
           path: p2premote-punch-rs
           token: ${{ env.CHECKOUT_TOKEN }}
 
@@ -191,6 +197,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ${{ github.repository_owner }}/p2premote-wg-ffi
+          # 锁定远端 master 提交 SHA（2026-12-08 经 git ls-remote 验证存在），保证历史 tag 可复现构建
+          ref: 9c5b8ae6ed15f111629abf46118aa8a415411d11
           path: p2premote-wg-ffi
           token: ${{ env.CHECKOUT_TOKEN }}
 
@@ -248,6 +256,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ${{ github.repository_owner }}/p2premote-punch-rs
+          # 锁定远端 master 提交 SHA（2026-12-08 经 git ls-remote 验证存在），保证历史 tag 可复现构建
+          ref: 08d415b3900f791a12d3fb2c42d0325d791bf675
           path: p2premote-punch-rs
           token: ${{ env.CHECKOUT_TOKEN }}
 
@@ -255,6 +265,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ${{ github.repository_owner }}/p2premote-wg-ffi
+          # 锁定远端 master 提交 SHA（2026-12-08 经 git ls-remote 验证存在），保证历史 tag 可复现构建
+          ref: 9c5b8ae6ed15f111629abf46118aa8a415411d11
           path: p2premote-wg-ffi
           token: ${{ env.CHECKOUT_TOKEN }}
 
@@ -317,6 +329,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ${{ github.repository_owner }}/p2premote-punch-rs
+          # 锁定远端 master 提交 SHA（2026-12-08 经 git ls-remote 验证存在），保证历史 tag 可复现构建
+          ref: 08d415b3900f791a12d3fb2c42d0325d791bf675
           path: p2premote-punch-rs
           token: ${{ env.CHECKOUT_TOKEN }}
 
@@ -324,6 +338,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ${{ github.repository_owner }}/p2premote-wg-ffi
+          # 锁定远端 master 提交 SHA（2026-12-08 经 git ls-remote 验证存在），保证历史 tag 可复现构建
+          ref: 9c5b8ae6ed15f111629abf46118aa8a415411d11
           path: p2premote-wg-ffi
           token: ${{ env.CHECKOUT_TOKEN }}
 
@@ -425,6 +441,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ${{ github.repository_owner }}/p2premote-punch-rs
+          # 锁定远端 master 提交 SHA（2026-12-08 经 git ls-remote 验证存在），保证历史 tag 可复现构建
+          ref: 08d415b3900f791a12d3fb2c42d0325d791bf675
           path: p2premote-punch-rs
           token: ${{ env.CHECKOUT_TOKEN }}
 
@@ -432,6 +450,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ${{ github.repository_owner }}/p2premote-wg-ffi
+          # 锁定远端 master 提交 SHA（2026-12-08 经 git ls-remote 验证存在），保证历史 tag 可复现构建
+          ref: 9c5b8ae6ed15f111629abf46118aa8a415411d11
           path: p2premote-wg-ffi
           token: ${{ env.CHECKOUT_TOKEN }}
 
@@ -495,6 +515,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ${{ github.repository_owner }}/p2premote-punch-rs
+          # 锁定远端 master 提交 SHA（2026-12-08 经 git ls-remote 验证存在），保证历史 tag 可复现构建
+          ref: 08d415b3900f791a12d3fb2c42d0325d791bf675
           path: p2premote-punch-rs
           token: ${{ env.CHECKOUT_TOKEN }}
 
@@ -502,6 +524,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ${{ github.repository_owner }}/p2premote-wg-ffi
+          # 锁定远端 master 提交 SHA（2026-12-08 经 git ls-remote 验证存在），保证历史 tag 可复现构建
+          ref: 9c5b8ae6ed15f111629abf46118aa8a415411d11
           path: p2premote-wg-ffi
           token: ${{ env.CHECKOUT_TOKEN }}
 

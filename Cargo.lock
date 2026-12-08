@@ -3290,7 +3290,7 @@ dependencies = [
 
 [[package]]
 name = "p2premote"
-version = "1.13.7"
+version = "1.14.0"
 dependencies = [
  "chrono",
  "image",
