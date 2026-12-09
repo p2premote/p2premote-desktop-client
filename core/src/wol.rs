@@ -36,6 +36,12 @@ pub fn collect_capability() -> Option<WOLCapability> {
             "tailscale",
             "tun",
             "tap",
+            "wintun",
+            "clash",
+            "mihomo",
+            "sing-box",
+            "vethernet",
+            "wsl",
         ]
         .iter()
         .any(|x| name.contains(x))
@@ -45,7 +51,8 @@ pub fn collect_capability() -> Option<WOLCapability> {
         let mac = iface.mac_addr.as_deref().and_then(normalize_mac);
         for addr in iface.addr {
             if let Addr::V4(v4) = addr {
-                if v4.ip.is_loopback() || v4.ip.is_link_local() {
+                let [a, b, _, _] = v4.ip.octets();
+                if v4.ip.is_loopback() || v4.ip.is_link_local() || (a == 198 && (b == 18 || b == 19)) {
                     continue;
                 };
                 let Some(netmask) = v4.netmask else { continue };

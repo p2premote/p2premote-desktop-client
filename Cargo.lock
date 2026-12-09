@@ -3388,6 +3388,7 @@ dependencies = [
  "hmac",
  "if-addrs",
  "igd-next",
+ "libc",
  "md-5",
  "p256",
  "rand 0.8.8",

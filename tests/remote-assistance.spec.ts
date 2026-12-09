@@ -26,7 +26,7 @@ async function installTauriMock(
     const state = {
       serviceAvailable: true,
       tunnelRuntime: null as unknown,
-      preferences: { prefer_ipv6: true, prefer_tcp: false },
+      preferences: { prefer_ipv6: true, prefer_tcp: false, bypass_virtual_nic: false },
       remoteDeviceType: 'Windows',
       memberLevel: 'pro',
       autoKeepSupported: false,
@@ -121,7 +121,14 @@ async function installTauriMock(
           case 'get_connection_preferences': return { ...state.preferences }
           case 'save_connection_preferences':
             if (state.failPreferences) throw new Error('mock save failed')
-            state.preferences = { prefer_ipv6: Boolean(args?.preferIpv6), prefer_tcp: Boolean(args?.preferTcp) }
+            state.preferences = {
+              prefer_ipv6: Boolean(args?.preferIpv6),
+              prefer_tcp: Boolean(args?.preferTcp),
+              bypass_virtual_nic:
+                args?.bypassVirtualNic === undefined
+                  ? state.preferences.bypass_virtual_nic
+                  : Boolean(args?.bypassVirtualNic),
+            }
             return { ...state.preferences }
           case 'get_wgvpn_lan_access_config': return { ...state.lan }
           case 'get_service_access_policy': return { policy: state.serviceAccess, applied: true }

@@ -294,14 +294,24 @@ fn server_url(config: &MachineConfig, path: &str) -> String {
     format!("{}{}", config.server_url.trim_end_matches('/'), path)
 }
 
+/// 探测本机局域网 IP；启用“绕过虚拟网卡”时优先返回物理网卡 IPv4，避免上报 198.18.x.x。
+fn detect_local_lan_ip(bypass_virtual_nic: bool) -> String {
+    if bypass_virtual_nic || p2premote_punch::api::bypass_virtual_nic_enabled() {
+        if let Some(ip) = p2premote_punch::api::physical_ipv4() {
+            return ip.to_string();
+        }
+    }
+    local_ip_address::local_ip()
+        .map(|ip| ip.to_string())
+        .unwrap_or_else(|_| "127.0.0.1".to_string())
+}
+
 pub async fn register_current_device_auto(config: &mut MachineConfig) -> Result<DeviceInfo> {
     let hostname = hostname::get()
         .map(|h| h.to_string_lossy().to_string())
         .unwrap_or_else(|_| "Unknown".to_string());
 
-    let lan_ip = local_ip_address::local_ip()
-        .map(|ip| ip.to_string())
-        .unwrap_or_else(|_| "127.0.0.1".to_string());
+    let lan_ip = detect_local_lan_ip(config.bypass_virtual_nic);
 
     if crate::device_identity::ensure_device_uuid(config) {
         // 设备身份必须先落盘再发起网络注册，避免响应丢失后生成另一个 UUID。
@@ -379,9 +389,7 @@ pub async fn collect_device_status_report(
         .clone()
         .ok_or_else(|| anyhow!("device uuid missing"))?;
 
-    let lan_ip = local_ip_address::local_ip()
-        .map(|ip| ip.to_string())
-        .unwrap_or_else(|_| "127.0.0.1".to_string());
+    let lan_ip = detect_local_lan_ip(config.bypass_virtual_nic);
     let public_network = refresh_public_network_info(config, false).await;
     let remote_access = current_remote_access();
     let service_port = remote_access

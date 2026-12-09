@@ -7,7 +7,7 @@
         <h2>{{ t('app.settings.group_connection') }}</h2>
         <p>{{ t('app.settings.connection_intro') }}</p>
       </div>
-      <div v-for="key in ['prefer_ipv6', 'prefer_tcp'] as const" :key="key" class="preference-row">
+      <div v-for="key in ['prefer_ipv6', 'prefer_tcp', 'bypass_virtual_nic'] as const" :key="key" class="preference-row">
         <div><label :for="key">{{ t(`app.settings.${key}`) }}</label><p>{{ t(`app.settings.${key}_hint`) }}</p></div>
         <el-switch :id="key" v-model="preferences[key]" :disabled="!loaded || saving" :loading="savingKey === key" @change="savePreferences(key)" />
       </div>
@@ -56,7 +56,7 @@ const { t, locale } = useI18n()
 const loading = ref(false), loaded = ref(false), saving = ref(false), loadError = ref('')
 const saveState = ref<'idle' | 'saved'>('idle')
 let saveStateTimer: ReturnType<typeof window.setTimeout> | undefined
-const preferences = reactive({ prefer_ipv6: true, prefer_tcp: false })
+const preferences = reactive({ prefer_ipv6: true, prefer_tcp: false, bypass_virtual_nic: false })
 const savingKey = ref<keyof typeof preferences | null>(null)
 let savedPreferences = { ...preferences }
 const lan = reactive({ enabled: false, cidrsText: '' })
@@ -84,7 +84,7 @@ async function savePreferences(key: keyof typeof preferences) {
   saveState.value = 'idle'
   if (saveStateTimer) window.clearTimeout(saveStateTimer)
   try {
-    Object.assign(preferences, await invoke<typeof preferences>('save_connection_preferences', { preferIpv6: preferences.prefer_ipv6, preferTcp: preferences.prefer_tcp }))
+    Object.assign(preferences, await invoke<typeof preferences>('save_connection_preferences', { preferIpv6: preferences.prefer_ipv6, preferTcp: preferences.prefer_tcp, bypassVirtualNic: preferences.bypass_virtual_nic }))
     savedPreferences = { ...preferences }
     saveState.value = 'saved'
     saveStateTimer = window.setTimeout(() => { saveState.value = 'idle' }, 2000)

@@ -149,6 +149,7 @@ pub(super) struct SharedRuntimeState {
     status: RuntimeStatus,
     /// 连接偏好在 service 生命周期内以内存为准；仅保存时落盘。
     connection_preferences: crate::traversal_policy::Preferences,
+    bypass_virtual_nic: bool,
     config_server_url: String,
     /// 当前 service 生命周期是否已获准使用持久化令牌登录。
     /// service 启动时仅由记住会话 + 自动登录 + token 开启；显式登录后保持到进程退出。
@@ -197,7 +198,9 @@ impl SharedRuntimeState {
             prefer_ipv6: config.prefer_ipv6,
             prefer_tcp: config.prefer_tcp,
         };
+        self.bypass_virtual_nic = config.bypass_virtual_nic;
         self.config_server_url = config.server_url.clone();
+        p2premote_punch::api::set_bypass_virtual_nic(config.bypass_virtual_nic);
     }
 }
 

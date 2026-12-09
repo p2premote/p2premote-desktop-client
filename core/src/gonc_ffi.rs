@@ -30,6 +30,7 @@ pub struct UdpTunnelRequest {
     pub remote_target_ip: String,
     pub remote_target_port: u16,
     pub allow_relay: bool,
+    pub bypass_virtual_nic: bool,
 }
 
 impl UdpTunnelRequest {
@@ -54,6 +55,7 @@ impl UdpTunnelRequest {
             remote_target_ip: "127.0.0.1".to_string(),
             remote_target_port: wg_listen_port,
             allow_relay: false,
+            bypass_virtual_nic: false,
         }
     }
 }
@@ -675,6 +677,7 @@ impl From<&UdpTunnelRequest> for p2premote_punch::UdpTunnelInput {
             remote_target_ip: request.remote_target_ip.clone(),
             remote_target_port: i32::from(request.remote_target_port),
             allow_relay: request.allow_relay,
+            bypass_virtual_nic: request.bypass_virtual_nic,
         }
     }
 }

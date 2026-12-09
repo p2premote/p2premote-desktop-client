@@ -9,8 +9,9 @@ use std::sync::{
 use tokio::sync::{mpsc, oneshot, Mutex as TokioMutex};
 use tokio::time::{interval, Duration, Instant};
 use tokio_tungstenite::{
-    connect_async,
+    client_async_tls_with_config, connect_async,
     tungstenite::{client::IntoClientRequest, Message},
+    MaybeTlsStream, WebSocketStream,
 };
 use tracing::{debug, error, info, warn};
 
@@ -185,6 +186,238 @@ impl HeartbeatTracker {
     }
 }
 
+/// 建立 WebSocket 连接；启用“绕过虚拟网卡”且目标非回环地址时，优先经物理网卡与直连 DNS 建连，
+/// 避免信令受 Clash TUN / Fake-IP 影响；失败时平滑回退到默认连接路径。
+async fn connect_ws_stream(
+    request: tokio_tungstenite::tungstenite::handshake::client::Request,
+) -> Result<
+    (
+        WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>,
+        tokio_tungstenite::tungstenite::handshake::client::Response,
+    ),
+    tokio_tungstenite::tungstenite::Error,
+> {
+    if p2premote_punch::api::bypass_virtual_nic_enabled() {
+        if let Some((host, port)) = extract_non_loopback_host_port(request.uri()) {
+            match try_connect_ws_bypass(&request, &host, port).await {
+                Ok(connected) => {
+                    info!(
+                        "[ServiceWS] connected via physical NIC bypass: host={}, port={}",
+                        host, port
+                    );
+                    return Ok(connected);
+                }
+                Err(err) => {
+                    warn!(
+                        "[ServiceWS] physical NIC bypass connect failed (falling back to system route): host={}, port={}, err={}",
+                        host, port, err
+                    );
+                }
+            }
+        }
+    }
+    connect_async(request).await
+}
+
+fn extract_non_loopback_host_port(
+    uri: &tokio_tungstenite::tungstenite::http::Uri,
+) -> Option<(String, u16)> {
+    let host = uri.host()?.trim_matches(['[', ']']);
+    if host.is_empty() || host.eq_ignore_ascii_case("localhost") {
+        return None;
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        if ip.is_loopback() {
+            return None;
+        }
+    }
+    let port = uri.port_u16().unwrap_or_else(|| {
+        if uri.scheme_str() == Some("wss") {
+            443
+        } else {
+            80
+        }
+    });
+    Some((host.to_string(), port))
+}
+
+async fn try_connect_ws_bypass(
+    request: &tokio_tungstenite::tungstenite::handshake::client::Request,
+    host: &str,
+    port: u16,
+) -> Result<
+    (
+        WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>,
+        tokio_tungstenite::tungstenite::handshake::client::Response,
+    ),
+    String,
+> {
+    const TOTAL_BUDGET: Duration = Duration::from_secs(8);
+    const DNS_FAMILY_BUDGET: Duration = Duration::from_millis(2500);
+    const RESOLUTION_DELAY: Duration = Duration::from_millis(50);
+    const STAGGER_DELAY: Duration = Duration::from_millis(250);
+    let deadline = Instant::now() + TOTAL_BUDGET;
+
+    // A 与 AAAA 各自独立受 DNS 子预算约束并流式交付结果：
+    // 任一地址族先返回即启动拨号（仅给另一族 50ms 合并窗口），一族超时绝不丢弃另一族已解析地址。
+    let (dns_tx, mut dns_rx) = mpsc::channel::<(bool, Vec<std::net::SocketAddr>)>(2);
+    for is_v6 in [false, true] {
+        let tx = dns_tx.clone();
+        let host = host.to_string();
+        tokio::spawn(async move {
+            let list = tokio::time::timeout(
+                DNS_FAMILY_BUDGET,
+                p2premote_punch::api::resolve_host_bypass(&host, port, is_v6),
+            )
+            .await
+            .ok()
+            .and_then(std::result::Result::ok)
+            .unwrap_or_default();
+            let _ = tx.send((is_v6, list)).await;
+        });
+    }
+    drop(dns_tx);
+
+    let mut queue_v4 = std::collections::VecDeque::new();
+    let mut queue_v6 = std::collections::VecDeque::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut dns_pending = 2usize;
+    let mut prefer_v4_next = true;
+
+    let mut first_arrived = false;
+    while dns_pending > 0 {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if rem.is_zero() {
+            break;
+        }
+        let wait = if first_arrived {
+            rem.min(RESOLUTION_DELAY)
+        } else {
+            rem
+        };
+        match tokio::time::timeout(wait, dns_rx.recv()).await {
+            Ok(Some((is_v6, list))) => {
+                dns_pending -= 1;
+                for addr in list {
+                    if seen.insert(addr) {
+                        if is_v6 {
+                            queue_v6.push_back(addr);
+                        } else {
+                            queue_v4.push_back(addr);
+                        }
+                    }
+                }
+                if !queue_v4.is_empty() || !queue_v6.is_empty() {
+                    first_arrived = true;
+                }
+            }
+            Ok(None) => {
+                dns_pending = 0;
+                break;
+            }
+            Err(_) => break,
+        }
+    }
+
+    let pop_next = |q4: &mut std::collections::VecDeque<std::net::SocketAddr>,
+                    q6: &mut std::collections::VecDeque<std::net::SocketAddr>,
+                    pref_v4: &mut bool|
+     -> Option<std::net::SocketAddr> {
+        let addr = if *pref_v4 {
+            q4.pop_front().or_else(|| q6.pop_front())
+        } else {
+            q6.pop_front().or_else(|| q4.pop_front())
+        };
+        if addr.is_some() {
+            *pref_v4 = !*pref_v4;
+        }
+        addr
+    };
+
+    // 错峰并发尝试每个候选的完整 TCP + TLS + WebSocket Upgrade 握手，首个成功即胜出并取消其余任务。
+    let mut set = tokio::task::JoinSet::new();
+    let mut last_err = "bypass dns returned empty address list".to_string();
+
+    loop {
+        if let Some(target) = pop_next(&mut queue_v4, &mut queue_v6, &mut prefer_v4_next) {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            if !rem.is_zero() {
+                let req = request.clone();
+                set.spawn(async move {
+                    tokio::time::timeout(rem, async {
+                        let tcp_stream = p2premote_punch::api::connect_tcp_bypass(target)
+                            .await
+                            .map_err(|e| format!("tcp connect ({}): {}", target, e))?;
+                        client_async_tls_with_config(req, tcp_stream, None, None)
+                            .await
+                            .map_err(|e| format!("ws/tls handshake ({}): {}", target, e))
+                    })
+                    .await
+                    .unwrap_or_else(|_| Err(format!("ws bypass attempt timeout ({})", target)))
+                });
+            }
+        }
+
+        if set.is_empty() && queue_v4.is_empty() && queue_v6.is_empty() && dns_pending == 0 {
+            break;
+        }
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if rem.is_zero() {
+            last_err = "bypass ws total budget exhausted".to_string();
+            break;
+        }
+        let has_queued = !queue_v4.is_empty() || !queue_v6.is_empty();
+        let wait = if has_queued {
+            rem.min(STAGGER_DELAY)
+        } else {
+            rem
+        };
+
+        tokio::select! {
+            dns_msg = dns_rx.recv(), if dns_pending > 0 => match dns_msg {
+                Some((is_v6, list)) => {
+                    dns_pending -= 1;
+                    for addr in list {
+                        if seen.insert(addr) {
+                            if is_v6 {
+                                queue_v6.push_back(addr);
+                            } else {
+                                queue_v4.push_back(addr);
+                            }
+                        }
+                    }
+                }
+                None => {
+                    dns_pending = 0;
+                }
+            },
+            res = tokio::time::timeout(wait, set.join_next()), if !set.is_empty() => match res {
+                Ok(Some(Ok(Ok(connected)))) => {
+                    set.abort_all();
+                    return Ok(connected);
+                }
+                Ok(Some(Ok(Err(err)))) => {
+                    last_err = err;
+                }
+                Ok(Some(Err(_))) => {}
+                Ok(None) => {}
+                Err(_) => {
+                    if !has_queued && dns_pending == 0 {
+                        last_err = "bypass ws total budget exhausted".to_string();
+                        break;
+                    }
+                }
+            },
+            _ = tokio::time::sleep(wait), if set.is_empty() && !has_queued => {
+                last_err = "bypass ws total budget exhausted".to_string();
+                break;
+            }
+        }
+    }
+    set.abort_all();
+    Err(last_err)
+}
+
 #[derive(Clone)]
 pub struct ServiceWsClient {
     connected: Arc<TokioMutex<bool>>,
@@ -235,7 +468,7 @@ impl ServiceWsClient {
             .map_err(|e| format!("invalid Authorization header: {}", e))?;
         request.headers_mut().insert("Authorization", auth_value);
 
-        let (ws_stream, _) = connect_async(request)
+        let (ws_stream, _) = connect_ws_stream(request)
             .await
             .map_err(|e| format!("WebSocket connection failed: {}", e))?;
 
