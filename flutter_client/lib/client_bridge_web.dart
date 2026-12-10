@@ -1,14 +1,22 @@
-// Browser transport, selected through client_bridge.dart's conditional export.
+// Browser and macOS WKWebView transport, selected through client_bridge.dart.
 // ignore_for_file: avoid_web_libraries_in_flutter
 import 'dart:async';
 import 'dart:convert';
 import 'dart:html' as html;
 import 'client_exception.dart';
+import 'client_platform_web.dart';
+import 'native_web_envelope.dart';
 import 'web_api.dart';
 
 class ClientBridge {
   Future<Map<String, dynamic>> command(String type,
       [Map<String, dynamic>? content]) async {
+    if (ClientPlatform.isNativeWebHost) {
+      final request =
+          jsonEncode({'t': type, if (content != null) 'c': content});
+      final raw = await invokeNativeWebHost('command', request);
+      return decodeNativeWebCommandResponse(raw);
+    }
     if (type == 'ExportLogs') {
       downloadWebLogs();
       return {
@@ -55,6 +63,9 @@ class ClientBridge {
   }
 
   Stream<Map<String, dynamic>> watchChanges() {
+    if (ClientPlatform.isNativeWebHost) {
+      return const Stream.empty();
+    }
     html.WebSocket? socket;
     Timer? retry;
     StreamSubscription? messages, close, errors;

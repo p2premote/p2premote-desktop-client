@@ -7,7 +7,9 @@ class AppDelegate: FlutterAppDelegate, UNUserNotificationCenterDelegate {
   private var statusItem: NSStatusItem?
 
   override func applicationDidFinishLaunching(_ notification: Notification) {
-    super.applicationDidFinishLaunching(notification)
+    if FlutterAppDelegate.instancesRespond(to: #selector(NSApplicationDelegate.applicationDidFinishLaunching(_:))) {
+      super.applicationDidFinishLaunching(notification)
+    }
     UNUserNotificationCenter.current().delegate = self
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     if let image = NSImage(named: NSImage.applicationIconName)?.copy() as? NSImage {

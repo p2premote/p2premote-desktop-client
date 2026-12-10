@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'client_platform.dart';
 import 'web_api.dart';
 import 'localization.dart';
 import 'client_style.dart';
@@ -22,6 +23,7 @@ class _WebHostState extends State<WebHost> {
   @override
   void initState() {
     super.initState();
+    if (ClientPlatform.isNativeWebHost) return;
     webAuthenticationRequired.addListener(expired);
     check();
   }
@@ -145,6 +147,7 @@ class _WebHostState extends State<WebHost> {
 
   @override
   Widget build(BuildContext context) {
+    if (ClientPlatform.isNativeWebHost) return widget.child;
     if (auth?['authenticated'] == true &&
         auth?['security_code_required'] == true &&
         auth?['first_trust_pending'] != true &&

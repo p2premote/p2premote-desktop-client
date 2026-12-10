@@ -1,5 +1,4 @@
 import 'client_platform.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'client_style.dart';
 import 'connection_display.dart';
@@ -327,7 +326,7 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
                 label: context.tr('连接远程桌面'),
                 image: 'mstsc.png',
                 onTap: ready && !widget.busy ? widget.onRdp : null),
-          if (!kIsWeb)
+          if (!ClientPlatform.isBrowserWeb)
             ActionTile(
                 label: context.tr('连接 p2pRemote 桌面'),
                 image: 'rustdesk-tiny.png',

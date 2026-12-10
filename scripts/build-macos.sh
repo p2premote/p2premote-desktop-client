@@ -271,8 +271,13 @@ if [[ "$flutter_client" == 1 ]]; then
   for artifact in p2premote-service p2premote-cli libp2premote-wg.dylib .p2premote_default.json; do
     cp "$resources_dir/$artifact" "$bundle_resources/"
   done
+  rm -rf "$bundle_resources/web"
   mkdir -p "$bundle_resources/web"
   cp -a "$resources_dir/web/." "$bundle_resources/web/"
+  [[ -f "$bundle_resources/web/index.html" && -f "$bundle_resources/web/main.dart.js" ]] || {
+    echo "Bundled Flutter Web fallback assets are incomplete in $bundle_resources/web" >&2
+    exit 1
+  }
   lipo -create "$build_dir/x86_64/libp2premote_flutter.dylib" \
     "$build_dir/arm64/libp2premote_flutter.dylib" \
     -output "$app_path/Contents/MacOS/libp2premote_flutter.dylib"

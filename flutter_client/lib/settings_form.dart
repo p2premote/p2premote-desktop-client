@@ -32,10 +32,11 @@ class _SettingsFormState extends State<SettingsForm> {
   final serviceKey = GlobalKey<ServiceAccessFormState>();
   bool savedLan = false;
   String savedCidrs = '',
-      version = kIsWeb
-          ? const String.fromEnvironment('P2PREMOTE_CLIENT_VERSION',
-              defaultValue: '1.14.1')
-          : '';
+      version = ClientPlatform.hostVersion ??
+          (kIsWeb
+              ? const String.fromEnvironment('P2PREMOTE_CLIENT_VERSION',
+                  defaultValue: '1.14.1')
+              : '');
   String? saveMessage;
   bool get lanDirty => lan != savedLan || cidrs.text != savedCidrs;
   bool get desktop =>
@@ -63,7 +64,7 @@ class _SettingsFormState extends State<SettingsForm> {
       Map? access;
       if (desktop) {
         access = await widget.bridge.value('GetWgvpnLanAccessConfig') as Map;
-        if (!kIsWeb) {
+        if (!ClientPlatform.isBrowserWeb) {
           backgroundService =
               await widget.bridge.value('GetBackgroundService') as Map;
         }
@@ -521,7 +522,7 @@ class _SettingsFormState extends State<SettingsForm> {
       3: '安全',
       if (widget.loggedIn) 4: '账户与产品',
       5: '关于与支持',
-      if (kIsWeb) 6: 'Web 管理',
+      if (ClientPlatform.isBrowserWeb) 6: 'Web 管理',
     };
     return PopScope(
         canPop: false,
@@ -759,7 +760,7 @@ class _SettingsFormState extends State<SettingsForm> {
                                   'https://github.com/p2premote/p2premote-desktop-client')),
                           actionRow(
                               '打包并导出日志',
-                              kIsWeb
+                              ClientPlatform.isBrowserWeb
                                   ? () => widget.bridge.command('ExportLogs')
                                   : ClientPlatform.isWindows
                                       ? () => exportWindowsLogs(
@@ -769,7 +770,8 @@ class _SettingsFormState extends State<SettingsForm> {
                                           builder: (_) => LogExportForm(
                                               bridge: widget.bridge))),
                         ]),
-                        if (kIsWeb) scrollSection([const WebAdminSettings()]),
+                        if (ClientPlatform.isBrowserWeb)
+                          scrollSection([const WebAdminSettings()]),
                       ])),
                     ])),
               ])),

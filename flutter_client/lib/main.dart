@@ -22,7 +22,9 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   if (kIsWeb) {
-    WidgetsBinding.instance.ensureSemantics();
+    if (ClientPlatform.isBrowserWeb) {
+      WidgetsBinding.instance.ensureSemantics();
+    }
     await restoreUiPreferences();
   }
   runApp(const ClientApp());
@@ -198,6 +200,21 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
   final workspaceScrollController = ScrollController();
   Set<String> knownApprovals = {};
   static const windowChannel = MethodChannel('top.p2premote/window');
+  void Function()? openApprovalsDisposer;
+
+  Future<void> _openApprovalsFromHost() async {
+    if (!mounted) return;
+    Navigator.of(context).popUntil((route) => route.isFirst);
+    setState(() => workspace = 0);
+    await refresh();
+    if (!mounted) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && workspaceScrollController.hasClients) {
+        workspaceScrollController.animateTo(0,
+            duration: const Duration(milliseconds: 200), curve: Curves.easeOut);
+      }
+    });
+  }
 
   @override
   void initState() {
@@ -217,22 +234,14 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
             setState(() => maximized = call.arguments == true);
           }
           if (call.method == 'OpenApprovals') {
-            Navigator.of(context).popUntil((route) => route.isFirst);
-            setState(() => workspace = 0);
-            await refresh();
-            if (!mounted) return;
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (mounted && workspaceScrollController.hasClients) {
-                workspaceScrollController.animateTo(0,
-                    duration: const Duration(milliseconds: 200),
-                    curve: Curves.easeOut);
-              }
-            });
+            await _openApprovalsFromHost();
           }
         });
       }
+      openApprovalsDisposer =
+          registerClientOpenApprovalsHandler(_openApprovalsFromHost);
     }
-    if (kIsWeb) {
+    if (ClientPlatform.isBrowserWeb) {
       tunnelEvents = bridge.watchChanges().listen((event) {
         if (!mounted) return;
         if (event['kind'] == 'status') {
@@ -422,6 +431,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
     timer?.cancel();
     if (desktop) {
       clientLocale.removeListener(syncWindowLocale);
+      openApprovalsDisposer?.call();
       windowChannel.setMethodCallHandler(null);
     }
     workspaceScrollController.dispose();
@@ -525,15 +535,16 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
               ? registrationFailure
               : null;
         });
-        if (desktop && !ClientPlatform.isWindows && !kIsWeb) {
+        if (desktop &&
+            !ClientPlatform.isWindows &&
+            !ClientPlatform.isBrowserWeb) {
           final ids = (next['pending_inbound_approvals'] as List? ?? [])
               .map((request) => request['attempt_id'].toString())
               .toSet();
           final newRequests = ids.difference(knownApprovals);
           knownApprovals = ids;
           if (newRequests.isNotEmpty) {
-            await windowChannel.invokeMethod<bool>(
-                'NotifyApproval', context.tr('收到连接请求，点击打开审批'));
+            await notifyClientApproval(context.tr('收到连接请求，点击打开审批'));
           }
         }
       }
