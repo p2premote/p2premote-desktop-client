@@ -1,4 +1,5 @@
 import 'package:flutter/widgets.dart';
+import 'forms_messages.dart';
 import 'original_messages.dart';
 
 final clientLocale = ValueNotifier(const Locale('zh', 'CN'));
@@ -11,6 +12,7 @@ extension ClientTranslation on BuildContext {
 
 final english = {
   ...originalEnglish,
+  ...formsEnglish,
   '设置 Web 管理安全码': 'Set up Web management security code',
   '解锁 Web 管理界面': 'Unlock Web management',
   '安全码': 'Security code',
