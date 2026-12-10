@@ -39,22 +39,29 @@ class ServiceAccessFormState extends State<ServiceAccessForm> {
           ? '${range['start']}'
           : '${range['start']}-${range['end']}')
       .join(', ');
-  List<Map<String, int>> parseRanges(String text) => text
-          .replaceAll(RegExp(r'\s*-\s*'), '-')
-          .split(RegExp(r'[\s,，]+'))
-          .where((part) => part.isNotEmpty)
-          .map((part) {
-        final match = RegExp(r'^(\d{1,5})(?:-(\d{1,5}))?$').firstMatch(part);
-        if (match == null) {
-          throw FormatException(context.tr('端口格式应为 443 或 8000-8080'));
-        }
-        final start = int.parse(match[1]!),
-            end = int.parse(match[2] ?? match[1]!);
-        if (start < 1 || end > 65535 || start > end) {
-          throw FormatException(context.tr('端口范围必须在 1 至 65535 之间'));
-        }
-        return {'start': start, 'end': end};
-      }).toList();
+  List<Map<String, int>> parseRanges(String text) {
+    final parts = text
+        .replaceAll(RegExp(r'\s*-\s*'), '-')
+        .split(RegExp(r'[\s,，]+'))
+        .where((part) => part.isNotEmpty)
+        .toList();
+    // 与主线 ServiceAccessSettings.vue 对齐：每个协议最多 256 个端口条目。
+    if (parts.length > 256) {
+      throw FormatException(context.tr('每个协议最多允许 256 个端口条目。'));
+    }
+    return parts.map((part) {
+      final match = RegExp(r'^(\d{1,5})(?:-(\d{1,5}))?$').firstMatch(part);
+      if (match == null) {
+        throw FormatException(context.tr('端口格式应为 443 或 8000-8080'));
+      }
+      final start = int.parse(match[1]!),
+          end = int.parse(match[2] ?? match[1]!);
+      if (start < 1 || end > 65535 || start > end) {
+        throw FormatException(context.tr('端口范围必须在 1 至 65535 之间'));
+      }
+      return {'start': start, 'end': end};
+    }).toList();
+  }
   void accept(Map value) {
     final policy = value['policy'] as Map;
     mode = policy['mode'] as String;
@@ -188,6 +195,22 @@ class ServiceAccessFormState extends State<ServiceAccessForm> {
                       busy ? null : (value) => setState(() => ping = value)),
               if (tcp.text.trim().isEmpty && udp.text.trim().isEmpty)
                 hint('未填端口，TCP/UDP 均不放行；Ping 单独控制。'),
+              // 与主线 ServiceAccessSettings.vue 的"端口参考"折叠说明对齐：
+              // 常见端口示例 + 规则作用域说明。
+              ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                title: Text(context.tr('端口参考'),
+                    style: Theme.of(context).textTheme.bodySmall),
+                children: [
+                  Text(
+                      context.tr(
+                          '常见 TCP 端口：远程桌面 3389、VNC 5900、p2pRemote 桌面 21121、隧道测速 48084。端口改过时填实际值。'),
+                      style: Theme.of(context).textTheme.bodySmall),
+                  const SizedBox(height: 6),
+                  Text(context.tr('局域网设备的访问权限在“局域网访问”中设置。'),
+                      style: Theme.of(context).textTheme.bodySmall),
+                ],
+              ),
             ],
             if (mode == 'deny') hint('本机仍可访问对端，对端无法访问本机服务。'),
             hint('保存后立即生效，可能中断现有服务连接。'),

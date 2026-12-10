@@ -78,6 +78,9 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('退出登录'));
     await tester.pumpAndSettle();
+    expect(find.text('确定要退出登录吗？'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, '确定'));
+    await tester.pumpAndSettle();
     expect(find.textContaining('继续使用已保存的会话'), findsNothing);
     await tester.pumpWidget(const SizedBox());
   });
@@ -88,6 +91,7 @@ void main() {
     await tester.pumpWidget(ClientApp(bridge: backend));
     await tester.pumpAndSettle();
     await tester.tap(find.text('自动登录'));
+    await tester.pump();
     await tester.enterText(
         find.byWidgetPredicate(
             (widget) => widget is TextField && widget.obscureText),
@@ -97,8 +101,13 @@ void main() {
     await tester.tap(login);
     await tester.pumpAndSettle();
     expect(backend.requests.map((request) => request['t']),
-        ['Login', 'SaveLoginSettings', 'RegisterDevice']);
-    expect(backend.requests[1]['c'], {
+        ['SaveLoginSettings', 'Login', 'SaveLoginSettings', 'RegisterDevice']);
+    expect(backend.requests[0]['c'], {
+      'identifier': '',
+      'remember_me': true,
+      'auto_login': true
+    });
+    expect(backend.requests[2]['c'], {
       'identifier': 'owner@example.com',
       'remember_me': true,
       'auto_login': true

@@ -30,9 +30,22 @@ Future<void> main() async {
   runApp(const ClientApp());
 }
 
-class ClientApp extends StatelessWidget {
+class ClientApp extends StatefulWidget {
   const ClientApp({super.key, this.bridge});
   final ClientBridge? bridge;
+  @override
+  State<ClientApp> createState() => _ClientAppState();
+}
+
+class _ClientAppState extends State<ClientApp> {
+  final overlayHost = ValueNotifier<Widget? Function(BuildContext)?>(null);
+
+  @override
+  void dispose() {
+    overlayHost.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) => ValueListenableBuilder<Locale>(
       valueListenable: clientLocale,
@@ -60,13 +73,26 @@ class ClientApp extends StatelessWidget {
                     mobile: ClientPlatform.isAndroid || ClientPlatform.isIOS),
                 darkTheme: clientTheme(Brightness.dark,
                     mobile: ClientPlatform.isAndroid || ClientPlatform.isIOS),
-                home: WebHost(child: ClientHome(bridge: bridge)),
+                builder: (context, child) =>
+                    ValueListenableBuilder<Widget? Function(BuildContext)?>(
+                        valueListenable: overlayHost,
+                        builder: (context, buildOverlay, _) {
+                          final overlay = buildOverlay?.call(context);
+                          return Stack(fit: StackFit.expand, children: [
+                            child ?? const SizedBox.shrink(),
+                            if (overlay != null) overlay,
+                          ]);
+                        }),
+                home: WebHost(
+                    child: ClientHome(
+                        bridge: widget.bridge, overlayHost: overlayHost)),
               )));
 }
 
 class ClientHome extends StatefulWidget {
-  const ClientHome({super.key, this.bridge});
+  const ClientHome({super.key, this.bridge, this.overlayHost});
   final ClientBridge? bridge;
+  final ValueNotifier<Widget? Function(BuildContext)?>? overlayHost;
   @override
   State<ClientHome> createState() => _ClientHomeState();
 }
@@ -191,12 +217,47 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
   bool rememberMe = false;
   bool autoLogin = false;
   String? savedIdentifier;
+  bool networkRecoveryRunning = false;
+  bool wasConnectionUnavailable = false;
+  Map<String, dynamic>? forceUpdateInfo;
+  bool optionalUpdatePrompted = false;
+  bool startupUpdateChecked = false;
+  bool skipHeadlessDesktopPrompt = false;
+  final Set<dynamic> wakingDeviceIds = {};
+  bool approvalSubmitting = false;
+  Timer? approvalCountdownTimer;
+  int approvalNowSeconds = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+  bool notificationsPrimed = false;
+  final Set<String> handledTerminalJobKeys = {};
+  final Set<dynamic> knownPassivePeers = {};
+  bool identityRebuildNotified = false;
+  bool sessionExpiredNotified = false;
+  bool manualLoggingOut = false;
+  final List<Map<String, String>> pendingJobAlerts = [];
+  bool showingJobAlert = false;
+  bool appForeground = true;
+  String? resolvedRunnerVersion;
+  Future<void> loginPrefSaveQueue = Future<void>.value();
   bool get desktop =>
       kIsWeb ||
       ClientPlatform.isWindows ||
       ClientPlatform.isMacOS ||
       ClientPlatform.isLinux;
   bool get backendUnavailable => ClientPlatform.isWindows && !serviceConnected;
+  bool get wsOffline =>
+      status['logged_in'] == true && status['ws_connected'] == false;
+  bool get connectionUnavailable =>
+      desktop &&
+      (backendUnavailable ||
+          wsOffline ||
+          (!ClientPlatform.isWindows &&
+              refreshError != null &&
+              status['logged_in'] == true));
+  String get currentAppVersion =>
+      resolvedRunnerVersion ??
+      ClientPlatform.hostVersion ??
+      const String.fromEnvironment('P2PREMOTE_CLIENT_VERSION',
+          defaultValue: '1.14.1');
   final workspaceScrollController = ScrollController();
   Set<String> knownApprovals = {};
   static const windowChannel = MethodChannel('top.p2premote/window');
@@ -256,10 +317,13 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
             flashClientTitle();
           }
           knownApprovals = approvals;
+          final previous = status;
           setState(() {
             status = next;
             refreshError = null;
           });
+          _handleStatusTransition(previous, next,
+              initial: !notificationsPrimed);
           if (accountChanged) unawaited(refresh());
         } else if (event['kind'] == 'disconnected') {
           setState(() => refreshError = context.tr('后台服务连接已断开，正在重连'));
@@ -352,16 +416,25 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
         });
         break;
       case 'connection':
-        setState(() => serviceConnected = data['connected'] == true);
+        final connected = data['connected'] == true;
+        final wasDown = wasConnectionUnavailable;
+        setState(() => serviceConnected = connected);
+        if (connected && wasDown && !connectionUnavailable && startupReady) {
+          wasConnectionUnavailable = false;
+          _showSnack(context.tr('网络连接已恢复'));
+        } else if (!connected && startupReady) {
+          wasConnectionUnavailable = true;
+        }
         break;
       case 'status':
+        final previous = status;
         final next = Map<String, dynamic>.from(data);
         final accountChanged = status['logged_in'] != next['logged_in'] ||
             status['device_id'] != next['device_id'] ||
             status['service_session_id'] != next['service_session_id'];
         if (accountChanged) statusGeneration++;
         if (next['logged_in'] != true) {
-          desktopRegistrationChecked = false;
+          if (!busy) desktopRegistrationChecked = false;
           profileLoaded = false;
           userProfile = null;
           devices = [];
@@ -404,6 +477,12 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
             return;
           }
         }
+        _handleStatusTransition(previous, next,
+            initial: event['initial'] == true || !notificationsPrimed);
+        if (desktop && !startupUpdateChecked) {
+          startupUpdateChecked = true;
+          unawaited(checkForUpdates());
+        }
         if (accountChanged || event['initial'] == true) unawaited(refresh());
         break;
     }
@@ -426,7 +505,9 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    widget.overlayHost?.value = null;
     WidgetsBinding.instance.removeObserver(this);
+    approvalCountdownTimer?.cancel();
     tunnelEvents?.cancel();
     timer?.cancel();
     if (desktop) {
@@ -442,6 +523,10 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    appForeground = state == AppLifecycleState.resumed;
+    if (appForeground) {
+      unawaited(_flushPendingJobAlerts());
+    }
     if (ClientPlatform.isWindows && state == AppLifecycleState.resumed) {
       refresh();
       return;
@@ -460,6 +545,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
     } catch (failure) {
       if (mounted) setState(() => refreshError = failure.toString());
     }
+    if (ClientPlatform.isWindows) await windowsEventsQueue;
     await refresh();
   }
 
@@ -476,7 +562,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
           : Map<String, dynamic>.from(await bridge.value('Status') as Map);
       String? registrationFailure;
       if (desktop && next['logged_in'] != true) {
-        desktopRegistrationChecked = false;
+        if (status['logged_in'] == true) desktopRegistrationChecked = false;
         profileLoaded = false;
         userProfile = null;
       }
@@ -508,13 +594,15 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
         localeRestored = true;
       }
       List<Map<String, dynamic>> nextDevices = [];
+      Map? nextProfile = userProfile;
+      bool nextProfileLoaded = profileLoaded;
       if (next['logged_in'] == true) {
-        if (desktop && !profileLoaded) {
+        if (desktop && !nextProfileLoaded) {
           try {
-            userProfile = await bridge.value('GetUserProfile') as Map?;
-            profileLoaded = true;
+            nextProfile = await bridge.value('GetUserProfile') as Map?;
+            nextProfileLoaded = true;
           } catch (_) {
-            userProfile = null;
+            nextProfile = null;
           }
         }
         dynamic result = await bridge.value('GetDeviceList');
@@ -525,8 +613,11 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
       }
       if (mounted &&
           (!ClientPlatform.isWindows || generation == statusGeneration)) {
+        final previous = status;
         setState(() {
           if (!ClientPlatform.isWindows) status = next;
+          userProfile = nextProfile;
+          profileLoaded = nextProfileLoaded;
           devices = nextDevices;
           refreshError = (ClientPlatform.isWindows
                       ? status
@@ -535,6 +626,14 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
               ? registrationFailure
               : null;
         });
+        if (!ClientPlatform.isWindows) {
+          _handleStatusTransition(previous, next,
+              initial: !notificationsPrimed);
+          if (desktop && !startupUpdateChecked) {
+            startupUpdateChecked = true;
+            unawaited(checkForUpdates());
+          }
+        }
         if (desktop &&
             !ClientPlatform.isWindows &&
             !ClientPlatform.isBrowserWeb) {
@@ -587,6 +686,624 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
       .cast<Map>()
       .where((s) => s['peer_device_id'] == peer && s['state'] != 'succeeded')
       .firstOrNull;
+  Map? lifecycleFor(dynamic peer) {
+    final list = (status['tunnel_lifecycles'] as List? ?? [])
+        .cast<Map>()
+        .where((s) => s['peer_device_id'] == peer)
+        .toList();
+    if (list.isEmpty) return null;
+    return list.where((s) => s['state'] != 'not_established').firstOrNull ??
+        list.first;
+  }
+
+  Map? autoKeepFor(dynamic peer) =>
+      (status['auto_keep_statuses'] as List? ?? [])
+          .cast<Map>()
+          .where((entry) => entry['target_device_id'] == peer)
+          .firstOrNull;
+
+  void _showSnack(String message) {
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (messenger == null) return;
+    messenger.clearSnackBars();
+    messenger.showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  void _syncGlobalOverlay() {
+    final host = widget.overlayHost;
+    if (host == null || !mounted) return;
+    if (desktop && forceUpdateInfo != null) {
+      host.value = (ctx) => forceUpdateOverlay(ctx);
+      return;
+    }
+    final approvals = status['pending_inbound_approvals'] as List? ?? [];
+    if (desktop && status['logged_in'] == true && approvals.isNotEmpty) {
+      final first = approvals.first as Map;
+      host.value = (ctx) => inboundApprovalOverlay(ctx, first);
+      return;
+    }
+    if (host.value != null) host.value = null;
+  }
+
+  void _syncApprovalCountdownTimer(Map<String, dynamic> next) {
+    final approvals = next['pending_inbound_approvals'] as List? ?? [];
+    final needTicker = desktop && next['logged_in'] == true && approvals.isNotEmpty;
+    if (needTicker && approvalCountdownTimer == null) {
+      approvalNowSeconds = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      approvalCountdownTimer =
+          Timer.periodic(const Duration(seconds: 1), (_) {
+        if (mounted) {
+          setState(() => approvalNowSeconds =
+              DateTime.now().millisecondsSinceEpoch ~/ 1000);
+          _syncGlobalOverlay();
+        }
+      });
+    } else if (!needTicker && approvalCountdownTimer != null) {
+      approvalCountdownTimer?.cancel();
+      approvalCountdownTimer = null;
+    }
+    _syncGlobalOverlay();
+  }
+
+  void _handleStatusTransition(
+      Map<String, dynamic> previous, Map<String, dynamic> next,
+      {bool initial = false}) {
+    _syncApprovalCountdownTimer(next);
+    final unavailableNow = connectionUnavailable;
+    if (wasConnectionUnavailable && !unavailableNow) {
+      wasConnectionUnavailable = false;
+      if (!initial) _showSnack(context.tr('网络连接已恢复'));
+    } else if (unavailableNow) {
+      wasConnectionUnavailable = true;
+    }
+    if (!desktop) return;
+
+    // 设备身份重建标记在服务启动首帧即可能存在，不能在 initial 时跳过。
+    if (next['device_identity_rebuilt'] == true && !identityRebuildNotified) {
+      identityRebuildNotified = true;
+      final detail = next['device_identity_message']?.toString() ??
+          context.tr('检测到系统副本，已自动创建新的设备身份。');
+      _showSnack('${context.tr('设备身份已更新')}：$detail');
+      unawaited(bridge
+          .command('AcknowledgeDeviceIdentityNotification')
+          .catchError((_) => <String, dynamic>{}));
+    }
+
+    if (initial || !notificationsPrimed) {
+      notificationsPrimed = true;
+      handledTerminalJobKeys.clear();
+      for (final job in (next['active_tunnel_jobs'] as List? ?? []).cast<Map>()) {
+        final state = job['state']?.toString();
+        if (state == 'succeeded' || state == 'failed' || state == 'cancelled') {
+          handledTerminalJobKeys.add(
+              '${job['peer_device_id']}:$state:${job['updated_at'] ?? job['message'] ?? ''}');
+        }
+      }
+      knownPassivePeers
+        ..clear()
+        ..addAll((next['wgvpn_sessions'] as List? ?? [])
+            .cast<Map>()
+            .where((s) => s['is_active'] != true)
+            .map((s) => s['peer_device_id']));
+      return;
+    }
+
+    // 登录失效通知
+    if (previous['logged_in'] == true &&
+        next['logged_in'] != true &&
+        !manualLoggingOut &&
+        next['last_error'] != null &&
+        !sessionExpiredNotified) {
+      sessionExpiredNotified = true;
+      _showSnack(
+          '${context.tr('登录已失效')}：${context.tr('登录凭证已过期或失效，请重新登录。')}');
+    } else if (next['logged_in'] == true) {
+      sessionExpiredNotified = false;
+    }
+
+    // 被动连入通知
+    final passiveSessions = (next['wgvpn_sessions'] as List? ?? [])
+        .cast<Map>()
+        .where((s) => s['is_active'] != true)
+        .toList();
+    final currentPassivePeers =
+        passiveSessions.map((s) => s['peer_device_id']).toSet();
+    final newlyConnectedPassive = passiveSessions.where((s) =>
+        s['approval_pending'] != true &&
+        !knownPassivePeers.contains(s['peer_device_id']));
+    for (final session in newlyConnectedPassive) {
+      final peerId = session['peer_device_id'];
+      final peer =
+          devices.where((d) => d['device_id'] == peerId).firstOrNull;
+      final lifecycle = (next['tunnel_lifecycles'] as List? ?? [])
+          .cast<Map>()
+          .where((l) => l['peer_device_id'] == peerId && l['role'] == 'passive')
+          .firstOrNull;
+      final deviceName =
+          lifecycle?['peer_device_alias']?.toString().trim().isNotEmpty == true
+              ? lifecycle!['peer_device_alias'].toString().trim()
+              : lifecycle?['peer_device_name']?.toString().trim().isNotEmpty ==
+                      true
+                  ? lifecycle!['peer_device_name'].toString().trim()
+                  : peer != null
+                      ? deviceDisplayName(peer)
+                      : context
+                          .tr('设备 #{deviceId}')
+                          .replaceAll('{deviceId}', '$peerId');
+      final username = lifecycle?['source_username']?.toString().trim() ?? '';
+      final msg = username.isNotEmpty
+          ? context
+              .tr('用户 {username} 已使用设备 {deviceName} 连接到本机。')
+              .replaceAll('{username}', username)
+              .replaceAll('{deviceName}', deviceName)
+          : context
+              .tr('未知用户已使用设备 {deviceName} 连接到本机。')
+              .replaceAll('{deviceName}', deviceName);
+      _showSnack('${context.tr('远程设备已连接')}：$msg');
+    }
+    knownPassivePeers
+      ..clear()
+      ..addAll(currentPassivePeers);
+
+    // 主动建链任务终态通知（成功/失败/取消）
+    for (final job in (next['active_tunnel_jobs'] as List? ?? []).cast<Map>()) {
+      final state = job['state']?.toString();
+      if (state != 'succeeded' && state != 'failed' && state != 'cancelled') {
+        continue;
+      }
+      final key =
+          '${job['peer_device_id']}:$state:${job['updated_at'] ?? job['message'] ?? ''}';
+      if (handledTerminalJobKeys.contains(key)) continue;
+      handledTerminalJobKeys.add(key);
+      if (handledTerminalJobKeys.length > 40) {
+        handledTerminalJobKeys.clear();
+        handledTerminalJobKeys.add(key);
+      }
+      if (state == 'cancelled') {
+        _showSnack(context.tr('自动建立隧道已取消'));
+      } else if (state == 'succeeded') {
+        final result = job['result'] as Map?;
+        final rawAddr =
+            (result?['remote_address'] ?? result?['rdp_address'] ?? '')
+                .toString()
+                .replaceFirst(RegExp(r':\d+$'), '');
+        final body = rawAddr.isNotEmpty
+            ? context
+                .tr('目标设备隧道已建立，连接地址：{address}')
+                .replaceAll('{address}', rawAddr)
+            : context.tr('目标设备隧道已建立。');
+        _notifyJobAlert(context.tr('隧道已建立'), body);
+      } else if (state == 'failed') {
+        final reason = job['message']?.toString().trim() ?? '';
+        final body = reason.isNotEmpty
+            ? reason
+            : context.tr('自动建立隧道已结束，仍未建立隧道。');
+        _notifyJobAlert(context.tr('隧道建立失败'), body);
+      }
+    }
+  }
+
+  void _notifyJobAlert(String title, String message) {
+    pendingJobAlerts.add({'title': title, 'message': message});
+    if (!appForeground) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_flushPendingJobAlerts());
+    });
+  }
+
+  Future<void> _flushPendingJobAlerts() async {
+    if (!mounted || !appForeground || showingJobAlert || pendingJobAlerts.isEmpty) {
+      return;
+    }
+    showingJobAlert = true;
+    try {
+      while (mounted && appForeground && pendingJobAlerts.isNotEmpty) {
+        final item = pendingJobAlerts.removeAt(0);
+        await showClientDialog<void>(
+            context: context,
+            builder: (dialogContext) => AlertDialog(
+                  title: Text(item['title']!),
+                  content: SizedBox(width: 380, child: Text(item['message']!)),
+                  actions: [
+                    FilledButton(
+                        onPressed: () => Navigator.pop(dialogContext),
+                        child: Text(context.tr('知道了')))
+                  ],
+                ));
+      }
+    } finally {
+      showingJobAlert = false;
+    }
+  }
+
+  Future<String> resolveCurrentAppVersion() async {
+    if (ClientPlatform.isWindows && resolvedRunnerVersion == null) {
+      try {
+        final v = await windowChannel.invokeMethod<String>('GetVersion');
+        if (v != null && v.trim().isNotEmpty) {
+          resolvedRunnerVersion = v.trim().split('+').first;
+        }
+      } on MissingPluginException {
+        // Widget tests may not mock GetVersion.
+      }
+    }
+    return currentAppVersion;
+  }
+
+  Future<bool> checkForUpdates({bool beforeLogin = false}) async {
+    try {
+      final version = await resolveCurrentAppVersion();
+      final result = await bridge.value(
+          'CheckUpdate', {'current_version': version}) as Map;
+      if (!mounted) return true;
+      final mode = result['mode']?.toString() ?? 'none';
+      if (mode == 'force') {
+        setState(() => forceUpdateInfo = Map<String, dynamic>.from(result));
+        _syncGlobalOverlay();
+        if (beforeLogin) {
+          _showSnack(context.tr('当前版本过低，无法登录，请升级客户端'));
+          unawaited(openExternal('https://www.p2premote.top/#download'));
+        }
+        return false;
+      }
+      if (forceUpdateInfo != null) {
+        setState(() => forceUpdateInfo = null);
+        _syncGlobalOverlay();
+      }
+      if (mode == 'optional' && !beforeLogin && !optionalUpdatePrompted) {
+        optionalUpdatePrompted = true;
+        final current = result['current']?.toString() ?? version;
+        final latest = result['latest']?.toString() ?? '';
+        final notes = result['release_notes']?.toString().trim() ?? '';
+        final baseText = context
+            .tr('发现新版本 v{latest}，当前版本为 v{current}。是否前往官网下载？')
+            .replaceAll('{latest}', latest)
+            .replaceAll('{current}', current);
+        final body = notes.isNotEmpty ? '$baseText\n\n$notes' : baseText;
+        final go = await showClientDialog<bool>(
+            context: context,
+            builder: (dialogContext) => AlertDialog(
+                  title: Text(context.tr('发现新版本')),
+                  content: SizedBox(width: 420, child: Text(body)),
+                  actions: [
+                    TextButton(
+                        onPressed: () => Navigator.pop(dialogContext, false),
+                        child: Text(context.tr('稍后再说'))),
+                    FilledButton(
+                        onPressed: () => Navigator.pop(dialogContext, true),
+                        child: Text(context.tr('前往官网下载'))),
+                  ],
+                ));
+        if (go == true && mounted) {
+          unawaited(openExternal('https://www.p2premote.top/#download'));
+        }
+      }
+      return true;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  void persistLoginPreferences() {
+    if (!desktop) return;
+    final payload = {
+      'identifier': '',
+      'remember_me': rememberMe,
+      'auto_login': rememberMe && autoLogin,
+    };
+    loginPrefSaveQueue = loginPrefSaveQueue
+        .then((_) => bridge.command('SaveLoginSettings', payload))
+        .then((_) {})
+        .catchError((_) {});
+  }
+
+  Future<void> confirmLogout() async {
+    if (forceUpdateInfo != null) return;
+    final confirmed = await showClientDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+              title: Text(context.tr('提示')),
+              content: Text(context.tr('确定要退出登录吗？')),
+              actions: [
+                TextButton(
+                    onPressed: () => Navigator.pop(dialogContext, false),
+                    child: Text(context.tr('取消'))),
+                FilledButton(
+                    onPressed: () => Navigator.pop(dialogContext, true),
+                    child: Text(context.tr('确定'))),
+              ],
+            ));
+    if (confirmed != true || !mounted) return;
+    manualLoggingOut = true;
+    try {
+      await perform('Logout');
+    } finally {
+      manualLoggingOut = false;
+    }
+  }
+
+  Future<void> retryNetworkRecovery() async {
+    if (networkRecoveryRunning) return;
+    setState(() {
+      networkRecoveryRunning = true;
+      error = null;
+    });
+    final wasDown = connectionUnavailable;
+    try {
+      try {
+        await bridge.command('RefreshNetworkInfo');
+      } catch (_) {}
+      await refresh();
+      if (mounted && wasDown && !connectionUnavailable) {
+        wasConnectionUnavailable = false;
+        _showSnack(context.tr('网络连接已恢复'));
+      }
+    } finally {
+      if (mounted) setState(() => networkRecoveryRunning = false);
+    }
+  }
+
+  Future<void> refreshTunnels() async {
+    try {
+      await bridge.command('RefreshTunnelStatus');
+    } catch (_) {}
+    if (ClientPlatform.isWindows) await windowsEventsQueue;
+    await refresh();
+  }
+
+  Future<void> connectToDevice(Map<String, dynamic> device) async {
+    final lifecycle = lifecycleFor(device['device_id']);
+    final graceExpired = lifecycle?['last_result'] == 'health_grace_expired' &&
+        lifecycle?['state'] == 'not_established';
+    if (lifecycle?['state'] == 'recovering') {
+      await cancelRecoveringTunnel(device);
+      return;
+    }
+    if (graceExpired) {
+      await perform('StopActiveTunnel', {'peer_device_id': device['device_id']});
+      if (error == null) {
+        await perform('StartActiveTunnelJob', {
+          'peer_device_id': device['device_id'],
+          'peer_device_name': deviceDisplayName(device),
+          'peer_device_uuid': device['device_uuid'] ?? device['uuid'] ?? '',
+        });
+      }
+      return;
+    }
+    if (isAndroidDevice(device)) {
+      _showSnack(context.tr('Android 设备当前仅支持主动建立隧道，不能作为被动方接收连接'));
+      return;
+    }
+    if (isWindowsDevice(device) && isRdpDisabled(device)) {
+      _showSnack(context.tr(isWindowsHomeEdition(device)
+          ? '对端设备是Windows家庭版,需升级到高级版本或搜索rdpwrap补丁以开启远程桌面服务'
+          : '对端设备未开启远程桌面服务,请在其设置中开启'));
+      return;
+    }
+    final keep = autoKeepFor(device['device_id']);
+    if (keep?['enabled'] == true && keep?['state'] == 'paused_remote_stop') {
+      try {
+        await bridge.command('SetAutoKeep', {
+          'target_device_id': device['device_id'],
+          'enabled': true,
+        });
+      } catch (_) {}
+    }
+    await perform('StartActiveTunnelJob', {
+      'peer_device_id': device['device_id'],
+      'peer_device_name': deviceDisplayName(device),
+      'peer_device_uuid': device['device_uuid'] ?? device['uuid'] ?? '',
+    });
+  }
+
+  Future<void> cancelRecoveringTunnel(Map<String, dynamic> device) async {
+    final lifecycle = lifecycleFor(device['device_id']);
+    final isPassive = lifecycle?['role'] == 'passive';
+    await perform(
+        isPassive ? 'StopTunnel' : 'StopActiveTunnel',
+        isPassive
+            ? {'source_device_id': device['device_id']}
+            : {'peer_device_id': device['device_id']});
+    if (error == null && mounted) {
+      _showSnack(context.tr('已取消自动建立隧道'));
+    }
+  }
+
+  Future<void> rebuildAutoKeepTunnel(Map<String, dynamic> device) async {
+    await perform('DisconnectActiveTunnel', {
+      'peer_device_id': device['device_id'],
+      'auto_keep_enabled': true,
+    });
+    if (error == null && mounted) {
+      _showSnack(context.tr('隧道已断开，系统将自动重新建立'));
+    }
+  }
+
+  Future<bool> confirmHeadlessIfNeeded(Map<String, dynamic> device) async {
+    if (!isHeadlessDevice(device) || skipHeadlessDesktopPrompt) return true;
+    var skipDraft = false;
+    final confirmed = await showClientDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (dialogContext) => StatefulBuilder(
+            builder: (context, update) => AlertDialog(
+                  title: Text(context.tr('连接前请准备远程桌面服务')),
+                  content: SizedBox(
+                      width: 420,
+                      child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(context.tr(
+                                '对端使用的是 headless（无图形界面）版本。你需要在对端自行安装并启用所需的远程桌面服务，才能连接桌面。')),
+                            const SizedBox(height: 12),
+                            Text(context.tr(
+                                '如果已完成配置，请点击“继续连接”；尚未配置，请点击“帮助”查看开启步骤。')),
+                            const SizedBox(height: 12),
+                            CheckboxListTile(
+                                contentPadding: EdgeInsets.zero,
+                                controlAffinity:
+                                    ListTileControlAffinity.leading,
+                                value: skipDraft,
+                                title: Text(context.tr('本次运行不再提示')),
+                                onChanged: (v) =>
+                                    update(() => skipDraft = v == true)),
+                          ])),
+                  actions: [
+                    TextButton(
+                        onPressed: () => openExternal(
+                            'https://www.p2premote.top/${clientLocale.value.languageCode == 'en' ? 'en' : 'zh'}/docs/remote-desktop#enable-services'),
+                        child: Text(context.tr('帮助'))),
+                    TextButton(
+                        onPressed: () => Navigator.pop(dialogContext, false),
+                        child: Text(context.tr('取消'))),
+                    FilledButton(
+                        onPressed: () => Navigator.pop(dialogContext, true),
+                        child: Text(context.tr('继续连接'))),
+                  ],
+                )));
+    if (confirmed == true) {
+      skipHeadlessDesktopPrompt = skipDraft;
+      return true;
+    }
+    return false;
+  }
+
+  Future<void> copyRdpAddress(Map<String, dynamic> device) async {
+    final virtualIp =
+        sessionFor(device['device_id'])?['peer_virtual_ip']?.toString() ?? '';
+    final addr = remoteDesktopAddress(device, virtualIp);
+    if (addr.isEmpty) {
+      _showSnack(context.tr('无法获取远程桌面地址'));
+      return;
+    }
+    try {
+      await Clipboard.setData(ClipboardData(text: addr));
+      if (!mounted) return;
+      _showSnack(context
+          .tr('远程桌面地址已复制：{address}')
+          .replaceAll('{address}', addr));
+    } catch (_) {
+      if (!mounted) return;
+      _showSnack(context.tr('复制远程桌面地址失败'));
+    }
+  }
+
+  Future<void> launchRdpForDevice(Map<String, dynamic> device) async {
+    if (!await confirmHeadlessIfNeeded(device)) return;
+    if (!mounted) return;
+    final virtualIp =
+        sessionFor(device['device_id'])?['peer_virtual_ip']?.toString() ?? '';
+    final addr = remoteDesktopAddress(device, virtualIp);
+    if (addr.isEmpty) {
+      _showSnack(context.tr('无法获取远程桌面地址'));
+      return;
+    }
+    await perform('LaunchWindowsRdp', {'address': addr});
+    if (error == null && mounted) {
+      _showSnack(context.tr('Windows 远程桌面客户端已启动'));
+    }
+  }
+
+  Future<void> launchRustDeskForDevice(Map<String, dynamic> device) async {
+    final capabilities = device['capabilities'] as List? ?? [];
+    if (!capabilities.contains('rustdesk_tiny')) {
+      _showSnack(context
+          .tr('对端未包含 p2pRemote 远程桌面能力，请升级对端客户端或使用其他远程桌面工具'));
+      return;
+    }
+    if (!await confirmHeadlessIfNeeded(device)) return;
+    if (!mounted) return;
+    final virtualIp =
+        sessionFor(device['device_id'])?['peer_virtual_ip']?.toString() ?? '';
+    final addr = rustdeskTinyAddress(virtualIp);
+    if (addr.isEmpty) {
+      _showSnack(context.tr('未获取到 RustDeskTiny 连接地址'));
+      return;
+    }
+    var copied = false;
+    try {
+      await Clipboard.setData(ClipboardData(text: addr));
+      copied = true;
+    } catch (_) {}
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      await bridge.command(
+          'StartDesktopSession', {'peer_device_id': device['device_id']});
+      if (mounted) {
+        _showSnack(context
+            .tr('RustDeskTiny 已启动，地址已复制：{address}；如未自动连接，请粘贴地址')
+            .replaceAll('{address}', addr));
+      }
+    } catch (failure) {
+      if (mounted) {
+        if (copied) {
+          _showSnack(context
+              .tr('RustDeskTiny 未能自动启动，地址已复制：{address}，请手动打开并粘贴')
+              .replaceAll('{address}', addr));
+        } else {
+          setState(() => error = failure.toString());
+        }
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+    if (ClientPlatform.isWindows) await windowsEventsQueue;
+    await refresh();
+  }
+
+  Future<void> wakeDevice(Map<String, dynamic> device) async {
+    final id = device['device_id'];
+    if (wakingDeviceIds.contains(id)) return;
+    setState(() {
+      wakingDeviceIds.add(id);
+      error = null;
+    });
+    try {
+      final response = await bridge.command('WakeDevice', {'device_id': id});
+      final result = (response['c'] as Map?)?['data']?.toString();
+      const map = {
+        'sent': '唤醒包已发送',
+        'unsupported': '该设备尚未上报唤醒能力',
+        'target_online': '设备已经在线',
+        'no_relay': '目标局域网内没有可用的在线节点',
+        'relay_timeout': '唤醒节点响应超时',
+        'send_failed': '唤醒包发送失败',
+        'rate_limited': '操作过于频繁，请稍后重试',
+      };
+      if (mounted) {
+        _showSnack(context.tr(map[result] ?? '唤醒包已发送'));
+      }
+    } catch (failure) {
+      if (mounted) {
+        _showSnack(context
+            .tr('唤醒失败：{error}')
+            .replaceAll('{error}', failure.toString()));
+      }
+    } finally {
+      if (mounted) setState(() => wakingDeviceIds.remove(id));
+    }
+  }
+
+  Future<void> resolveInboundApproval(Map request, bool allow) async {
+    if (approvalSubmitting) return;
+    setState(() => approvalSubmitting = true);
+    _syncGlobalOverlay();
+    try {
+      await perform(
+          allow ? 'ApproveInboundTunnel' : 'RejectInboundTunnel',
+          {'attempt_id': request['attempt_id']});
+    } finally {
+      if (mounted) {
+        setState(() => approvalSubmitting = false);
+        _syncGlobalOverlay();
+      }
+    }
+  }
 
   bool peerReady(dynamic peer) {
     final session = sessionFor(peer);
@@ -602,7 +1319,8 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
       final preferences = await bridge.value('GetConnectionPreferences') as Map;
       await bridge.command('SaveConnectionPreferences', {
         'prefer_ipv6': preferences['prefer_ipv6'] == true,
-        'prefer_tcp': false
+        'prefer_tcp': false,
+        'bypass_virtual_nic': preferences['bypass_virtual_nic'] == true
       });
       await bridge
           .command('StopActiveTunnel', {'peer_device_id': device['device_id']});
@@ -615,6 +1333,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
     } finally {
       if (mounted) setState(() => busy = false);
     }
+    if (ClientPlatform.isWindows) await windowsEventsQueue;
     await refresh();
   }
 
@@ -747,26 +1466,30 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                 )));
   }
 
-  Future<void> perform(String command, [Map<String, dynamic>? content]) async {
+  Future<void> perform(String command,
+      [Map<String, dynamic>? content,
+      bool? rememberOverride,
+      bool? autoLoginOverride]) async {
     if (ClientPlatform.isWindows && !serviceConnected) {
       setState(() => error = context.tr('后台服务连接已断开，正在重连…'));
       return;
     }
-    final remember = rememberMe;
-    final automatic = remember && autoLogin;
+    final remember = rememberOverride ?? rememberMe;
+    final automatic = remember && (autoLoginOverride ?? autoLogin);
     setState(() {
       busy = true;
       error = null;
     });
+    _syncGlobalOverlay();
     try {
       if (command == 'TestTunnelSpeed' && ClientPlatform.isAndroid) {
         setState(() => mobileSpeedTesting = true);
       }
-      final response = await bridge.command(command, content);
       if (desktop &&
           (command == 'RegisterDevice' || command == 'ResumeSavedSession')) {
         desktopRegistrationChecked = true;
       }
+      final response = await bridge.command(command, content);
       if (command == 'Logout' && mounted) {
         identifier.clear();
         password.clear();
@@ -816,6 +1539,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
           error = failure.toString();
           mobileSpeedTesting = false;
           if (command == 'ResumeSavedSession') {
+            desktopRegistrationChecked = false;
             loginPreferencesLoaded = false;
             savedIdentifier = null;
           }
@@ -825,26 +1549,53 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
         });
       }
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted) {
+        setState(() => busy = false);
+        _syncGlobalOverlay();
+      }
     }
+    if (ClientPlatform.isWindows) await windowsEventsQueue;
     await refresh();
   }
 
-  void login() {
-    if (desktop &&
-        password.text.isEmpty &&
-        rememberMe &&
+  Future<void> login() async {
+    if (busy) return;
+    final trimmedIdentifier = identifier.text.trim();
+    final currentPassword = password.text;
+    final currentRemember = rememberMe;
+    final currentAutoLogin = currentRemember && autoLogin;
+    final useSaved = desktop &&
+        currentPassword.isEmpty &&
+        currentRemember &&
         savedIdentifier != null &&
-        identifier.text.trim() == savedIdentifier) {
-      perform('ResumeSavedSession', {'auto_login': autoLogin});
-      return;
-    }
-    if (identifier.text.trim().isEmpty || password.text.isEmpty) {
+        trimmedIdentifier == savedIdentifier;
+    if (!useSaved && (trimmedIdentifier.isEmpty || currentPassword.isEmpty)) {
       setState(() => loginAttempted = true);
       return;
     }
-    perform('Login',
-        {'identifier': identifier.text.trim(), 'password': password.text});
+    if (desktop) {
+      setState(() {
+        busy = true;
+        error = null;
+      });
+      final allowed = await checkForUpdates(beforeLogin: true);
+      if (!mounted) return;
+      if (!allowed) {
+        setState(() => busy = false);
+        return;
+      }
+      setState(() => busy = false);
+    }
+    if (useSaved) {
+      await perform('ResumeSavedSession', {'auto_login': currentAutoLogin},
+          currentRemember, currentAutoLogin);
+      return;
+    }
+    await perform(
+        'Login',
+        {'identifier': trimmedIdentifier, 'password': currentPassword},
+        currentRemember,
+        currentAutoLogin);
   }
 
   Widget startupPanel() {
@@ -947,27 +1698,31 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                         ])))));
   }
 
-  Widget connectionBanner() => Material(
-      color: Color.alphaBlend(
-          FluentPalette.of(context).warning.withOpacity(.12),
-          FluentPalette.of(context).surface),
-      child: Container(
-          decoration: BoxDecoration(
-              border: Border(
-                  bottom: BorderSide(
-                      color:
-                          FluentPalette.of(context).warning.withOpacity(.32)))),
-          padding: const EdgeInsets.fromLTRB(20, 8, 12, 8),
-          child: DefaultTextStyle.merge(
-              style: const TextStyle(fontSize: 13),
-              child: Row(children: [
-                const Icon(Icons.info_outline, size: 16),
-                const SizedBox(width: 8),
-                Expanded(
-                    child: Text(context.tr(!serviceConnected
-                        ? '后台服务连接已断开，正在重连…'
-                        : '网络连接已断开，正在恢复连接…'))),
-                if (!serviceConnected)
+  Widget connectionBanner() {
+    final ipcDown = ClientPlatform.isWindows && !serviceConnected;
+    return Material(
+        color: Color.alphaBlend(
+            FluentPalette.of(context).warning.withOpacity(.12),
+            FluentPalette.of(context).surface),
+        child: Container(
+            decoration: BoxDecoration(
+                border: Border(
+                    bottom: BorderSide(
+                        color: FluentPalette.of(context)
+                            .warning
+                            .withOpacity(.32)))),
+            padding: const EdgeInsets.fromLTRB(20, 8, 12, 8),
+            child: DefaultTextStyle.merge(
+                style: const TextStyle(fontSize: 13),
+                child: Row(children: [
+                  const Icon(Icons.info_outline, size: 16),
+                  const SizedBox(width: 8),
+                  Expanded(
+                      child: Text(context.tr(ipcDown
+                          ? '后台服务连接已断开，正在重连…'
+                          : networkRecoveryRunning
+                              ? '正在恢复网络连接…'
+                              : '网络连接已断开，正在恢复连接…'))),
                   TextButton(
                       style: TextButton.styleFrom(
                           foregroundColor: FluentPalette.of(context).warning,
@@ -976,9 +1731,156 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                               .bodyMedium
                               ?.copyWith(
                                   fontSize: 13, fontWeight: FontWeight.w600)),
-                      onPressed: startWindowsEvents,
-                      child: Text(context.tr('重新检查'))),
-              ]))));
+                      onPressed: ipcDown
+                          ? startWindowsEvents
+                          : networkRecoveryRunning
+                              ? null
+                              : retryNetworkRecovery,
+                      child: Text(context.tr(ipcDown ? '重新检查' : '立即重试'))),
+                ]))));
+  }
+
+  Widget forceUpdateOverlay(BuildContext overlayContext) {
+    final info = forceUpdateInfo!;
+    final current = info['current']?.toString() ?? currentAppVersion;
+    final minVer = (info['min_supported']?.toString().isNotEmpty == true
+            ? info['min_supported']
+            : info['latest'])
+        ?.toString() ??
+        '';
+    final notes = info['release_notes']?.toString().trim() ?? '';
+    return Stack(children: [
+      const ModalBarrier(dismissible: false, color: Colors.black54),
+      Center(
+          child: SizedBox(
+              width: 480,
+              child: Material(
+                  color: Colors.transparent,
+                  child: FluentCard(
+                      child: Padding(
+                          padding: const EdgeInsets.all(28),
+                          child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(overlayContext.tr('客户端需要更新'),
+                                    style:
+                                        desktopHeadingStyle(overlayContext, 20)),
+                                const SizedBox(height: 12),
+                                Text(overlayContext
+                                    .tr('当前版本 v{current} 已不再受支持，请升级到 v{min} 及以上版本后继续使用。')
+                                    .replaceAll('{current}', current)
+                                    .replaceAll('{min}', minVer)),
+                                if (notes.isNotEmpty) ...[
+                                  const SizedBox(height: 12),
+                                  Text(notes,
+                                      style: Theme.of(overlayContext)
+                                          .textTheme
+                                          .bodySmall),
+                                ],
+                                const SizedBox(height: 20),
+                                SizedBox(
+                                    width: double.infinity,
+                                    child: Wrap(
+                                        alignment: WrapAlignment.end,
+                                        spacing: 10,
+                                        runSpacing: 8,
+                                        children: [
+                                          if (!kIsWeb)
+                                            OutlinedButton(
+                                                onPressed: () => windowChannel
+                                                    .invokeMethod<void>('Close'),
+                                                child: Text(
+                                                    overlayContext.tr('退出程序'))),
+                                          FilledButton(
+                                              onPressed: () => openExternal(
+                                                  'https://www.p2premote.top/#download'),
+                                              child: Text(overlayContext
+                                                  .tr('前往官网下载'))),
+                                        ])),
+                              ])))))),
+    ]);
+  }
+
+  Widget inboundApprovalOverlay(BuildContext overlayContext, Map request) {
+    final deviceName =
+        request['source_device_alias']?.toString().trim().isNotEmpty == true
+            ? request['source_device_alias'].toString().trim()
+            : request['source_device_name']?.toString().trim().isNotEmpty ==
+                    true
+                ? request['source_device_name'].toString().trim()
+                : '#${request['source_device_id'] ?? ''}';
+    final user =
+        request['source_username']?.toString().trim().isNotEmpty == true
+            ? request['source_username'].toString().trim()
+            : request['source_email']?.toString().trim().isNotEmpty == true
+                ? request['source_email'].toString().trim()
+                : overlayContext.tr('未知用户');
+    final expiresAt = request['expires_at'] as num?;
+    final seconds = expiresAt == null
+        ? 0
+        : (expiresAt.toInt() - approvalNowSeconds).clamp(0, 86400);
+    return Stack(children: [
+      const ModalBarrier(dismissible: false, color: Colors.black54),
+      Center(
+          child: SizedBox(
+              width: 460,
+              child: Material(
+                  color: Colors.transparent,
+                  child: FluentCard(
+                      child: Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(overlayContext.tr('是否允许远程协助？'),
+                                    style:
+                                        desktopHeadingStyle(overlayContext, 18)),
+                                const SizedBox(height: 12),
+                                Text(overlayContext
+                                    .tr('{user} 正在使用「{device}」请求远程连接这台电脑。请确认是你认识并信任的人。')
+                                    .replaceAll('{user}', user)
+                                    .replaceAll('{device}', deviceName)),
+                                const SizedBox(height: 10),
+                                Text(
+                                    overlayContext
+                                        .tr('如果不操作，将在 {seconds} 秒后自动拒绝')
+                                        .replaceAll('{seconds}', '$seconds'),
+                                    style: TextStyle(
+                                        fontSize: 13,
+                                        color: FluentPalette.of(overlayContext)
+                                            .warning)),
+                                const SizedBox(height: 20),
+                                SizedBox(
+                                    width: double.infinity,
+                                    child: Wrap(
+                                        alignment: WrapAlignment.end,
+                                        spacing: 10,
+                                        runSpacing: 8,
+                                        children: [
+                                          OutlinedButton(
+                                              onPressed: approvalSubmitting ||
+                                                      busy
+                                                  ? null
+                                                  : () =>
+                                                      resolveInboundApproval(
+                                                          request, false),
+                                              child: Text(
+                                                  overlayContext.tr('拒绝'))),
+                                          FilledButton(
+                                              onPressed: approvalSubmitting ||
+                                                      busy
+                                                  ? null
+                                                  : () =>
+                                                      resolveInboundApproval(
+                                                          request, true),
+                                              child: Text(
+                                                  overlayContext.tr('允许连接'))),
+                                        ])),
+                              ])))))),
+    ]);
+  }
 
   @override
   Widget build(BuildContext context) => PopScope(
@@ -989,10 +1891,18 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
       },
       child: DesktopResizeFrame(
           maximized: maximized,
-          child: Scaffold(
+          child: Stack(fit: StackFit.expand, children: [
+            Scaffold(
             appBar: desktop
                 ? DesktopTitlebar(
                     maximized: maximized,
+                    connectionStatusLabel: connectionUnavailable
+                        ? context.tr(backendUnavailable ||
+                                (!ClientPlatform.isWindows &&
+                                    refreshError != null)
+                            ? '连接异常'
+                            : '当前处于离线状态')
+                        : null,
                     user: status['logged_in'] == true
                         ? userProfile ??
                             {
@@ -1009,7 +1919,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                         builder: (_) => SettingsForm(
                             bridge: bridge,
                             loggedIn: status['logged_in'] == true)),
-                    onLogout: () => perform('Logout'),
+                    onLogout: confirmLogout,
                     onError: (message) => setState(() => error = message))
                 : ClientPlatform.isAndroid &&
                         status['logged_in'] == true &&
@@ -1112,11 +2022,14 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                     : null,
             body: SafeArea(
                 child: Column(children: [
-              if (ClientPlatform.isWindows &&
-                  startupReady &&
-                  (!serviceConnected ||
-                      (status['logged_in'] == true &&
-                          status['ws_connected'] == false)))
+              if ((ClientPlatform.isWindows &&
+                      startupReady &&
+                      (!serviceConnected || wsOffline)) ||
+                  (!ClientPlatform.isWindows &&
+                      desktop &&
+                      (wsOffline ||
+                          (refreshError != null &&
+                              status['logged_in'] == true))))
                 connectionBanner(),
               Expanded(
                   child: Center(
@@ -1163,8 +2076,13 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                                               status: status,
                                               devices: devices,
                                               busy: busy || backendUnavailable,
-                                              onRefresh: refresh,
+                                              onRefresh: refreshTunnels,
                                               onDisconnect: disconnectSession,
+                                              onCancel: (session) => perform(
+                                                  'StopActiveTunnelJob', {
+                                                'peer_device_id':
+                                                    session['peer_device_id']
+                                              }),
                                               onRetry: (session) async {
                                                 final peer = devices
                                                     .where((d) =>
@@ -1172,6 +2090,18 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                                                         session[
                                                             'peer_device_id'])
                                                     .firstOrNull;
+                                                final uuid =
+                                                    (peer?['device_uuid'] ??
+                                                            peer?['uuid'] ??
+                                                            '')
+                                                        .toString()
+                                                        .trim();
+                                                if (uuid.isEmpty) {
+                                                  setState(() => error =
+                                                      context.tr(
+                                                          '缺少对端设备 UUID，请刷新设备列表后重试'));
+                                                  return;
+                                                }
                                                 await perform(
                                                     'StopActiveTunnel', {
                                                   'peer_device_id':
@@ -1182,10 +2112,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                                                       'StartActiveTunnelJob', {
                                                     'peer_device_id': session[
                                                         'peer_device_id'],
-                                                    'peer_device_uuid':
-                                                        peer?['device_uuid'] ??
-                                                            peer?['uuid'] ??
-                                                            ''
+                                                    'peer_device_uuid': uuid
                                                   });
                                                 }
                                               },
@@ -1318,11 +2245,14 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                                 value: rememberMe,
                                 onChanged: busy
                                     ? null
-                                    : (value) => setState(() {
+                                    : (value) {
+                                        setState(() {
                                           loginPreferencesEdited = true;
                                           rememberMe = value == true;
                                           if (!rememberMe) autoLogin = false;
-                                        }),
+                                        });
+                                        persistLoginPreferences();
+                                      },
                               )),
                               Expanded(
                                   child: CheckboxListTile(
@@ -1334,10 +2264,13 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                                 value: autoLogin,
                                 onChanged: busy || !rememberMe
                                     ? null
-                                    : (value) => setState(() {
+                                    : (value) {
+                                        setState(() {
                                           loginPreferencesEdited = true;
                                           autoLogin = value == true;
-                                        }),
+                                        });
+                                        persistLoginPreferences();
+                                      },
                               )),
                             ]),
                           ],
@@ -1385,7 +2318,19 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                 }),
               )))
             ])),
-          )));
+          ),
+            if (widget.overlayHost == null &&
+                desktop &&
+                status['logged_in'] == true &&
+                forceUpdateInfo == null &&
+                (status['pending_inbound_approvals'] as List? ?? []).isNotEmpty)
+              inboundApprovalOverlay(context,
+                  (status['pending_inbound_approvals'] as List).first as Map),
+            if (widget.overlayHost == null &&
+                desktop &&
+                forceUpdateInfo != null)
+              forceUpdateOverlay(context),
+          ])));
 
   void mobileBack() => setState(() {
         if (showMobileConnection) {
@@ -1884,7 +2829,6 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                                         color: Theme.of(context)
                                             .colorScheme
                                             .error)))),
-                      ...approvalCards(),
                       if (needsRegistration) registrationCard(),
                       if (device != null) ...[
                         DesktopDevicePanel(
@@ -1893,44 +2837,37 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                             busy: busy || backendUnavailable,
                             session: sessionFor(device['device_id']),
                             job: jobFor(device['device_id']),
-                            onConnect: () => perform('StartActiveTunnelJob', {
-                                  'peer_device_id': device['device_id'],
-                                  'peer_device_name': deviceDisplayName(device),
-                                  'peer_device_uuid': device['device_uuid'] ??
-                                      device['uuid'] ??
-                                      ''
-                                }),
+                            lifecycle: lifecycleFor(device['device_id']),
+                            onConnect: () => connectToDevice(device),
                             onDisconnect: () => disconnectSession(
                                 sessionFor(device['device_id'])!),
                             onCancel: () => perform('StopActiveTunnelJob',
                                 {'peer_device_id': device['device_id']}),
+                            onCancelRecovering: () =>
+                                cancelRecoveringTunnel(device),
+                            onRebuild: () => rebuildAutoKeepTunnel(device),
                             onRename: () => renameDevice(device),
                             onDelete: () => deleteDevice(device),
-                            onRemote: () => perform('StartDesktopSession',
-                                {'peer_device_id': device['device_id']}),
-                            onRdp: () => perform('LaunchWindowsRdp', {
-                                  'address':
-                                      '${sessionFor(device['device_id'])?['peer_virtual_ip']}:${(device['remote_access'] as Map?)?['port'] ?? device['service_port'] ?? 3389}'
-                                }),
+                            onRemote: () => launchRustDeskForDevice(device),
+                            onRdp: () => launchRdpForDevice(device),
                             onCopy: copyAddress,
+                            onCopyRdp: () => copyRdpAddress(device),
                             onDisableTcpRetry: () => retryWithoutTcp(device),
                             onNetworkHelp: () => openExternal(
                                 'https://www.p2premote.top/${clientLocale.value.languageCode == 'en' ? 'en' : 'zh'}/docs/improve-p2p-success#reduce-nat'),
                             onSpeed: () => perform('TestTunnelSpeed',
                                 {'peer_device_id': device['device_id']}),
-                            onWake: () => perform('WakeDevice',
-                                {'device_id': device['device_id']}),
+                            onWake: () => wakeDevice(device),
+                            waking: wakingDeviceIds
+                                .contains(device['device_id']),
                             pro: userProfile?['is_pro'] == true,
-                            autoKeep: (status['auto_keep_statuses'] as List? ?? [])
-                                .cast<Map>()
-                                .where((entry) =>
-                                    entry['target_device_id'] ==
-                                    device['device_id'])
-                                .firstOrNull,
+                            autoKeep: autoKeepFor(device['device_id']),
                             onMembership: () => openExternal(
                                 'https://www.p2premote.top/console/recharge'),
-                            onKeep: (enabled) => perform('SetAutoKeep',
-                                {'target_device_id': device['device_id'], 'enabled': enabled})),
+                            onKeep: (enabled) => perform('SetAutoKeep', {
+                                  'target_device_id': device['device_id'],
+                                  'enabled': enabled
+                                })),
                       ] else
                         Text(context.tr('账号下暂无设备')),
                       if (device == null) ...connectionCards(),

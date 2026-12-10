@@ -8,6 +8,8 @@ import 'package:p2premote_client/main.dart';
 
 class ApprovalBackend extends WidgetBackend {
   String attempt = 'request-1';
+  bool hasApproval = true;
+  final List<String> commands = [];
 
   @override
   Future<dynamic> value(String type, [Map<String, dynamic>? content]) async {
@@ -17,13 +19,17 @@ class ApprovalBackend extends WidgetBackend {
           'logged_in': true,
           'device_id': 1,
           'locale': 'en',
-          'pending_inbound_approvals': [
-            {
-              'attempt_id': attempt,
-              'source_username': 'Remote user',
-              'source_device_name': 'Remote device',
-            }
-          ],
+          'pending_inbound_approvals': hasApproval
+              ? [
+                  {
+                    'attempt_id': attempt,
+                    'source_username': 'Remote user',
+                    'source_device_name': 'Remote device',
+                    'expires_at':
+                        DateTime.now().millisecondsSinceEpoch ~/ 1000 + 30,
+                  }
+                ]
+              : [],
           'active_tunnel_jobs': [
             for (var id = 2; id < 22; id++)
               {
@@ -47,6 +53,14 @@ class ApprovalBackend extends WidgetBackend {
   @override
   Future<Map<String, dynamic>> handleCommand(String type,
       [Map<String, dynamic>? content]) async {
+    commands.add(type);
+    if (type == 'ApproveInboundTunnel' || type == 'RejectInboundTunnel') {
+      hasApproval = false;
+      return {
+        't': 'CommandResponse',
+        'c': {'ok': true}
+      };
+    }
     if (type != 'RegisterDevice') throw StateError(type);
     return {
       't': 'CommandResponse',
@@ -96,17 +110,17 @@ void main() {
 
   testWidgets('Opening approvals leaves assistance and dismisses a dialog',
       (tester) async {
-    await tester.pumpWidget(ClientApp(bridge: ApprovalBackend()));
+    final backend = ApprovalBackend()..hasApproval = false;
+    await tester.pumpWidget(ClientApp(bridge: backend));
     await tester.pumpAndSettle();
-    await tester.drag(find.byType(ListView).last, const Offset(0, -600));
-    await tester.pumpAndSettle();
-    expect(find.text('Allow').hitTestable(), findsNothing);
     await tester.tap(find.text('Remote assistance'));
     await tester.pumpAndSettle();
     expect(find.text('Invitation'), findsOneWidget);
     await tester.tap(find.byTooltip('Settings'));
     await tester.pumpAndSettle();
     expect(find.byType(AlertDialog), findsOneWidget);
+    backend.hasApproval = true;
+    await tester.pump(const Duration(seconds: 1));
     await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
         channel.name,
         const StandardMethodCodec()
@@ -114,7 +128,29 @@ void main() {
         (_) {});
     await tester.pumpAndSettle();
     expect(find.byType(AlertDialog), findsNothing);
-    expect(find.text('Allow').hitTestable(), findsOneWidget);
+    expect(find.text('Allow connection').hitTestable(), findsOneWidget);
+    expect(find.textContaining('will be rejected in'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  }, skip: !supportsNotifications);
+
+  testWidgets(
+      'Inbound approval status push appears above an open Settings dialog without OpenApprovals',
+      (tester) async {
+    final backend = ApprovalBackend()..hasApproval = false;
+    await tester.pumpWidget(ClientApp(bridge: backend));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Settings'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsOneWidget);
+    backend.hasApproval = true;
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    final approve = find.text('Allow connection');
+    expect(approve.hitTestable(), findsOneWidget);
+    await tester.tap(approve);
+    await tester.pumpAndSettle();
+    expect(backend.commands, contains('ApproveInboundTunnel'));
+    expect(find.text('Allow connection'), findsNothing);
     await tester.pumpWidget(const SizedBox());
   }, skip: !supportsNotifications);
 }

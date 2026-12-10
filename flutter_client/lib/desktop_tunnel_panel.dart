@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'client_style.dart';
 import 'connection_display.dart';
@@ -13,12 +14,14 @@ class DesktopTunnelPanel extends StatefulWidget {
       required this.onRefresh,
       required this.onDisconnect,
       required this.onRetry,
-      required this.onCopy});
+      required this.onCopy,
+      this.onCancel});
   final Map status;
   final List<Map<String, dynamic>> devices;
   final bool busy;
   final VoidCallback onRefresh;
   final ValueChanged<Map> onDisconnect, onRetry;
+  final ValueChanged<Map>? onCancel;
   final ValueChanged<String> onCopy;
   @override
   State<DesktopTunnelPanel> createState() => _DesktopTunnelPanelState();
@@ -26,37 +29,110 @@ class DesktopTunnelPanel extends StatefulWidget {
 
 class _DesktopTunnelPanelState extends State<DesktopTunnelPanel> {
   final expanded = <String>{};
+  Timer? countdownTimer;
+  int currentTime = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncCountdownTimer();
+  }
+
+  @override
+  void didUpdateWidget(covariant DesktopTunnelPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _syncCountdownTimer();
+  }
+
+  @override
+  void dispose() {
+    countdownTimer?.cancel();
+    super.dispose();
+  }
+
+  void _syncCountdownTimer() {
+    final needTicker = sessions.isNotEmpty;
+    if (needTicker && countdownTimer == null) {
+      currentTime = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      countdownTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (mounted) {
+          setState(
+              () => currentTime = DateTime.now().millisecondsSinceEpoch ~/ 1000);
+        }
+      });
+    } else if (!needTicker && countdownTimer != null) {
+      countdownTimer?.cancel();
+      countdownTimer = null;
+    }
+  }
+
   List<Map> get sessions {
     final lifecycles = (widget.status['tunnel_lifecycles'] as List? ?? [])
         .cast<Map>()
         .map((item) => {
               ...item,
               'lifecycle_state': item['state'],
-              'lifecycle_message': item['message']
+              'lifecycle_message': item['message'],
+              if (item['health_failures'] != null)
+                'consecutive_failures': item['health_failures'],
             })
         .toList();
-    final result = <Map>[];
+    final merged = <String, Map>{};
     for (final session
         in (widget.status['wgvpn_sessions'] as List? ?? []).cast<Map>()) {
       final role = session['is_active'] == true ? 'active' : 'passive';
-      final lifecycle = lifecycles
-          .where((item) =>
-              item['peer_device_id'] == session['peer_device_id'] &&
-              item['role'] == role)
-          .firstOrNull;
-      result.add({...?lifecycle, ...session, 'role': role});
+      final key = '$role-${session['peer_device_id']}';
+      final defaultState = session['approval_pending'] == true
+          ? 'awaiting_approval'
+          : session['health_state'] == 'degraded'
+              ? 'recovering'
+              : 'connected';
+      merged[key] = {
+        ...session,
+        'role': role,
+        'has_session': true,
+        'lifecycle_state': defaultState,
+      };
     }
     for (final lifecycle in lifecycles) {
-      if (!['connected', 'recovering'].contains(lifecycle['lifecycle_state'])) {
+      final state = lifecycle['lifecycle_state']?.toString() ?? '';
+      if (state.isEmpty || state == 'not_established') {
         continue;
       }
-      if (!result.any((s) =>
-          s['peer_device_id'] == lifecycle['peer_device_id'] &&
-          s['role'] == lifecycle['role'])) {
-        result.add({...lifecycle, 'is_active': lifecycle['role'] == 'active'});
-      }
+      final role = lifecycle['role']?.toString() ?? 'active';
+      final key = '$role-${lifecycle['peer_device_id']}';
+      final existing = merged[key];
+      merged[key] = {
+        ...?existing,
+        ...lifecycle,
+        'role': role,
+        'is_active': role == 'active',
+        'has_session': existing?['has_session'] == true,
+        'virtual_ip': existing?['virtual_ip'] ?? lifecycle['virtual_ip'],
+        'peer_virtual_ip':
+            existing?['peer_virtual_ip'] ?? lifecycle['peer_virtual_ip'],
+        'health_state': state == 'recovering'
+            ? 'degraded'
+            : (existing?['health_state'] ?? 'connected'),
+        'consecutive_failures': lifecycle['health_failures'] ??
+            existing?['consecutive_failures'],
+        'health_grace_deadline': lifecycle['health_grace_deadline'] ??
+            existing?['health_grace_deadline'],
+        'connected_at': existing?['connected_at'] ??
+            lifecycle['connected_at'] ??
+            lifecycle['updated_at'],
+        'lifecycle_state': state,
+        'lifecycle_message':
+            lifecycle['lifecycle_message'] ?? existing?['lifecycle_message'],
+      };
     }
-    return result;
+    final list = merged.values.toList();
+    list.sort((a, b) {
+      final ta = (a['connected_at'] as num?)?.toInt() ?? 0;
+      final tb = (b['connected_at'] as num?)?.toInt() ?? 0;
+      return tb.compareTo(ta);
+    });
+    return list;
   }
 
   String bytes(dynamic number) {
@@ -72,23 +148,70 @@ class _DesktopTunnelPanelState extends State<DesktopTunnelPanel> {
 
   String duration(BuildContext context, dynamic timestamp) {
     if (timestamp is! num) return context.tr('当前活动会话');
-    final elapsed = DateTime.now().difference(
-        DateTime.fromMillisecondsSinceEpoch(timestamp.toInt() * 1000));
-    if (elapsed.inDays > 0) {
+    final seconds = (currentTime - timestamp.toInt()).clamp(0, 1 << 30);
+    final days = seconds ~/ 86400;
+    final hours = (seconds % 86400) ~/ 3600;
+    final minutes = (seconds % 3600) ~/ 60;
+    if (days > 0) {
       return context
           .tr('已连接 {days} 天 {hours} 小时')
-          .replaceAll('{days}', '${elapsed.inDays}')
-          .replaceAll('{hours}', '${elapsed.inHours % 24}');
+          .replaceAll('{days}', '$days')
+          .replaceAll('{hours}', '$hours');
     }
-    if (elapsed.inHours > 0) {
+    if (hours > 0) {
       return context
           .tr('已连接 {hours} 小时 {minutes} 分')
-          .replaceAll('{hours}', '${elapsed.inHours}')
-          .replaceAll('{minutes}', '${elapsed.inMinutes % 60}');
+          .replaceAll('{hours}', '$hours')
+          .replaceAll('{minutes}', '$minutes');
     }
     return context
         .tr('已连接 {minutes} 分钟')
-        .replaceAll('{minutes}', '${elapsed.inMinutes}');
+        .replaceAll('{minutes}', '$minutes');
+  }
+
+  String formatGraceRemaining(int deadline) {
+    final remaining = (deadline - currentTime).clamp(0, 1 << 30);
+    final minutes = remaining ~/ 60;
+    final seconds = remaining % 60;
+    if (minutes > 0) {
+      return '${minutes}m ${seconds.toString().padLeft(2, '0')}s';
+    }
+    return '${seconds}s';
+  }
+
+  String sourceUserLabel(BuildContext context, Map session) {
+    final username = session['source_username']?.toString().trim() ?? '';
+    if (username.isNotEmpty) return username;
+    final email = session['source_email']?.toString().trim() ?? '';
+    if (email.isNotEmpty) return email;
+    if (session['source_user_id'] != null) {
+      return context
+          .tr('用户 #{id}')
+          .replaceAll('{id}', '${session['source_user_id']}');
+    }
+    return context.tr('未知用户');
+  }
+
+  String badgeLabel(BuildContext context, Map session, bool ready) {
+    final state = session['lifecycle_state']?.toString();
+    if (state == 'connecting') {
+      final attempt = session['attempt'] ?? 1;
+      final max = session['max_attempts'] ?? 30;
+      return context
+          .tr('建立中 {attempt}/{max}')
+          .replaceAll('{attempt}', '$attempt')
+          .replaceAll('{max}', '$max');
+    }
+    if (state == 'awaiting_approval' || session['approval_pending'] == true) {
+      return context.tr('等待对方同意');
+    }
+    if (state == 'recovering' || session['health_state'] == 'degraded') {
+      return context.tr('网络异常重连中');
+    }
+    if (ready || state == 'connected') {
+      return context.tr('已连接');
+    }
+    return context.tr('正在确认连接');
   }
 
   @override
@@ -162,9 +285,46 @@ class _DesktopTunnelPanelState extends State<DesktopTunnelPanel> {
         .where((d) => d['device_id'] == session['peer_device_id'])
         .firstOrNull;
     final key = '${session['role']}-${session['peer_device_id']}';
-    final recovering = session['lifecycle_state'] == 'recovering' ||
-        session['health_state'] == 'degraded';
-    final ready = !recovering && desktopSessionReady(session);
+    final state = session['lifecycle_state']?.toString();
+    final recovering =
+        state == 'recovering' || session['health_state'] == 'degraded';
+    final connecting = state == 'connecting';
+    final awaitingApproval =
+        state == 'awaiting_approval' || session['approval_pending'] == true;
+    final ready = !recovering &&
+        !connecting &&
+        !awaitingApproval &&
+        (session['has_session'] == true
+            ? desktopSessionReady(session)
+            : state == 'connected');
+    final badgeColor = ready
+        ? palette.success
+        : connecting
+            ? palette.accent
+            : palette.warning;
+    final failures = (session['consecutive_failures'] as num?)?.toInt() ?? 0;
+    final graceDeadline = (session['health_grace_deadline'] as num?)?.toInt();
+    final canDisconnect =
+        session['has_session'] == true || state == 'connected' || recovering;
+    final canCancel = !canDisconnect &&
+        (connecting || awaitingApproval) &&
+        session['is_active'] == true &&
+        widget.onCancel != null;
+    final peerTitle = peer != null
+        ? deviceDisplayName(peer)
+        : (session['peer_device_alias']?.toString().trim().isNotEmpty == true
+            ? session['peer_device_alias'].toString().trim()
+            : session['peer_device_name']?.toString().trim().isNotEmpty == true
+                ? session['peer_device_name'].toString().trim()
+                : context
+                    .tr('未知设备 · ID {id}')
+                    .replaceAll('{id}', '${session['peer_device_id']}'));
+    final latencyText = session['health_state'] == 'degraded'
+        ? context.tr('延迟超时')
+        : session['latency_ms'] == null
+            ? '${context.tr('延迟')} —'
+            : '${context.tr('延迟')} ${session['latency_ms']} ms';
+
     return Container(
         padding: const EdgeInsets.fromLTRB(2, 16, 2, 12),
         decoration: BoxDecoration(
@@ -192,21 +352,13 @@ class _DesktopTunnelPanelState extends State<DesktopTunnelPanel> {
                       runSpacing: 6,
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
-                        Text(
-                            peer != null
-                                ? deviceDisplayName(peer)
-                                : '${session['peer_device_name'] ?? session['peer_device_id']}',
+                        Text(peerTitle,
                             style: const TextStyle(
                                 fontSize: 16, fontWeight: FontWeight.w600)),
-                        StatusBadge(
-                            context.tr(recovering
-                                ? '网络异常重连中'
-                                : ready
-                                    ? '已连接'
-                                    : '等待允许'),
-                            color: ready ? palette.success : palette.warning,
-                            backgroundColor: palette.statusBackground(
-                                ready ? palette.success : palette.warning)),
+                        StatusBadge(badgeLabel(context, session, ready),
+                            color: badgeColor,
+                            backgroundColor:
+                                palette.statusBackground(badgeColor)),
                       ]),
                   const SizedBox(height: 8),
                   DefaultTextStyle.merge(
@@ -214,33 +366,64 @@ class _DesktopTunnelPanelState extends State<DesktopTunnelPanel> {
                           fontSize: 13,
                           color: FluentPalette.of(context).secondary),
                       child: Wrap(spacing: 16, runSpacing: 6, children: [
-                        if (session['role'] == 'passive' &&
-                            session['source_username'] != null)
-                          Text(context.tr('来自 {user}').replaceAll(
-                              '{user}', '${session['source_username']}')),
+                        if (session['role'] == 'passive')
+                          Text(context
+                              .tr('来自 {user}')
+                              .replaceAll('{user}', sourceUserLabel(context, session))),
                         Text(duration(context, session['connected_at'])),
-                        Text(
-                            '${context.tr('延迟')} ${session['latency_ms'] == null ? '—' : '${session['latency_ms']} ms'}'),
+                        Text(latencyText),
                         Text(
                             '↓ ${bytes(session['received_bytes'])} · ↑ ${bytes(session['transmitted_bytes'])}'),
                       ])),
-                  if (recovering || session['lifecycle_message'] != null)
-                    Text(
-                        '${session['lifecycle_message'] ?? context.tr('连续健康检查失败，正在等待网络恢复')}',
-                        style: TextStyle(
-                            fontSize: 13,
-                            color: FluentPalette.of(context).warning)),
+                  if (recovering && (failures > 0 || graceDeadline != null))
+                    Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: Wrap(spacing: 16, runSpacing: 4, children: [
+                          if (failures > 0)
+                            Text(
+                                context
+                                    .tr('连续心跳失败：{count} 次')
+                                    .replaceAll('{count}', '$failures'),
+                                style: TextStyle(
+                                    fontSize: 13, color: palette.warning)),
+                          if (graceDeadline != null)
+                            Text(
+                                context
+                                    .tr('正在重连，剩余尝试时间：{remaining}')
+                                    .replaceAll('{remaining}',
+                                        formatGraceRemaining(graceDeadline)),
+                                style: TextStyle(
+                                    fontSize: 13, color: palette.warning)),
+                        ])),
+                  if (!ready &&
+                      (recovering ||
+                          (session['lifecycle_message']?.toString().isNotEmpty ==
+                              true)))
+                    Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Text(
+                            '${session['lifecycle_message'] ?? context.tr('连续健康检查失败，正在等待网络恢复')}',
+                            style: TextStyle(
+                                fontSize: 13,
+                                color: connecting
+                                    ? palette.secondary
+                                    : palette.warning))),
                 ])),
             if (recovering && session['is_active'] == true)
               TextButton(
                   onPressed: widget.busy ? null : () => widget.onRetry(session),
                   child: Text(context.tr('尝试重连'))),
-            TextButton(
-                onPressed:
-                    widget.busy ? null : () => widget.onDisconnect(session),
-                style: TextButton.styleFrom(
-                    foregroundColor: Theme.of(context).colorScheme.error),
-                child: Text(context.tr('断开'))),
+            if (canCancel)
+              TextButton(
+                  onPressed: widget.busy ? null : () => widget.onCancel!(session),
+                  child: Text(context.tr('取消'))),
+            if (canDisconnect)
+              TextButton(
+                  onPressed:
+                      widget.busy ? null : () => widget.onDisconnect(session),
+                  style: TextButton.styleFrom(
+                      foregroundColor: Theme.of(context).colorScheme.error),
+                  child: Text(context.tr('断开'))),
           ]),
           const SizedBox(height: 12),
           Align(
@@ -278,7 +461,7 @@ class _DesktopTunnelPanelState extends State<DesktopTunnelPanel> {
     final values = {
       context.tr('对端设备'): peer != null
           ? deviceDisplayName(peer)
-          : '${session['peer_device_name'] ?? session['peer_device_id']}',
+          : '${session['peer_device_alias'] ?? session['peer_device_name'] ?? session['peer_device_id']}',
       context.tr('对端虚拟 IP'): '${session['peer_virtual_ip'] ?? '—'}',
       context.tr('本机虚拟 IP'): '${session['virtual_ip'] ?? '—'}',
       context.tr('公网 IP'):

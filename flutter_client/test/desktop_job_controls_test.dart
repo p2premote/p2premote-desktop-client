@@ -113,7 +113,12 @@ void main() {
     await tester.pumpAndSettle();
     final desktop =
         find.widgetWithText(OutlinedButton, 'Connect p2pRemote desktop');
-    expect(tester.widget<OutlinedButton>(desktop).onPressed, isNull);
+    expect(tester.widget<OutlinedButton>(desktop).onPressed, isNotNull);
+    await tester.tap(desktop);
+    await tester.pumpAndSettle();
+    expect(
+        find.textContaining('p2pRemote Remote Desktop'),
+        findsOneWidget);
     backend.desktopAvailable = true;
     await tester.tap(find.text('Refresh'));
     await tester.pumpAndSettle();

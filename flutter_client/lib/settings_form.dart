@@ -22,9 +22,14 @@ class SettingsForm extends StatefulWidget {
 class _SettingsFormState extends State<SettingsForm> {
   bool ipv6 = false;
   bool tcp = false;
+  // 绕过虚拟网卡偏好（bypass_virtual_nic），与主线 NetworkSettings 第三个开关对齐。
+  bool bypassNic = false;
+  bool connectionPrefsLoaded = false;
   bool lan = false;
   bool autoStart = false;
   bool loading = true;
+  // 标记错误是否来自偏好/网络设置读取失败，读取失败时展示显式"重试"入口。
+  bool loadFailed = false;
   int section = 0;
   Map? backgroundService;
   String? error;
@@ -32,11 +37,11 @@ class _SettingsFormState extends State<SettingsForm> {
   final serviceKey = GlobalKey<ServiceAccessFormState>();
   bool savedLan = false;
   String savedCidrs = '',
+      // 原生 macOS/Linux 没有 hostVersion，统一回退到编译常量
+      // （P2PREMOTE_CLIENT_VERSION，默认 1.14.1），避免版本号空串显示为 "—"。
       version = ClientPlatform.hostVersion ??
-          (kIsWeb
-              ? const String.fromEnvironment('P2PREMOTE_CLIENT_VERSION',
-                  defaultValue: '1.14.1')
-              : '');
+          const String.fromEnvironment('P2PREMOTE_CLIENT_VERSION',
+              defaultValue: '1.14.1');
   String? saveMessage;
   bool get lanDirty => lan != savedLan || cidrs.text != savedCidrs;
   bool get desktop =>
@@ -58,9 +63,23 @@ class _SettingsFormState extends State<SettingsForm> {
   }
 
   Future<void> load() async {
+    if (mounted) {
+      setState(() {
+        loading = true;
+        error = null;
+      });
+    }
     try {
       final preferences =
           await widget.bridge.value('GetConnectionPreferences') as Map;
+      if (mounted) {
+        setState(() {
+          ipv6 = preferences['prefer_ipv6'] == true;
+          tcp = preferences['prefer_tcp'] == true;
+          bypassNic = preferences['bypass_virtual_nic'] == true;
+          connectionPrefsLoaded = true;
+        });
+      }
       Map? access;
       if (desktop) {
         access = await widget.bridge.value('GetWgvpnLanAccessConfig') as Map;
@@ -74,15 +93,21 @@ class _SettingsFormState extends State<SettingsForm> {
       }
       if (!mounted) return;
       setState(() {
-        ipv6 = preferences['prefer_ipv6'] == true;
-        tcp = preferences['prefer_tcp'] == true;
         lan = access?['enabled'] == true;
         cidrs.text = (access?['cidrs'] as List? ?? []).join('\n');
         savedLan = lan;
         savedCidrs = cidrs.text;
+        // 读取成功后清除旧错误与重试标记。
+        error = null;
+        loadFailed = false;
       });
     } catch (failure) {
-      if (mounted) setState(() => error = failure.toString());
+      if (mounted) {
+        setState(() {
+          error = failure.toString();
+          loadFailed = true;
+        });
+      }
     } finally {
       if (mounted) setState(() => loading = false);
     }
@@ -95,13 +120,14 @@ class _SettingsFormState extends State<SettingsForm> {
   }
 
   Future<void> save() async {
+    if (!connectionPrefsLoaded) return;
     setState(() {
       loading = true;
       error = null;
     });
     try {
       await widget.bridge.command('SaveConnectionPreferences',
-          {'prefer_ipv6': ipv6, 'prefer_tcp': tcp});
+          {'prefer_ipv6': ipv6, 'prefer_tcp': tcp, 'bypass_virtual_nic': bypassNic});
       if (desktop) {
         await widget.bridge.command('SaveWgvpnLanAccessConfig', {
           'enabled': lan,
@@ -136,6 +162,42 @@ class _SettingsFormState extends State<SettingsForm> {
   }
 
   Future<void> setAutoStart(bool enabled) async {
+    if (enabled) {
+      // 与主线 App.vue 对齐：开机自启的无人值守依赖"记住密码 + 自动登录"，
+      // 缺任一项时先弹窗说明风险，用户确认后才调用 SetAutoStart。
+      bool rememberMe = false, autoLogin = false;
+      try {
+        final loginPreferences =
+            await widget.bridge.value('GetLoginPreferences') as Map;
+        rememberMe = loginPreferences['remember_me'] == true;
+        autoLogin = loginPreferences['auto_login'] == true;
+      } catch (failure) {
+        if (mounted) {
+          setState(() => error = context
+              .tr('读取登录设置失败，未修改开机自启动：{error}')
+              .replaceAll('{error}', failure.toString()));
+        }
+        return;
+      }
+      if (!mounted) return;
+      if (!rememberMe || !autoLogin) {
+        final confirmed = await showClientDialog<bool>(
+            context: context,
+            builder: (context) => AlertDialog(
+                    title: Text(context.tr('提示')),
+                    content: Text(context.tr(
+                        '当前未同时启用"记住密码"和"自动登录"，启动后需要输入账号密码登录。\n如果您希望无人值守，请启用"记住密码"和"自动登录"')),
+                    actions: [
+                      TextButton(
+                          onPressed: () => Navigator.pop(context, false),
+                          child: Text(context.tr('取消'))),
+                      FilledButton(
+                          onPressed: () => Navigator.pop(context, true),
+                          child: Text(context.tr('仍然开启'))),
+                    ]));
+        if (!mounted || confirmed != true) return;
+      }
+    }
     setState(() {
       loading = true;
       error = null;
@@ -143,6 +205,21 @@ class _SettingsFormState extends State<SettingsForm> {
     try {
       await widget.bridge.command('SetAutoStart', {'enabled': enabled});
       if (mounted) setState(() => autoStart = enabled);
+      // macOS 通过系统"登录项"实现自启且可能需要手动批准，
+      // 修改成功后提示用户到系统设置核对。
+      if (ClientPlatform.isMacOS && mounted) {
+        await showClientDialog<void>(
+            context: context,
+            builder: (context) => AlertDialog(
+                    title: Text(context.tr('提示')),
+                    content: Text(context.tr(
+                        '程序已尝试修改 macOS 登录项。请到“系统设置 > 通用 > 登录项”核对 p2pRemote 的启动状态；macOS 可能需要您手动批准。后台服务请使用本程序中单独的开关管理。')),
+                    actions: [
+                      FilledButton(
+                          onPressed: () => Navigator.pop(context),
+                          child: Text(context.tr('知道了'))),
+                    ]));
+      }
     } catch (failure) {
       if (mounted) setState(() => error = failure.toString());
     } finally {
@@ -182,9 +259,16 @@ class _SettingsFormState extends State<SettingsForm> {
             children: [
               if (loading) const LinearProgressIndicator(),
               if (error != null)
-                Text(error!,
-                    style:
-                        TextStyle(color: Theme.of(context).colorScheme.error)),
+                Column(mainAxisSize: MainAxisSize.min, children: [
+                  Text(error!,
+                      style: TextStyle(
+                          color: Theme.of(context).colorScheme.error)),
+                  // 偏好读取失败时提供显式重试按钮，与主线 NetworkSettings 对齐。
+                  if (loadFailed)
+                    TextButton(
+                        onPressed: loading ? null : load,
+                        child: Text(context.tr('重试'))),
+                ]),
               if (ClientPlatform.isAndroid)
                 TextButton(
                     onPressed: loading ? null : requestNotifications,
@@ -193,16 +277,23 @@ class _SettingsFormState extends State<SettingsForm> {
                 SwitchListTile(
                     title: Text(context.tr('优先使用 IPv6')),
                     value: ipv6,
-                    onChanged: loading
+                    onChanged: loading || !connectionPrefsLoaded
                         ? null
                         : (value) => setState(() => ipv6 = value)),
               if (!desktop || section == 1)
                 SwitchListTile(
                     title: Text(context.tr('优先使用 TCP')),
                     value: tcp,
-                    onChanged: loading
+                    onChanged: loading || !connectionPrefsLoaded
                         ? null
                         : (value) => setState(() => tcp = value)),
+              if (!desktop || section == 1)
+                SwitchListTile(
+                    title: Text(context.tr('绕过虚拟网卡')),
+                    value: bypassNic,
+                    onChanged: loading || !connectionPrefsLoaded
+                        ? null
+                        : (value) => setState(() => bypassNic = value)),
               if (desktop) ...[
                 if (section == 0)
                   SwitchListTile(
@@ -294,24 +385,32 @@ class _SettingsFormState extends State<SettingsForm> {
     if (mounted) Navigator.pop(context);
   }
 
-  Future<void> saveConnection(bool nextIpv6, bool nextTcp) async {
-    final previous = [ipv6, tcp];
+  Future<void> saveConnection(
+      bool nextIpv6, bool nextTcp, bool nextBypass) async {
+    if (!connectionPrefsLoaded) return;
+    final previous = [ipv6, tcp, bypassNic];
     setState(() {
       ipv6 = nextIpv6;
       tcp = nextTcp;
+      bypassNic = nextBypass;
       loading = true;
       error = null;
       saveMessage = null;
     });
     try {
       await widget.bridge.command('SaveConnectionPreferences',
-          {'prefer_ipv6': ipv6, 'prefer_tcp': tcp});
+          {
+        'prefer_ipv6': ipv6,
+        'prefer_tcp': tcp,
+        'bypass_virtual_nic': bypassNic
+      });
       if (mounted) setState(() => saveMessage = context.tr('已保存'));
     } catch (failure) {
       if (mounted) {
         setState(() {
           ipv6 = previous[0];
           tcp = previous[1];
+          bypassNic = previous[2];
           error = failure.toString();
         });
       }
@@ -392,6 +491,7 @@ class _SettingsFormState extends State<SettingsForm> {
       final value = await widget.bridge
           .value('CheckUpdate', {'current_version': version}) as Map;
       if (!mounted) return;
+      setState(() => loading = false);
       await showClientDialog<void>(
           context: context,
           builder: (context) => AlertDialog(
@@ -433,6 +533,7 @@ class _SettingsFormState extends State<SettingsForm> {
     try {
       final invite = await widget.bridge.value('GetInviteInfo') as Map;
       if (!mounted) return;
+      setState(() => loading = false);
       await showClientDialog<void>(
           context: context,
           builder: (context) => AlertDialog(
@@ -451,6 +552,15 @@ class _SettingsFormState extends State<SettingsForm> {
                             readOnly: true,
                             decoration:
                                 InputDecoration(labelText: context.tr('邀请链接'))),
+                        // 与主线邀请弹窗的奖励说明对齐：双方各得 1 个月 Pro、最多 20 次。
+                        Padding(
+                            padding: const EdgeInsets.only(top: 16),
+                            child: Text(
+                                context.tr(
+                                    '好友使用你的邀请码注册并首次登录客户端后，你们各获得 1 个月 Pro 会员；你最多可获得 20 次邀请奖励。'),
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .bodySmall)),
                       ])),
                   actions: [
                     TextButton(
@@ -461,14 +571,46 @@ class _SettingsFormState extends State<SettingsForm> {
                       'invite_link': '复制邀请链接'
                     }.entries)
                       TextButton(
-                          onPressed: () => Clipboard.setData(ClipboardData(
-                              text: '${invite[entry.key] ?? ''}')),
+                          onPressed: () => copyInvite(context,
+                              '${invite[entry.key] ?? ''}', entry.value),
                           child: Text(context.tr(entry.value)))
                   ]));
     } catch (failure) {
       if (mounted) setState(() => error = failure.toString());
     } finally {
       if (mounted) setState(() => loading = false);
+    }
+  }
+
+  /// 复制邀请码/邀请链接并给出明确反馈（对齐主线 App.vue 的 copyText）：
+  /// 内容为空提示"暂无可复制内容"，成功与失败分别给出对应提示。
+  Future<void> copyInvite(
+      BuildContext context, String value, String label) async {
+    final success = context.tr(
+        label == '复制邀请码' ? '邀请码已复制' : '邀请链接已复制');
+    final failed = context.tr(label == '复制邀请码'
+        ? '复制邀请码失败: {error}'
+        : '复制邀请链接失败: {error}');
+    if (value.isEmpty) {
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(SnackBar(content: Text(context.tr('暂无可复制内容'))));
+      return;
+    }
+    try {
+      await Clipboard.setData(ClipboardData(text: value));
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+          ..clearSnackBars()
+          ..showSnackBar(SnackBar(content: Text(success)));
+      }
+    } catch (failure) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+          ..clearSnackBars()
+          ..showSnackBar(SnackBar(
+              content: Text(failed.replaceAll('{error}', failure.toString()))));
+      }
     }
   }
 
@@ -545,9 +687,18 @@ class _SettingsFormState extends State<SettingsForm> {
                 if (error != null)
                   Padding(
                       padding: const EdgeInsets.only(bottom: 12),
-                      child: Text(error!,
-                          style: TextStyle(
-                              color: Theme.of(context).colorScheme.error))),
+                      child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                        Text(error!,
+                            style: TextStyle(
+                                color: Theme.of(context).colorScheme.error)),
+                        // 偏好/网络设置读取失败时提供显式"重试"入口。
+                        if (loadFailed)
+                          TextButton(
+                              onPressed: loading ? null : load,
+                              child: Text(context.tr('重试'))),
+                      ])),
                 Expanded(
                     child: Row(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -662,9 +813,10 @@ class _SettingsFormState extends State<SettingsForm> {
                               subtitle: Text(context
                                   .tr('优先尝试 IPv6，失败后尝试 IPv4。连接较慢时可尝试关闭。')),
                               value: ipv6,
-                              onChanged: loading
+                              onChanged: loading || !connectionPrefsLoaded
                                   ? null
-                                  : (value) => saveConnection(value, tcp)),
+                                  : (value) =>
+                                      saveConnection(value, tcp, bypassNic)),
                           const Divider(),
                           DesktopToggleRow(
                               contentPadding: EdgeInsets.zero,
@@ -672,9 +824,22 @@ class _SettingsFormState extends State<SettingsForm> {
                               subtitle:
                                   Text(context.tr('UDP 速度受限时可尝试开启，失败后尝试 UDP。')),
                               value: tcp,
-                              onChanged: loading
+                              onChanged: loading || !connectionPrefsLoaded
                                   ? null
-                                  : (value) => saveConnection(ipv6, value)),
+                                  : (value) =>
+                                      saveConnection(ipv6, value, bypassNic)),
+                          const Divider(),
+                          // 与主线 NetworkSettings.vue 第三个开关对齐：绕过虚拟网卡。
+                          DesktopToggleRow(
+                              contentPadding: EdgeInsets.zero,
+                              title: Text(context.tr('绕过虚拟网卡')),
+                              subtitle: Text(context.tr(
+                                  '忽略 Clash 等代理软件的 TUN 虚拟网卡，强制直连流量从物理网卡发出。')),
+                              value: bypassNic,
+                              onChanged: loading || !connectionPrefsLoaded
+                                  ? null
+                                  : (value) =>
+                                      saveConnection(ipv6, tcp, value)),
                           if (saveMessage != null)
                             Text(saveMessage!,
                                 style: TextStyle(

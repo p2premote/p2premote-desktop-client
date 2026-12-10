@@ -4,6 +4,21 @@ import 'client_bridge.dart';
 import 'localization.dart';
 import 'desktop_titlebar.dart';
 
+/// 生成 YYYYMMDD-HHMMSS 时间戳，用于默认导出文件名，避免多次导出互相覆盖。
+String logTimestamp() {
+  final now = DateTime.now();
+  String two(int value) => value.toString().padLeft(2, '0');
+  return '${now.year}${two(now.month)}${two(now.day)}-'
+      '${two(now.hour)}${two(now.minute)}${two(now.second)}';
+}
+
+/// 统一的导出成功提示：包含文件数与导出路径（对齐主线 logs_exported 文案）。
+String exportSuccessMessage(
+        BuildContext context, dynamic count, String path) =>
+    context.tr('已将 {count} 个日志文件保存到 {path}')
+        .replaceAll('{count}', '$count')
+        .replaceAll('{path}', path);
+
 Future<void> exportWindowsLogs(
     BuildContext context, ClientBridge bridge) async {
   try {
@@ -14,9 +29,8 @@ Future<void> exportWindowsLogs(
         await bridge.value('ExportLogs', {'destination': destination});
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(context
-              .tr('已导出 {count} 个日志文件')
-              .replaceAll('{count}', '$count'))));
+          content:
+              Text(exportSuccessMessage(context, count, destination))));
     }
   } catch (failure) {
     if (context.mounted) {
@@ -43,7 +57,8 @@ class _LogExportFormState extends State<LogExportForm> {
     super.initState();
     final home = ClientPlatform.environment['USERPROFILE'] ??
         ClientPlatform.environment['HOME'];
-    if (home != null) destination.text = '$home/p2premote-logs.zip';
+    // 默认文件名带导出时间戳，例如 p2premote-logs-20261210-153000.zip。
+    if (home != null) destination.text = '$home/p2premote-logs-${logTimestamp()}.zip';
   }
 
   @override
@@ -53,14 +68,17 @@ class _LogExportFormState extends State<LogExportForm> {
   }
 
   Future<void> export() async {
+    final target = destination.text.trim();
     setState(() {
       busy = true;
       message = null;
     });
     try {
-      final count = await widget.bridge
-          .value('ExportLogs', {'destination': destination.text.trim()});
-      if (mounted) setState(() => message = '已导出 $count 个日志文件');
+      final count =
+          await widget.bridge.value('ExportLogs', {'destination': target});
+      if (mounted) {
+        setState(() => message = exportSuccessMessage(context, count, target));
+      }
     } catch (error) {
       if (mounted) setState(() => message = error.toString());
     } finally {

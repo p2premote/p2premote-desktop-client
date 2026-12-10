@@ -42,6 +42,8 @@ final english = {
   '后台服务已就绪': 'Background service ready',
   '正在加载设置': 'Loading settings',
   '重新检查': 'Check again',
+  '缺少对端设备 UUID，请刷新设备列表后重试':
+      'Peer device UUID is missing. Refresh the device list and try again.',
   '后台服务连接已断开，正在重连…': 'Background service disconnected. Reconnecting…',
   '网络连接已断开，正在恢复连接…': 'Network disconnected. Reconnecting…',
   '更多操作': 'More actions',

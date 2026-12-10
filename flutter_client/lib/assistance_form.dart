@@ -67,10 +67,17 @@ class _AssistanceFormState extends State<AssistanceForm> {
     super.dispose();
   }
 
-  Future<void> connect() async {
-    if (!widget.available) return;
-    if (widget.embedded) {
-      try {
+  Future<void> connect({bool fromRetry = false}) async {
+    if (!widget.available || (!fromRetry && busy)) return;
+    setState(() {
+      busy = true;
+      error = null;
+      // 发起新验证（包含解析阶段）前先清掉上一台设备的详情与旧错误，
+      // 避免格式错误或新验证失败时右侧仍残留上一台设备的信息。
+      verifiedDevice = null;
+    });
+    try {
+      if (widget.embedded) {
         final parsed = await widget.bridge
             .value('ParseInviteInfo', {'input': invitation.text});
         if (parsed == null) {
@@ -79,20 +86,11 @@ class _AssistanceFormState extends State<AssistanceForm> {
         }
         code.text = parsed['deviceCode'] as String;
         password.text = parsed['temporaryPassword'] as String;
-      } catch (failure) {
-        if (mounted) setState(() => error = failure.toString());
+      }
+      if (code.text.trim().isEmpty || password.text.isEmpty) {
+        if (mounted) setState(() => error = context.tr('请填写连接码和一次性密码'));
         return;
       }
-    }
-    if (code.text.trim().isEmpty || password.text.isEmpty) {
-      setState(() => error = context.tr('请填写连接码和一次性密码'));
-      return;
-    }
-    setState(() {
-      busy = true;
-      error = null;
-    });
-    try {
       final result =
           await widget.bridge.command('StartAnonymousActiveTunnelJob', {
         'connect_code': code.text.trim(),
@@ -550,11 +548,13 @@ class _AssistanceFormState extends State<AssistanceForm> {
           await widget.bridge.value('GetConnectionPreferences') as Map;
       await widget.bridge.command('SaveConnectionPreferences', {
         'prefer_ipv6': preferences['prefer_ipv6'] == true,
-        'prefer_tcp': false
+        'prefer_tcp': false,
+        // 与主线一致：重试时透传绕过虚拟网卡偏好，避免保存时丢失该项。
+        'bypass_virtual_nic': preferences['bypass_virtual_nic'] == true,
       });
       await widget.bridge.command(
           'StopActiveTunnel', {'peer_device_id': verifiedDevice!['device_id']});
-      await connect();
+      await connect(fromRetry: true);
     } catch (failure) {
       if (mounted) setState(() => error = failure.toString());
     } finally {

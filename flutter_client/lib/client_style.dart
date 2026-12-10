@@ -735,6 +735,14 @@ class _WorkspaceNavigationState extends State<WorkspaceNavigation> {
   bool pointerSelection = false;
   bool get collapsed => sidebarCollapsed.value;
   void preferenceChanged() => setState(() {});
+
+  /// 收起状态（仅剩图标）才为导航项包裹 Tooltip；
+  /// 展开状态导航项已显示文字标签，不再冗余包裹/触发 Tooltip。
+  Widget navTooltip(
+          {required bool collapsed,
+          required String message,
+          required Widget child}) =>
+      collapsed ? Tooltip(message: message, child: child) : child;
   @override
   void initState() {
     super.initState();
@@ -772,7 +780,8 @@ class _WorkspaceNavigationState extends State<WorkspaceNavigation> {
                     excludeSemantics: true,
                     onTap: () =>
                         (widget.onKeyboardSelect ?? widget.onSelect)(index),
-                    child: Tooltip(
+                    child: navTooltip(
+                        collapsed: collapsed,
                         message: context.tr(labels[index]),
                         child: FluentInteractiveSurface(
                             color: widget.selected == index

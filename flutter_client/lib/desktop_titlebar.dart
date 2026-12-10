@@ -80,10 +80,12 @@ class DesktopTitlebar extends StatelessWidget implements PreferredSizeWidget {
       required this.onHelp,
       required this.onLogout,
       this.user,
+      this.connectionStatusLabel,
       this.onError});
   final bool maximized;
   final VoidCallback onSettings, onHelp, onLogout;
   final Map? user;
+  final String? connectionStatusLabel;
   final ValueChanged<String>? onError;
   @override
   Size get preferredSize => const Size.fromHeight(48);
@@ -118,7 +120,36 @@ class DesktopTitlebar extends StatelessWidget implements PreferredSizeWidget {
                     child: Row(children: [
                       const ClientLogo(size: 24),
                       const SizedBox(width: 6),
-                      Text('p2pRemote', style: desktopHeadingStyle(context, 14))
+                      Text('p2pRemote', style: desktopHeadingStyle(context, 14)),
+                      if (connectionStatusLabel != null) ...[
+                        const SizedBox(width: 10),
+                        Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 3),
+                            decoration: BoxDecoration(
+                                color: FluentPalette.of(context)
+                                    .warning
+                                    .withOpacity(.14),
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(
+                                    color: FluentPalette.of(context)
+                                        .warning
+                                        .withOpacity(.36))),
+                            child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.circle,
+                                      size: 7,
+                                      color: FluentPalette.of(context).warning),
+                                  const SizedBox(width: 5),
+                                  Text(connectionStatusLabel!,
+                                      style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w500,
+                                          color: FluentPalette.of(context)
+                                              .warning)),
+                                ])),
+                      ],
                     ])))),
         IconButton(
             tooltip: context.tr('使用帮助'),

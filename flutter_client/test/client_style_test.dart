@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:p2premote_client/client_style.dart';
 import 'package:p2premote_client/desktop_device_panel.dart';
+import 'package:p2premote_client/ui_preferences.dart';
 
 TextStyle renderedStyle(WidgetTester tester, String text) => tester
     .widget<RichText>(find
@@ -101,5 +102,30 @@ void main() {
     expect(renderedStyle(tester, '设置设备别名').fontSize, 16);
     expect(renderedStyle(tester, '别名说明').fontSize, 14);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Sidebar navigation tooltips appear only when collapsed',
+      (tester) async {
+    sidebarCollapsed.value = false;
+    await tester.pumpWidget(MaterialApp(
+        theme: clientTheme(Brightness.light, mobile: false),
+        home: Scaffold(
+            body: Row(children: [
+          WorkspaceNavigation(selected: 0, onSelect: (_) {}),
+          const Expanded(child: SizedBox()),
+        ]))));
+    await tester.pumpAndSettle();
+    // 展开态：导航项直接显示文字标签，不再包裹冗余 Tooltip；
+    // 仅侧栏开关自身保留 Tooltip。
+    expect(find.text('My devices'), findsOneWidget);
+    expect(find.text('Collapse sidebar'), findsOneWidget);
+    expect(find.byType(Tooltip), findsOneWidget);
+    sidebarCollapsed.value = true;
+    await tester.pumpAndSettle();
+    // 收起态：导航仅剩图标，三个导航项与侧栏开关都启用 Tooltip。
+    expect(find.text('My devices'), findsNothing);
+    expect(find.byType(Tooltip), findsNWidgets(4));
+    await tester.pumpWidget(const SizedBox());
+    sidebarCollapsed.value = false;
   });
 }

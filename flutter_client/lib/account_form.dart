@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'client_bridge.dart';
 import 'client_style.dart';
 import 'localization.dart';
@@ -28,7 +29,13 @@ class _AccountFormState extends State<AccountForm> {
       verificationCode = TextEditingController(),
       inviteCode = TextEditingController(),
       captcha = TextEditingController();
-  bool busy = false, showPassword = false, showConfirmation = false;
+  // 发送验证码与提交注册/重置使用各自独立的 loading 状态，
+  // 避免共用单一 busy 导致两个按钮状态混淆（对齐主线 Register.vue 的 sendingCode/loading）。
+  bool submitting = false,
+      sendingCode = false,
+      showPassword = false,
+      showConfirmation = false;
+  bool get busy => submitting || sendingCode;
   String? message;
   bool messageError = false;
   int seconds = 0;
@@ -60,6 +67,8 @@ class _AccountFormState extends State<AccountForm> {
   void back() =>
       widget.embedded ? widget.onBack?.call() : Navigator.pop(context);
   Future<void> submit({bool sendCode = false}) async {
+    if (sendCode && sendingCode) return;
+    if (!sendCode && submitting) return;
     if (sendCode) {
       if (!RegExp(r'^\S+@\S+\.\S+$').hasMatch(email.text.trim())) {
         setState(() {
@@ -72,7 +81,11 @@ class _AccountFormState extends State<AccountForm> {
       return;
     }
     setState(() {
-      busy = true;
+      if (sendCode) {
+        sendingCode = true;
+      } else {
+        submitting = true;
+      }
       message = null;
       messageError = false;
     });
@@ -122,10 +135,24 @@ class _AccountFormState extends State<AccountForm> {
         setState(() {
           message = failure.toString();
           messageError = true;
+          // 对齐主线 Register.vue：注册请求失败后刷新图形验证码并清空输入，
+          // 防止旧验证码被反复提交。
+          if (!sendCode && !widget.reset) {
+            captchaText = newCaptcha();
+            captcha.clear();
+          }
         });
       }
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted) {
+        setState(() {
+          if (sendCode) {
+            sendingCode = false;
+          } else {
+            submitting = false;
+          }
+        });
+      }
     }
   }
 
@@ -195,7 +222,11 @@ class _AccountFormState extends State<AccountForm> {
         {'邮箱验证码': '邮件验证码', '邀请码（选填）': '邀请码', '验证码': '图片验证'}[label] ?? label;
     final input = TextFormField(
         controller: controller,
-        enabled: !busy && (controller != email || seconds == 0),
+        enabled: !submitting && (controller != email || (!sendingCode && seconds == 0)),
+        // 邮箱验证码固定为 6 位数字，限制输入长度（对齐主线 maxlength="6"）。
+        inputFormatters: controller == verificationCode
+            ? [LengthLimitingTextInputFormatter(6)]
+            : null,
         keyboardType: controller == email
             ? TextInputType.emailAddress
             : controller == verificationCode
@@ -251,14 +282,32 @@ class _AccountFormState extends State<AccountForm> {
               Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Expanded(child: field(verificationCode, '邮箱验证码')),
                 const SizedBox(width: 8),
-                SizedBox(
-                    height: 44,
-                    child: OutlinedButton(
-                        onPressed: busy || seconds > 0
-                            ? null
-                            : () => submit(sendCode: true),
-                        child: Text(
-                            seconds > 0 ? '${seconds}s' : context.tr('发送验证码'))))
+                ConstrainedBox(
+                    constraints:
+                        const BoxConstraints(maxWidth: 156, minHeight: 44),
+                    child: SizedBox(
+                        height: 44,
+                        child: OutlinedButton(
+                            style: OutlinedButton.styleFrom(
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 12)),
+                            // 发送验证码按钮只受 sendingCode 与倒计时控制，
+                            // 与提交按钮的 submitting 状态相互独立。
+                            onPressed: sendingCode || seconds > 0
+                                ? null
+                                : () => submit(sendCode: true),
+                            child: sendingCode
+                                ? const SizedBox(
+                                    width: 14,
+                                    height: 14,
+                                    child: CircularProgressIndicator(
+                                        strokeWidth: 2))
+                                : Text(
+                                    seconds > 0
+                                        ? '${seconds}s'
+                                        : context.tr('发送验证码'),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis))))
               ]),
               const SizedBox(height: 18),
               if (!widget.reset) ...[
@@ -296,7 +345,8 @@ class _AccountFormState extends State<AccountForm> {
               SizedBox(
                   height: 42,
                   child: FilledButton(
-                      onPressed: busy ? null : submit,
+                      // 提交按钮只受 submitting 控制，发送验证码进行中不占用它。
+                      onPressed: submitting ? null : submit,
                       child: Text(context.tr(widget.reset ? '重置密码' : '注册')))),
               const SizedBox(height: 18),
               Align(

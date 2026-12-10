@@ -13,6 +13,7 @@ class DesktopDevicePanel extends StatefulWidget {
       required this.busy,
       this.session,
       this.job,
+      this.lifecycle,
       required this.onConnect,
       required this.onDisconnect,
       required this.onCancel,
@@ -21,17 +22,21 @@ class DesktopDevicePanel extends StatefulWidget {
       required this.onRemote,
       required this.onRdp,
       required this.onCopy,
+      this.onCopyRdp,
       required this.onSpeed,
       required this.onWake,
       required this.onKeep,
       this.autoKeep,
       this.pro = false,
+      this.waking = false,
       required this.onMembership,
+      this.onRebuild,
+      this.onCancelRecovering,
       this.onDisableTcpRetry,
       this.onNetworkHelp});
   final Map<String, dynamic> device;
-  final Map? session, job;
-  final bool local, busy;
+  final Map? session, job, lifecycle;
+  final bool local, busy, waking;
   final VoidCallback onConnect,
       onDisconnect,
       onCancel,
@@ -42,6 +47,7 @@ class DesktopDevicePanel extends StatefulWidget {
       onSpeed,
       onWake,
       onMembership;
+  final VoidCallback? onCopyRdp, onRebuild, onCancelRecovering;
   final ValueChanged<bool> onKeep;
   final Map? autoKeep;
   final bool pro;
@@ -61,46 +67,167 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
     }
   }
 
+  String autoKeepDescription(
+      BuildContext context, bool canEnable, bool enabled) {
+    final state = widget.autoKeep?['state']?.toString();
+    if (state == 'waiting_network') return context.tr('等待本机网络恢复。');
+    if (state == 'waiting_peer_online') return context.tr('等待目标设备上线。');
+    if (state == 'paused_remote_stop') return context.tr('对端已断开，等待你重新连接。');
+    if (!enabled && !canEnable) {
+      return context.tr('请先由本机建立隧道，再开启自动保持；被动端不能开启。');
+    }
+    return context.tr('开机、网络恢复或隧道意外中断后，自动重新建立隧道。');
+  }
+
   @override
   Widget build(BuildContext context) {
     final device = widget.device;
     final session = widget.session;
     final job = widget.job;
+    final lifecycle = widget.lifecycle;
     final running =
         job != null && (job['state'] == 'running' || job['state'] == 'waiting');
-    final ready = session != null && desktopSessionReady(session);
-    final address = session?['peer_virtual_ip']?.toString() ?? '';
-    final remote = device['remote_access'] as Map?;
-    final capabilities = device['capabilities'] as List? ?? [];
-    final windows = devicePlatform(device).startsWith('windows');
-    final state = session != null
-        ? ready
-            ? '已连接'
-            : session['approval_pending'] == true
-                ? '等待对方同意'
+    final graceExpired = lifecycle?['last_result'] == 'health_grace_expired' &&
+        lifecycle?['state'] == 'not_established';
+    final effectiveRole = lifecycle?['role']?.toString() ??
+        (session != null
+            ? (session['is_active'] == true ? 'active' : 'passive')
+            : 'active');
+    final effectiveState = lifecycle?['state']?.toString() ??
+        (session != null
+            ? (session['approval_pending'] == true
+                ? 'awaiting_approval'
                 : session['health_state'] == 'degraded'
-                    ? '网络异常重连中'
-                    : '正在确认连接'
-        : job != null && job['state'] != 'succeeded'
-            ? desktopJobStateLabel(job)
-            : '未建立';
-    final idle = state == '未建立';
+                    ? 'recovering'
+                    : 'connected')
+            : running
+                ? 'connecting'
+                : 'not_established');
+    final recovering = !graceExpired &&
+        (effectiveState == 'recovering' ||
+            session?['health_state'] == 'degraded');
+    final awaitingApproval = effectiveState == 'awaiting_approval' ||
+        session?['approval_pending'] == true;
+    final connecting = effectiveState == 'connecting' || running;
+    final ready = !graceExpired &&
+        !recovering &&
+        !awaitingApproval &&
+        !connecting &&
+        session != null &&
+        desktopSessionReady(session);
+    final address = session?['peer_virtual_ip']?.toString() ??
+        lifecycle?['peer_virtual_ip']?.toString() ??
+        '';
+    final remote = device['remote_access'] as Map?;
+    final protocol = remoteAccessProtocol(device);
+    final capabilities = device['capabilities'] as List? ?? [];
+    final windows = isWindowsDevice(device);
+    final androidTarget = isAndroidDevice(device);
+    final lanCidrs = ready
+        ? ((session['exposed_lan_cidrs'] as List? ?? [])
+            .map((e) => e.toString())
+            .where((e) => e.isNotEmpty)
+            .toList())
+        : <String>[];
+
+    final stateTitle = ready
+        ? (effectiveRole == 'passive' ? '被动隧道已连接' : '主动隧道已连接')
+        : awaitingApproval
+            ? '等待对方同意'
+            : recovering
+                ? '网络异常重连中'
+                : connecting
+                    ? '建立隧道中'
+                    : session != null && !graceExpired
+                        ? '正在确认连接'
+                        : job != null && job['state'] != 'succeeded'
+                            ? desktopJobStateLabel(job)
+                            : '未建立';
+    final idle = stateTitle == '未建立' &&
+        !(graceExpired && lifecycle?['message'] != null);
     final palette = FluentPalette.of(context);
     final stripColor = ready
         ? palette.success
-        : session?['health_state'] == 'degraded'
+        : recovering || awaitingApproval
             ? palette.warning
-            : job?['state'] == 'failed'
+            : job?['state'] == 'failed' || graceExpired
                 ? palette.danger
                 : idle
                     ? palette.tertiary
                     : Theme.of(context).colorScheme.primary;
+
+    final String statusDescription;
+    if (connecting) {
+      final attempt = lifecycle?['attempt'] ?? job?['attempt'];
+      final maxAttempts = lifecycle?['max_attempts'] ?? job?['max_attempts'];
+      final rawMsg =
+          (lifecycle?['message'] ?? job?['message'])?.toString().trim() ?? '';
+      if (attempt != null && maxAttempts != null) {
+        final suffix = rawMsg.isNotEmpty ? ' · $rawMsg' : '';
+        statusDescription = context
+            .tr('第 {attempt}/{max} 次尝试{suffix}')
+            .replaceAll('{attempt}', '$attempt')
+            .replaceAll('{max}', '$maxAttempts')
+            .replaceAll('{suffix}', suffix);
+      } else {
+        statusDescription =
+            rawMsg.isNotEmpty ? rawMsg : context.tr('正在连接');
+      }
+    } else if (awaitingApproval) {
+      statusDescription =
+          lifecycle?['message']?.toString() ?? context.tr('连接请求已发送，请等待对方同意');
+    } else if (recovering) {
+      statusDescription = lifecycle?['message']?.toString() ??
+          context.tr('连续健康检查失败，正在等待网络恢复');
+    } else if (graceExpired) {
+      statusDescription = lifecycle?['message']?.toString() ??
+          context.tr('连续健康检查失败，正在等待网络恢复');
+    } else if (session != null) {
+      statusDescription = address.isEmpty
+          ? context.tr('正在确认连接')
+          : '${context.tr('虚拟 IP')}：$address';
+    } else {
+      statusDescription = (lifecycle?['message'] ?? job?['message'])
+              ?.toString() ??
+          context.tr('尚未与该设备建立隧道');
+    }
+
+    final autoKeepEnabled = widget.autoKeep?['enabled'] == true;
+    final canEnableAutoKeep = ready && effectiveRole == 'active';
+    final showImmediateRebuild = autoKeepEnabled &&
+        effectiveRole == 'active' &&
+        (ready || recovering) &&
+        widget.onRebuild != null;
+
+    final String tunnelButtonLabel;
+    final VoidCallback? tunnelButtonAction;
+    if (recovering) {
+      tunnelButtonLabel = context.tr('取消');
+      tunnelButtonAction = widget.busy
+          ? null
+          : (widget.onCancelRecovering ?? widget.onDisconnect);
+    } else if (graceExpired) {
+      tunnelButtonLabel = context.tr('建立隧道');
+      tunnelButtonAction = widget.busy ? null : widget.onConnect;
+    } else if (session != null) {
+      tunnelButtonLabel = context.tr(
+          effectiveRole == 'passive' ? '断开被动隧道' : '断开隧道');
+      tunnelButtonAction = widget.busy ? null : widget.onDisconnect;
+    } else if (connecting || awaitingApproval) {
+      tunnelButtonLabel = context.tr('取消');
+      tunnelButtonAction = widget.busy ? null : widget.onCancel;
+    } else {
+      tunnelButtonLabel = context.tr('建立隧道');
+      tunnelButtonAction =
+          widget.busy || device['status'] != 'online' ? null : widget.onConnect;
+    }
+
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Padding(
           padding: const EdgeInsets.only(top: 22, bottom: 20),
           child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
             DeviceAvatar(device,
-                size: 48, connecting: running, connected: ready),
+                size: 48, connecting: connecting || recovering, connected: ready),
             const SizedBox(width: 16),
             Expanded(
                 child: Column(
@@ -178,7 +305,7 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
               Expanded(
                   child: idle
                       ? Row(children: [
-                          Text(context.tr(state),
+                          Text(context.tr(stateTitle),
                               style: const TextStyle(
                                   fontSize: 16, fontWeight: FontWeight.w700)),
                           const SizedBox(width: 8),
@@ -194,30 +321,32 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
                       : Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                              Text(context.tr(state),
+                              Text(context.tr(stateTitle),
                                   style: const TextStyle(
                                       fontSize: 16,
                                       fontWeight: FontWeight.w700)),
                               const SizedBox(height: 4),
-                              Text(
-                                  session != null
-                                      ? address.isEmpty
-                                          ? context.tr('正在确认连接')
-                                          : '${context.tr('虚拟 IP')}：$address'
-                                      : job?['message']?.toString() ??
-                                          context.tr('尚未与该设备建立隧道'),
+                              Text(statusDescription,
                                   style: Theme.of(context)
                                       .textTheme
                                       .bodySmall
                                       ?.copyWith(fontSize: 13)),
-                              if (session?['latency_ms'] != null)
+                              if (session?['latency_ms'] != null && !graceExpired)
                                 Text(
                                     '${context.tr('延迟')}：${session!['latency_ms']} ms',
                                     style:
                                         Theme.of(context).textTheme.bodySmall),
-                              if (session?['network'] != null)
+                              if (session?['network'] != null && !graceExpired)
                                 Text(
                                     '${context.tr('隧道传输协议')}：${session!['network'].toString().toUpperCase()}',
+                                    style:
+                                        Theme.of(context).textTheme.bodySmall),
+                              if (lanCidrs.isNotEmpty)
+                                Text(
+                                    context
+                                        .tr('LAN 网段：{cidrs}')
+                                        .replaceAll(
+                                            '{cidrs}', lanCidrs.join(', ')),
                                     style:
                                         Theme.of(context).textTheme.bodySmall),
                             ])),
@@ -239,30 +368,24 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
         Wrap(spacing: 10, runSpacing: 10, children: [
           if (device['status'] != 'online' && device['wake_available'] == true)
             ActionTile(
-                label: context.tr('网络唤醒'),
+                label: context.tr(widget.waking ? '正在发送…' : '网络唤醒'),
                 icon: 'SwitchButton',
                 primary: true,
-                onTap: widget.busy ? null : widget.onWake),
+                onTap: widget.busy || widget.waking ? null : widget.onWake),
           ActionTile(
-              label: context.tr(session != null
-                  ? '断开隧道'
-                  : running
-                      ? '取消'
-                      : '建立隧道'),
+              label: tunnelButtonLabel,
               icon: 'Link',
               primary: true,
-              onTap: widget.busy
-                  ? null
-                  : session != null
-                      ? widget.onDisconnect
-                      : running
-                          ? widget.onCancel
-                          : canConnectDevice(device, null)
-                              ? widget.onConnect
-                              : null),
+              onTap: tunnelButtonAction),
+          if (showImmediateRebuild)
+            ActionTile(
+                label: context.tr('立即重新建立'),
+                icon: 'Refresh',
+                onTap: widget.busy ? null : widget.onRebuild),
         ]),
-        if (capabilities.contains('structured_tunnel_stop_reason') ||
-            widget.autoKeep?['enabled'] == true)
+        if (!androidTarget &&
+            (capabilities.contains('structured_tunnel_stop_reason') ||
+                autoKeepEnabled))
           Container(
               margin: const EdgeInsets.only(top: 12),
               padding: const EdgeInsets.only(top: 14),
@@ -279,8 +402,7 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
                         Text(context.tr('自动保持隧道'),
                             style: const TextStyle(
                                 fontSize: 16, fontWeight: FontWeight.w700)),
-                        if (!widget.pro &&
-                            widget.autoKeep?['enabled'] != true) ...[
+                        if (!widget.pro && !autoKeepEnabled) ...[
                           const SizedBox(width: 8),
                           StatusBadge('Pro',
                               color: palette.warning,
@@ -289,23 +411,23 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
                         ]
                       ]),
                       const SizedBox(height: 5),
-                      Text(context.tr('断线后自动重连'),
+                      Text(
+                          autoKeepDescription(
+                              context, canEnableAutoKeep, autoKeepEnabled),
                           style: Theme.of(context)
                               .textTheme
                               .bodySmall
                               ?.copyWith(fontSize: 13)),
-                      if (!widget.pro && widget.autoKeep?['enabled'] != true)
+                      if (!widget.pro && !autoKeepEnabled)
                         TextButton(
                             onPressed: widget.onMembership,
                             child: Text(context.tr('升级会员'))),
                     ])),
                 FluentSwitch(
-                    value: widget.autoKeep?['enabled'] == true,
+                    value: autoKeepEnabled,
                     onChanged: widget.busy ||
-                            (widget.autoKeep?['enabled'] != true &&
-                                (!widget.pro ||
-                                    !ready ||
-                                    session['is_active'] != true))
+                            (!autoKeepEnabled &&
+                                (!widget.pro || !canEnableAutoKeep))
                         ? null
                         : widget.onKeep)
               ])),
@@ -316,28 +438,33 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
           if (windows)
             ActionTile(
                 label: context.tr('复制 RDP 地址'),
+                tooltip: context.tr('复制通过隧道访问的远程桌面地址（RDP）'),
                 icon: 'CopyDocument',
                 onTap: ready && !widget.busy
-                    ? () => widget.onCopy(
-                        '$address:${remote?['port'] ?? device['service_port'] ?? 3389}')
+                    ? (widget.onCopyRdp ??
+                        () {
+                          final rdpAddr = remoteDesktopAddress(device, address);
+                          if (rdpAddr.isNotEmpty) widget.onCopy(rdpAddr);
+                        })
                     : null),
-          if (ClientPlatform.isWindows && remote?['protocol'] == 'rdp')
+          if (ClientPlatform.isWindows && protocol == 'rdp')
             ActionTile(
                 label: context.tr('连接远程桌面'),
+                tooltip: context.tr('通过隧道连接 Windows 远程桌面。'),
                 image: 'mstsc.png',
                 onTap: ready && !widget.busy ? widget.onRdp : null),
           if (!ClientPlatform.isBrowserWeb)
             ActionTile(
                 label: context.tr('连接 p2pRemote 桌面'),
+                tooltip: context.tr('通过隧道连接 p2pRemote 桌面。'),
                 image: 'rustdesk-tiny.png',
                 onTap: ready &&
-                        capabilities.contains('rustdesk_tiny') &&
                         session['is_active'] == true &&
                         !widget.busy
                     ? widget.onRemote
                     : null),
         ]),
-        if (address.isNotEmpty) ...[
+        if (address.isNotEmpty && !graceExpired) ...[
           const SizedBox(height: 18),
           groupLabel(context, '隧道工具'),
           const SizedBox(height: 8),
@@ -391,7 +518,7 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
           context.tr('系统版本'): '${device['system_version'] ?? '-'}',
           context.tr('客户端版本'): '${device['client_version'] ?? '-'}',
           context.tr('局域网 IP'): '${device['lan_ip'] ?? '-'}',
-          context.tr(remote?['protocol'] == 'vnc' ? 'VNC 端口' : 'RDP 端口'):
+          context.tr(protocol == 'vnc' ? 'VNC 端口' : 'RDP 端口'):
               '${remote?['port'] ?? device['service_port'] ?? '-'}',
           context.tr('设备 UUID'):
               '${device['device_uuid'] ?? device['uuid'] ?? '-'}',
@@ -416,20 +543,21 @@ class ActionTile extends StatelessWidget {
   const ActionTile(
       {super.key,
       required this.label,
+      this.tooltip,
       this.icon,
       this.image,
       this.subtitle,
       this.onTap,
       this.primary = false});
   final String label;
-  final String? icon, image, subtitle;
+  final String? tooltip, icon, image, subtitle;
   final VoidCallback? onTap;
   final bool primary;
   @override
   Widget build(BuildContext context) {
     final palette = FluentPalette.of(context);
     final color = primary ? palette.onAccent : palette.text;
-    return Opacity(
+    final button = Opacity(
         opacity: onTap == null ? .45 : 1,
         child: FluentPressFeedback(
             enabled: onTap != null,
@@ -499,6 +627,10 @@ class ActionTile extends StatelessWidget {
                                       fontSize: 12)),
                           ])),
                     ])))));
+    if (tooltip != null && tooltip!.isNotEmpty) {
+      return Tooltip(message: tooltip!, child: button);
+    }
+    return button;
   }
 }
 

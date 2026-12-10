@@ -1992,6 +1992,7 @@ mod tests {
             &crate::control::Data::SaveConnectionPreferences {
                 prefer_ipv6: true,
                 prefer_tcp: false,
+                bypass_virtual_nic: None,
             }
         ));
         assert!(!super::flutter_web_command_allowed(
