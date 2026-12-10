@@ -1,9 +1,4 @@
-# p2premote Linux 客户端 Docker 镜像（独立编译 + distroless 运行时）
-#
-# 阶段 1（alpine）负责解包 Docker 专用 tgz 并装配静态 busybox 命令集（含 ip
-# 与 sh）；阶段 2（distroless cc-debian13）只保留运行时必需文件，基底不含
-# shell 与包管理器，常用命令由静态 busybox 提供，体积较 ubuntu:22.04
-# 单阶段方案（~140MB）减少约六成。
+# p2premote Linux 客户端 Docker 镜像
 #
 # 二进制由 _build-linux-docker.sh 使用 linux-docker-* release target 独立
 # 编译，不复用裸机 headless 包。仅支持 host 网络模式：
@@ -24,9 +19,7 @@ ARG HTTPS_PROXY
 
 # busybox-static 提供静态链接的多用户调用（multi-call）busybox，在镜像内
 # 暴露为完整命令集：service 创建/删除 WireGuard 接口依赖 PATH 中的 `ip`，
-# distroless 基底无 shell 与常用命令，一并由它满足（容器内运维调试可用
-# sh/ls/cat 等）；`wg`/`wireguard-go` 均使用安装包内自带的静态二进制，
-# 不依赖系统。
+# 运维调试可使用 sh/ls/cat 等命令。wg 和 wireguard-go 随客户端分发。
 RUN apk add --no-cache busybox-static
 
 ARG P2P_DOCKER_TGZ=p2premote-docker.tar.gz
@@ -53,11 +46,13 @@ RUN set -eux; \
     for applet in $(/staged-bin/busybox --list); do ln -s busybox "/staged-bin/${applet}"; done; \
     mkdir -p /opt/p2premote/data /opt/p2premote/logs /opt/p2premote/run
 
-# 阶段 2：distroless 运行时。基底无 shell、无包管理器，shell 与常用命令
-# 由阶段 1 的静态 busybox 命令集提供；CMD 必须使用 exec 形式。
-# tgz 内的 service/cli/wireguard-go/wg 均为静态链接二进制，不依赖基础镜像
-# 的 glibc；TLS 根证书、时区数据与 /etc/nsswitch.conf 由 distroless 提供。
-FROM gcr.io/distroless/cc-debian13
+# 被动端共享局域网时使用 iptables 配置转发和 NAT。
+FROM debian:13-slim
+
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        ca-certificates iptables tzdata \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY --from=assemble /opt/p2premote /opt/p2premote
 COPY --from=assemble /staged-bin/ /usr/local/bin/

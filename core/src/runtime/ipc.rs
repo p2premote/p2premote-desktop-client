@@ -1005,7 +1005,10 @@ pub(super) async fn handle_data(
             }
         }
         Data::GetConnectionPreferences => {
-            let preferences = shared.lock().connection_preferences;
+            let (preferences, bypass_virtual_nic) = {
+                let guard = shared.lock();
+                (guard.connection_preferences, guard.bypass_virtual_nic)
+            };
             Some(cmd_response_with_data(
                 true,
                 "ok",
@@ -1013,26 +1016,34 @@ pub(super) async fn handle_data(
                 serde_json::json!({
                     "prefer_ipv6": preferences.prefer_ipv6,
                     "prefer_tcp": preferences.prefer_tcp,
+                    "bypass_virtual_nic": bypass_virtual_nic,
                 }),
             ))
         }
         Data::SaveConnectionPreferences {
             prefer_ipv6,
             prefer_tcp,
+            bypass_virtual_nic,
         } => {
             match crate::config::update_machine_settings(|config| {
                 config.prefer_ipv6 = prefer_ipv6;
                 config.prefer_tcp = prefer_tcp;
+                if let Some(bypass) = bypass_virtual_nic {
+                    config.bypass_virtual_nic = bypass;
+                }
                 Ok(())
             }) {
                 Ok(config) => {
+                    let effective_bypass = config.bypass_virtual_nic;
                     shared.lock().apply_connection_config(&config);
                     Some(cmd_response_with_data(
                         true,
                         "ok",
                         None,
                         serde_json::json!({
-                            "prefer_ipv6": prefer_ipv6, "prefer_tcp": prefer_tcp,
+                            "prefer_ipv6": prefer_ipv6,
+                            "prefer_tcp": prefer_tcp,
+                            "bypass_virtual_nic": effective_bypass,
                         }),
                     ))
                 }

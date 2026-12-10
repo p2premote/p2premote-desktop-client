@@ -3290,7 +3290,7 @@ dependencies = [
 
 [[package]]
 name = "p2premote"
-version = "1.13.7"
+version = "1.14.0"
 dependencies = [
  "chrono",
  "image",
@@ -3398,6 +3398,7 @@ dependencies = [
  "hmac",
  "if-addrs",
  "igd-next",
+ "libc",
  "md-5",
  "p256",
  "rand 0.8.8",

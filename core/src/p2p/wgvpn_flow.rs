@@ -443,7 +443,9 @@ pub async fn start_active_wgvpn(
 
     // 3. gonc 加密 UDP 数据面。WireGuard 只看到本机 UDP endpoint。
     // Do not log the punch token: it is a connection secret.
-    let udp_tunnel_request = UdpTunnelRequest::wgvpn(&punch_token, "active", WGVPN_LISTEN_PORT);
+    let mut udp_tunnel_request =
+        UdpTunnelRequest::wgvpn(&punch_token, "active", WGVPN_LISTEN_PORT);
+    udp_tunnel_request.bypass_virtual_nic = config.bypass_virtual_nic;
     let traversal_session = crate::traversal::lookup(&punch_token);
     tracing::info!(
             "[wgvpn] gonc punch start: role=active, peer_device_id={}, timeout_secs={}, network={}, local_target={}:{}",
@@ -709,7 +711,9 @@ pub async fn start_passive_wgvpn(
     let peer_ip = wgvpn_exchange::u32_to_ipv4(reserved_peer_ip);
 
     // 2. gonc 加密 UDP 数据面。Do not log the punch token.
-    let udp_tunnel_request = UdpTunnelRequest::wgvpn(&punch_token, "passive", WGVPN_LISTEN_PORT);
+    let mut udp_tunnel_request =
+        UdpTunnelRequest::wgvpn(&punch_token, "passive", WGVPN_LISTEN_PORT);
+    udp_tunnel_request.bypass_virtual_nic = config.bypass_virtual_nic;
     let traversal_session = crate::traversal::lookup(&punch_token);
     tracing::info!(
             "[wgvpn] gonc punch start: role=passive, peer_device_id={}, timeout_secs={}, network={}, local_target={}:{}",

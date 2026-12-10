@@ -13,6 +13,9 @@ pub fn usable_ipv6(ip: std::net::Ipv6Addr) -> bool {
 
 /// Failure to enumerate addresses means unknown, never confirmed absent.
 pub fn ipv6_available() -> Option<bool> {
+    if p2premote_punch::api::bypass_virtual_nic_enabled() {
+        return p2premote_punch::api::physical_ipv6_available();
+    }
     use network_interface::{Addr, NetworkInterface, NetworkInterfaceConfig};
     let interfaces = NetworkInterface::show().ok()?;
     Some(interfaces.into_iter().any(|interface| {

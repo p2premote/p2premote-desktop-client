@@ -257,9 +257,13 @@ pub(super) fn spawn_active_tunnel_job_task(
                 return;
             }
         };
-        let preferences = shared_for_task.lock().connection_preferences;
+        let (preferences, bypass_virtual_nic) = {
+            let guard = shared_for_task.lock();
+            (guard.connection_preferences, guard.bypass_virtual_nic)
+        };
         config.prefer_ipv6 = preferences.prefer_ipv6;
         config.prefer_tcp = preferences.prefer_tcp;
+        config.bypass_virtual_nic = bypass_virtual_nic;
         let client_job_id = build_punch_token(&format!(
             "job-{}-{}-{}",
             peer_device_id,

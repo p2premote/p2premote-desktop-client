@@ -15,6 +15,7 @@
   "auto_start": false,
   "prefer_ipv6": true,
   "prefer_tcp": false,
+  "bypass_virtual_nic": false,
   "remember_me": false,
   "auto_login": false,
   "wgvpn_lan_access_enabled": false,

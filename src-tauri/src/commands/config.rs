@@ -421,7 +421,7 @@ pub async fn save_wgvpn_lan_access_config(
 /// 设置 UI 语言并持久化到 service 侧 MachineConfig.locale。
 #[tauri::command]
 pub async fn get_connection_preferences(
-) -> Result<p2premote_core::traversal_policy::Preferences, p2premote_core::control::CommandFailure>
+) -> Result<p2premote_core::control::ConnectionPreferences, p2premote_core::control::CommandFailure>
 {
     config_command(Data::GetConnectionPreferences).await
 }
@@ -430,11 +430,13 @@ pub async fn get_connection_preferences(
 pub async fn save_connection_preferences(
     prefer_ipv6: bool,
     prefer_tcp: bool,
-) -> Result<p2premote_core::traversal_policy::Preferences, p2premote_core::control::CommandFailure>
+    bypass_virtual_nic: Option<bool>,
+) -> Result<p2premote_core::control::ConnectionPreferences, p2premote_core::control::CommandFailure>
 {
     config_command(Data::SaveConnectionPreferences {
         prefer_ipv6,
         prefer_tcp,
+        bypass_virtual_nic,
     })
     .await
 }

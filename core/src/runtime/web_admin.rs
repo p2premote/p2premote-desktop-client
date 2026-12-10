@@ -107,6 +107,8 @@ struct ConnectionPreferencesArgs {
     prefer_ipv6: bool,
     #[serde(alias = "prefer_tcp")]
     prefer_tcp: bool,
+    #[serde(default, alias = "bypass_virtual_nic")]
+    bypass_virtual_nic: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -1480,6 +1482,7 @@ async fn handle_web_command(
                     Data::SaveConnectionPreferences {
                         prefer_ipv6: args.prefer_ipv6,
                         prefer_tcp: args.prefer_tcp,
+                        bypass_virtual_nic: args.bypass_virtual_nic,
                     },
                     state,
                 )

@@ -377,6 +377,8 @@ pub enum Data {
     SaveConnectionPreferences {
         prefer_ipv6: bool,
         prefer_tcp: bool,
+        #[serde(default)]
+        bypass_virtual_nic: Option<bool>,
     },
     /// 保存本机 wgvpn LAN 访问配置。
     SaveWgvpnLanAccessConfig {
@@ -400,6 +402,18 @@ pub enum Data {
 
     // --- 服务端 → 客户端：主动推送 ---
     StatusChanged(RuntimeStatus),
+}
+
+/// 本机隧道连接偏好（供设置页面、Tauri/IPC/Web 管理接口读写）。
+///
+/// 注意：`bypass_virtual_nic` 仅作用于本机网卡与出站路由选择，不参与两端协议协商，
+/// 因此与 `traversal_policy::Preferences` 分离，保证与旧版本和移动端完全兼容。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConnectionPreferences {
+    pub prefer_ipv6: bool,
+    pub prefer_tcp: bool,
+    pub bypass_virtual_nic: bool,
 }
 
 /// 运行时状态
