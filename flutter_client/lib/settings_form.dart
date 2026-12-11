@@ -204,7 +204,12 @@ class _SettingsFormState extends State<SettingsForm> {
     });
     try {
       await widget.bridge.command('SetAutoStart', {'enabled': enabled});
-      if (mounted) setState(() => autoStart = enabled);
+      if (mounted) {
+        setState(() {
+          autoStart = enabled;
+          loading = false;
+        });
+      }
       // macOS 通过系统"登录项"实现自启且可能需要手动批准，
       // 修改成功后提示用户到系统设置核对。
       if (ClientPlatform.isMacOS && mounted) {

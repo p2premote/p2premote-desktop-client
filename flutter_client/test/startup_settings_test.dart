@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:p2premote_client/client_bridge.dart';
@@ -65,6 +66,11 @@ void main() {
       await tester.ensureVisible(startup);
       await tester.tap(startup);
       await tester.pumpAndSettle();
+      if (!failure && Platform.isMacOS) {
+        expect(find.textContaining('Login Items'), findsOneWidget);
+        await tester.tap(find.text('Got it'));
+        await tester.pumpAndSettle();
+      }
       expect(tester.widget<DesktopToggleRow>(startup).value, !failure);
       expect(backend.enabled, !failure);
       expect(backend.autoStartCalls, 1);
@@ -91,6 +97,11 @@ void main() {
     expect(backend.autoStartCalls, 0);
     await tester.tap(find.text('Enable anyway'));
     await tester.pumpAndSettle();
+    if (Platform.isMacOS) {
+      expect(find.textContaining('Login Items'), findsOneWidget);
+      await tester.tap(find.text('Got it'));
+      await tester.pumpAndSettle();
+    }
     expect(backend.autoStartCalls, 1);
     expect(backend.enabled, isTrue);
     expect(tester.widget<DesktopToggleRow>(startup).value, isTrue);

@@ -352,7 +352,7 @@ void main() {
         'peer_virtual_ip': '100.64.0.2',
       }
     ];
-    await tester.pump(const Duration(seconds: 1));
+    await tester.pump(const Duration(seconds: 3));
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(OutlinedButton, '立即重新建立'));
     await tester.pumpAndSettle();

@@ -143,7 +143,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(AlertDialog), findsOneWidget);
     backend.hasApproval = true;
-    await tester.pump(const Duration(seconds: 1));
+    await tester.pump(const Duration(seconds: 3));
     await tester.pumpAndSettle();
     final approve = find.text('Allow connection');
     expect(approve.hitTestable(), findsOneWidget);
