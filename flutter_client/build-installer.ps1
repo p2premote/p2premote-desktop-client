@@ -2,7 +2,8 @@ param(
     [string]$Bundle,
     [string]$EngineInstaller,
     [ValidateSet('windows-x64', 'windows-win7-x64')][string]$ReleaseTarget,
-    [switch]$BundleDesktopEngine
+    [switch]$BundleDesktopEngine,
+    [string]$NsisPath
 )
 $ErrorActionPreference = 'Stop'
 $project = $PSScriptRoot
@@ -29,51 +30,86 @@ foreach ($name in @('p2premote.exe', 'resources\p2premote-service.exe', 'resourc
 if (Test-Path -LiteralPath (Join-Path $Bundle 'p2premote-service.exe')) {
     throw 'Keep the service in resources so the GUI and service use the same machine data directory.'
 }
+
 $versionLine = [IO.File]::ReadAllLines((Join-Path $project 'pubspec.yaml')) | Where-Object { $_.StartsWith('version:') }
 $version = ($versionLine -replace '^version:\s*', '').Split('+')[0]
 $output = Join-Path $project "build\p2premote-$version-$ReleaseTarget-setup.exe"
 $Bundle = (Resolve-Path -LiteralPath $Bundle).Path
 $generated = Join-Path $project 'build\installer'
 New-Item -ItemType Directory -Path $generated -Force | Out-Null
-$target = Join-Path $generated 'target'
-New-Item -ItemType Directory -Path "$target\release" -Force | Out-Null
-Copy-Item -LiteralPath "$Bundle\p2premote.exe" -Destination "$target\release\p2premote.exe" -Force
-# Tauri's build runner consumes the already compiled Flutter application.
-$runner = Join-Path $generated 'prebuilt.cmd'
-[IO.File]::WriteAllText($runner, "@exit /b 0`r`n", [Text.Encoding]::ASCII)
-$resources = @{}
-Get-ChildItem -LiteralPath $Bundle -File -Recurse | Where-Object {
-    $_.FullName -ne "$Bundle\p2premote.exe" -and $_.Extension -ne '.pdb'
-} | ForEach-Object {
-    $relative = $_.FullName.Substring($Bundle.Length + 1)
-    $directory = Split-Path -Parent $relative
-    $resources[$_.FullName] = if ($directory) { $directory } else { '.' }
+
+function ConvertTo-NsisLiteral([string] $value) {
+    $value.Replace('$', '$$').Replace('"', '$\"')
 }
+
+$mainBinary = Join-Path $Bundle 'p2premote.exe'
+$payload = [Collections.Generic.List[object]]::new()
 if ($EngineInstaller) {
     $enginePayload = Join-Path $generated 'RustDeskTiny-install.exe'
     Copy-Item -LiteralPath $EngineInstaller -Destination $enginePayload -Force
-    $resources[$enginePayload] = 'resources'
+    $payload.Add([pscustomobject]@{ Source = $enginePayload; Target = 'resources\RustDeskTiny-install.exe' })
 }
-$config = @{
-    package = @{ version = $version }
-    build = @{ beforeBuildCommand = ''; distDir = '../flutter_client/build/web' }
-    tauri = @{ bundle = @{
-        resources = $resources
-        windows = @{ nsis = @{ template = './installer-v1.nsi' }; webviewInstallMode = @{ type = 'skip' } }
-    } }
+Get-ChildItem -LiteralPath $Bundle -File -Recurse | Where-Object {
+    $_.FullName -ne $mainBinary -and $_.Extension -ne '.pdb' -and $_.Name -ne '.gitignore'
+} | ForEach-Object {
+    $payload.Add([pscustomobject]@{ Source = $_.FullName; Target = $_.FullName.Substring($Bundle.Length + 1) })
 }
-$configPath = Join-Path $generated 'tauri.flutter.json'
-[IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json -Depth 12), [Text.UTF8Encoding]::new($false))
-$previousTarget = $env:CARGO_TARGET_DIR
-$env:CARGO_TARGET_DIR = $target
-Push-Location $repository
-try {
-    & node node_modules/@tauri-apps/cli/tauri.js build --ci --runner $runner --config $configPath --bundles nsis
-    if ($LASTEXITCODE -ne 0) { throw 'Tauri NSIS packaging failed' }
-    $installer = Get-ChildItem -LiteralPath "$target\release\bundle\nsis" -Filter '*setup.exe' | Select-Object -First 1
-    Copy-Item -LiteralPath $installer.FullName -Destination $output -Force
-} finally {
-    Pop-Location
-    $env:CARGO_TARGET_DIR = $previousTarget
+
+# installer.nsi removes resources\web recursively at install and uninstall
+# time, so those directories are left out of the directory lists.
+$directories = @($payload | ForEach-Object {
+    $parent = Split-Path -Parent $_.Target
+    while ($parent) {
+        if ($parent -ne 'resources\web' -and -not $parent.StartsWith('resources\web\')) { $parent }
+        $parent = Split-Path -Parent $parent
+    }
+} | Sort-Object -Unique)
+$byDepth = { [int]($_ -split '\\').Count }
+
+$install = [Collections.Generic.List[string]]::new()
+$uninstall = [Collections.Generic.List[string]]::new()
+foreach ($directory in ($directories | Sort-Object $byDepth)) {
+    $install.Add("  CreateDirectory `"`$INSTDIR\$(ConvertTo-NsisLiteral $directory)`"")
 }
+foreach ($entry in $payload) {
+    $install.Add("  File `"/oname=$(ConvertTo-NsisLiteral $entry.Target)`" `"$(ConvertTo-NsisLiteral $entry.Source)`"")
+    $uninstall.Add("  Delete `"`$INSTDIR\$(ConvertTo-NsisLiteral $entry.Target)`"")
+}
+foreach ($directory in ($directories | Sort-Object $byDepth -Descending)) {
+    $uninstall.Add("  RMDir /REBOOTOK `"`$INSTDIR\$(ConvertTo-NsisLiteral $directory)`"")
+}
+$utf8Bom = [Text.UTF8Encoding]::new($true)
+[IO.File]::WriteAllLines((Join-Path $generated 'install-files.nsh'), $install, $utf8Bom)
+[IO.File]::WriteAllLines((Join-Path $generated 'uninstall-files.nsh'), $uninstall, $utf8Bom)
+$estimatedSize = [int](($payload | ForEach-Object { (Get-Item -LiteralPath $_.Source).Length } | Measure-Object -Sum).Sum / 1KB)
+
+$makensis = $null
+foreach ($candidate in @(
+    $NsisPath,
+    (Get-Command makensis.exe -ErrorAction SilentlyContinue).Source,
+    $(if ($env:NSISDIR) { Join-Path $env:NSISDIR 'makensis.exe' }),
+    $(if (${env:ProgramFiles(x86)}) { Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe' }),
+    $(if ($env:ProgramFiles) { Join-Path $env:ProgramFiles 'NSIS\makensis.exe' })
+)) {
+    if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+        $makensis = (Resolve-Path -LiteralPath $candidate).Path
+        break
+    }
+}
+if (!$makensis) { throw 'makensis.exe was not found. Install NSIS 3 and add it to PATH, or pass -NsisPath.' }
+$nsisVersion = (& $makensis -VERSION) -join ''
+if ($nsisVersion -notmatch '^v3\.') { throw "NSIS 3 is required, found $nsisVersion at $makensis" }
+
+# makensis starts in the script directory, which resolves the includes next to it.
+& $makensis /V2 `
+    "/DVERSION=$version" `
+    "/DVERSIONWITHBUILD=$version.0" `
+    "/DMAINBINARYSRCPATH=$mainBinary" `
+    "/DOUTFILE=$output" `
+    "/DINSTALLERICON=$(Join-Path $repository 'src-tauri\icons\icon.ico')" `
+    "/DESTIMATEDSIZE=$estimatedSize" `
+    "/DGENERATED=$generated" `
+    (Join-Path $project 'packaging\windows\installer.nsi')
+if ($LASTEXITCODE -ne 0) { throw 'NSIS packaging failed' }
+if (!(Test-Path -LiteralPath $output -PathType Leaf)) { throw "NSIS did not produce $output" }
 Write-Output $output
