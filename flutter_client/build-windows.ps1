@@ -2,7 +2,7 @@ param(
     [string]$Flutter = 'flutter',
     [string]$RustToolchain = '1.77.2',
     [string]$TargetDirectory,
-    [ValidateSet('windows-x64', 'windows-win7-x64')][string]$ReleaseTarget = 'windows-win7-x64',
+    [ValidateSet('windows-x64', 'windows-win7-x64')][string]$ReleaseTarget = 'windows-x64',
     [ValidateSet('debug', 'release')][string]$Mode = 'release'
 )
 $ErrorActionPreference = 'Stop'

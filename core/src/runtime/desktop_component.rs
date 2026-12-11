@@ -103,14 +103,17 @@ pub(crate) fn resolve_linux_component_target(
 pub fn current_component_target() -> &'static str {
     #[cfg(windows)]
     {
-        if option_env!("P2PREMOTE_RELEASE_TARGET") == Some("windows-win7-x64") {
-            return "windows-win7-x64";
+        use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOEXW;
+        #[link(name = "ntdll")]
+        extern "system" {
+            fn RtlGetVersion(version: *mut OSVERSIONINFOEXW) -> i32;
         }
-        if std::env::var("P2PREMOTE_RELEASE_TARGET")
-            .ok()
-            .as_deref()
-            == Some("windows-win7-x64")
-        {
+        let mut version = OSVERSIONINFOEXW {
+            dwOSVersionInfoSize: std::mem::size_of::<OSVERSIONINFOEXW>() as u32,
+            ..unsafe { std::mem::zeroed() }
+        };
+        let detected = unsafe { RtlGetVersion(&mut version) } == 0;
+        if detected && version.dwMajorVersion < 10 {
             return "windows-win7-x64";
         }
         "windows-x64"
