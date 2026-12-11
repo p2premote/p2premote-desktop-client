@@ -85,8 +85,8 @@ done < <(find "$tiny_gui/lib" -type f \( -name '*.so' -o -name '*.so.*' \) -prin
 depends="$(cd "$work/shlibs" && dpkg-shlibdeps -O --ignore-missing-info \
   -l"$gui/lib" -e"$gui/p2premote_client" -e"$gui/lib/libflutter_linux_gtk.so" \
   -e"$gui/libp2premote_flutter.so" -e"$prefix/resources/p2premote-service" \
-  -e"$prefix/resources/p2premote-cli" "${tiny_elf_arguments[@]}" | sed 's/^shlibs:Depends=//')"
-tiny_depends="$(awk '/^Depends:/ { sub(/^Depends:[[:space:]]*/, ""); print; exit }' "$tiny_control")"
+  -e"$prefix/resources/p2premote-cli" "${tiny_elf_arguments[@]}" | awk '/^shlibs:Depends=/ { sub(/^shlibs:Depends=/, ""); print; exit }')"
+tiny_depends="$(sed -n '/^Depends:/{s/^Depends:[ \t]*//p;q;}' "$tiny_control")"
 cat > "$root/DEBIAN/control" <<EOF
 Package: p2premote
 Version: $version
