@@ -351,8 +351,8 @@ void main() {
       'DesktopDevicePanel hides RustDeskTiny download tile on Headless unsupported edition',
       (tester) async {
     await tester.pumpWidget(_zhApp(
-      Scaffold(
-        body: DesktopDevicePanel(
+      SingleChildScrollView(
+        child: DesktopDevicePanel(
           device: const {
             'device_id': 88,
             'name': 'Remote-Host',
