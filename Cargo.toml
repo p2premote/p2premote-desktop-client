@@ -5,7 +5,6 @@ members = [
     "service",
     "cli",
     "notifier",
-    "src-tauri",
     "flutter_client/native/desktop",
 ]
 

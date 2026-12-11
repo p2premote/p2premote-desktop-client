@@ -13,11 +13,8 @@ artifacts
 dist-ssr
 build
 target
-src-tauri/target
-src-tauri/Cargo.lock
 *.local
 .claude/
-test-results/
 
 # Generated native resources; build scripts recreate these from source.
 src-tauri/resources/p2premote-cli
@@ -36,7 +33,6 @@ src-tauri/resources/RustDeskTiny/
 # RustDeskTiny 发布产物（安装器/deb/zip/合成 app）：本地保留复用，
 # 缺失时由构建脚本按 scripts/rustdesktiny-artifacts.env 钉版自动下载，不进 git
 src-tauri/resources/RustDeskTiny*
-src-tauri/.generated/
 
 # Editor directories and files
 .vscode/*
@@ -51,7 +47,6 @@ src-tauri/.generated/
 
 # Docker 构建临时产物：build-linux.sh 会把 headless tgz 拷贝到这里
 packaging/linux/docker/p2premote-headless.tar.gz
-playwright-report/
 
 # Internal docs live in the private p2premote-internal-docs repo, never here.
 docs/

@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 
-// Matches src/assets/styles/fluent-theme.css.
 class FluentPalette {
   const FluentPalette(this.brightness);
   final Brightness brightness;

@@ -163,7 +163,7 @@ if [[ "${P2PREMOTE_IN_BUILDER_CONTAINER:-0}" != "1" ]]; then
     "$APP_DIR/scripts/make_compile_image.sh" "${IMAGE_ARGS[@]}"
   fi
 
-  # Keep headless and Ubuntu 18 GUI builds on the same pinned Rust baseline.
+  # Keep headless and Flutter GUI builds on the same pinned Rust baseline.
   # The builder image installs the matching musl standard library.
   RUN_ENV=(
     -e "P2PREMOTE_IN_BUILDER_CONTAINER=1"

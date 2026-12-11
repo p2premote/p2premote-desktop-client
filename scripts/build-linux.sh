@@ -15,7 +15,7 @@ Options:
   --arch <x86_64|aarch64> Target architecture (default: host architecture)
   --tag <docker-tag>       Docker image tag
   --proxy <url>            Builder and Docker proxy
-  --skip-web-build         Reuse the existing frontend dist directory
+  --skip-web-build         Reuse the existing Flutter Web admin build
   --headless-only          Do not build the Docker image
   --docker-only            Do not build tar.gz/deb/rpm
   -h, --help               Show this help

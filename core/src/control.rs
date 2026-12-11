@@ -412,7 +412,7 @@ pub enum Data {
     StatusChanged(RuntimeStatus),
 }
 
-/// 本机隧道连接偏好（供设置页面、Tauri/IPC/Web 管理接口读写）。
+/// 本机隧道连接偏好（供设置页面、桌面 IPC 与 Web 管理接口读写）。
 ///
 /// 注意：`bypass_virtual_nic` 仅作用于本机网卡与出站路由选择，不参与两端协议协商，
 /// 因此与 `traversal_policy::Preferences` 分离，保证与旧版本和移动端完全兼容。

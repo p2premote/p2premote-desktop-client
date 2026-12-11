@@ -99,7 +99,7 @@ static void my_application_activate(GApplication* application) {
     gtk_window_set_title(window, "p2pRemote");
   }
 
-  // 与主线 WebView UI 对齐：初始内容区 1000×700，最小 960×600。
+  // 初始内容区 1000×700，最小 960×600。
   gtk_window_set_default_size(window, 1000, 700);
   GdkGeometry geometry;
   geometry.min_width = 960;

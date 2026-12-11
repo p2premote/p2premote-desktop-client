@@ -436,7 +436,7 @@ pub fn default_service_path() -> PathBuf {
 
 /// Windows 安装根目录。
 ///
-/// Tauri 主程序位于安装根目录，service / cli 位于 `resources` 子目录。
+/// 桌面主程序位于安装根目录，service / cli 位于 `resources` 子目录。
 /// 因此不能直接使用 `current_exe().parent()/data`，否则 UI 会写 `$INSTDIR/data`，
 /// service 会写 `$INSTDIR/resources/data`，导致登录态和配置分裂。
 #[cfg(windows)]

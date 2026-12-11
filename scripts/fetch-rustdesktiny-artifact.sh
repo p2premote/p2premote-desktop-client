@@ -37,8 +37,7 @@ case "$kind" in
     version="$RUSTDESK_TINY_LEGACY_VERSION"
     sha="$RUSTDESK_TINY_WINDOWS_WIN7_X64_SHA256" ;;
   linux-amd64)
-    # 本地沿用 repack-linux-gui-deb.sh 的约定名 RustDeskTiny.deb；
-    # Release 上的资产名带版本号
+    # 本地保存名固定为 RustDeskTiny.deb；Release 上的资产名带版本号
     asset="RustDeskTiny.deb"
     release_asset="RustDeskTiny-${RUSTDESK_TINY_VERSION}.deb"
     base_url="$RUSTDESK_TINY_BASE_URL"

@@ -4,9 +4,8 @@
 //! 根据当前 `RuntimeStatus.locale` 选词。
 //!
 //! 设计要点：
-//! - key 命名风格与前端 `src/i18n/messages/*.ts` 对齐（`tunnel.xxx`、`errors.xxx`），
-//!   便于跨端 review 时核对。
-//! - 占位符用 `{name}` 形式（与 vue-i18n 一致），由 [`localized_message`] 做简单替换。
+//! - key 采用 `tunnel.xxx`、`errors.xxx` 这类分组命名，便于跨端 review 时核对。
+//! - 占位符用 `{name}` 形式，由 [`localized_message`] 做简单替换。
 //! - locale 缺失或非 `en` 时一律 fallback 到 zh-CN，保证默认可用。
 //! - key 找不到时返回 key 本身，避免运行时 panic；可在测试中发现遗漏。
 //!
@@ -402,20 +401,12 @@ fn zh_message(key: &str) -> &str {
         "errors.not_logged_in" => "未登录",
         "errors.device_not_registered" => "设备未注册",
 
-        // ---- src-tauri commands 用户面向 ----
-        "errors.resolve_install_dir" => "无法解析客户端安装目录",
-        "errors.binary_not_found" => "未找到 {name}。请确认安装包已包含该文件，或将其部署到 {path}",
-        "errors.service_check_timeout" => "后台服务检查超时，请检查服务状态和运行日志",
-        "errors.service_not_running_no_public_ip" => "后台服务未启动，无法获取公网 IP",
-        "errors.open_registry_run_failed" => "打开注册表 Run 键失败: {reason}",
-        "errors.write_registry_failed" => "写入注册表失败: {reason}",
+        // ---- 客户端本机操作（更新检查、连接码）用户面向 ----
         "errors.version_policy_empty" => "版本策略数据为空",
         "errors.parse_version_failed" => "解析版本信息失败",
         "errors.server_status_code" => "服务器返回状态码: {status}",
         "errors.cannot_connect_update_server" => "无法连接到更新服务器",
         "errors.no_connect_code_data" => "无连接码数据",
-        "errors.hole_punch_wait_timeout" => "等待打洞响应超时",
-        "info.verify_code_sent" => "验证码发送成功",
 
         // ---- Go API structured errors ----
         "request.bad_request" => "请求参数错误",
@@ -604,20 +595,12 @@ fn en_message(key: &str) -> &str {
         "errors.not_logged_in" => "Not logged in",
         "errors.device_not_registered" => "Device not registered",
 
-        // ---- src-tauri commands 用户面向 ----
-        "errors.resolve_install_dir" => "Unable to resolve the client installation directory",
-        "errors.binary_not_found" => "{name} not found. Make sure the installer includes it, or deploy it to {path}",
-        "errors.service_check_timeout" => "Background service check timed out. Please verify the service status and logs.",
-        "errors.service_not_running_no_public_ip" => "Background service is not running; cannot obtain the public IP",
-        "errors.open_registry_run_failed" => "Failed to open the registry Run key: {reason}",
-        "errors.write_registry_failed" => "Failed to write to the registry: {reason}",
+        // ---- 客户端本机操作（更新检查、连接码）用户面向 ----
         "errors.version_policy_empty" => "Version policy data is empty",
         "errors.parse_version_failed" => "Failed to parse version information",
         "errors.server_status_code" => "Server returned status code: {status}",
         "errors.cannot_connect_update_server" => "Unable to connect to the update server",
         "errors.no_connect_code_data" => "No connect-code data",
-        "errors.hole_punch_wait_timeout" => "Timed out waiting for hole-punch response",
-        "info.verify_code_sent" => "Verification code sent",
 
         // ---- Go API structured errors ----
         "request.bad_request" => "Invalid request parameters",
@@ -928,18 +911,11 @@ mod tests {
             "errors.invalid_or_expired_token",
             "errors.not_logged_in",
             "errors.device_not_registered",
-            "errors.resolve_install_dir",
-            "errors.binary_not_found",
-            "errors.service_check_timeout",
-            "errors.service_not_running_no_public_ip",
-            "errors.open_registry_run_failed",
-            "errors.write_registry_failed",
             "errors.version_policy_empty",
             "errors.parse_version_failed",
             "errors.server_status_code",
             "errors.cannot_connect_update_server",
             "errors.no_connect_code_data",
-            "info.verify_code_sent",
             "service.start.confirming",
             "service.start.service_ready",
             "service.start.sent",
