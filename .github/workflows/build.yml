@@ -1,7 +1,16 @@
-# 桌面客户端自动构建。
+# 桌面客户端自动构建：Flutter 桌面端、Linux Headless、macOS 与 Android。
+#
+# 覆盖平台：
+#   - Windows 7 SP1 / 10 / 11 x64 通用 NSIS 安装包（windows-x64，按系统下载桌面组件）
+#   - Linux GUI x86_64 / ARM64 DEB + RPM（Debian 10 / GCC 8.3 / glibc 2.28 最低基线，
+#     兼容 Debian 10+ / Ubuntu 20.04+ / Kylin V10 / UOS V20）
+#   - Linux Headless + Docker x86_64 / ARM64（嵌入 Flutter Web 管理端）
+#   - macOS Universal PKG（unsigned 测试包）
+#   - Android APK（debug + Rust JNI + libwgmobile.aar + JVM 单测）
 #
 # 仓库布局要求：构建脚本按“兄弟目录”寻址多个独立仓库——
-#   p2premote-desktop-client（本仓库，Cargo workspace 含 core/service/cli/src-tauri）
+#   p2premote-desktop-client（本仓库，Cargo workspace 含 core/service/cli/notifier
+#                             与 flutter_client/native/desktop）
 #   ../p2premote-punch-rs   （core/Cargo.toml 的 path 依赖 ../../p2premote-punch-rs，
 #                             Punch/Exchange 三平台统一 Rust 源码集成）
 #   ../p2premote-wg-ffi     （Windows/macOS 的 userspace WireGuard 数据面：分别产出
@@ -12,32 +21,24 @@
 # （runner 的 workspace 本身就是 /.../work/<repo>/<repo>，目录名必须保持
 # p2premote-desktop-client，_build-linux-headless.sh 会校验）。
 #
-# 触发方式：
-#   1. push 到 main：CI 构建，版本取 src-tauri/tauri.conf.json 的 X.Y.Z
-#      主干（-fb23c3 这类后缀剥离——win/linux 打包脚本只接受三段式）；
-#   2. push tag（如 v1.12.4）：自动构建并上传全部产物；
-#   3. Actions 页面手动触发（workflow_dispatch），输入三段式版本号。
+# 触发方式（版本号唯一来源是 flutter_client/pubspec.yaml）：
+#   1. push 到 main：构建全部平台，不上传 Release；
+#   2. push tag（如 v1.14.1）：tag 必须等于 pubspec.yaml 的版本，全部平台通过后
+#      发布 GitHub Release（Android debug APK 只作为 Actions 产物）；
+#   3. Actions 页面手动触发（workflow_dispatch）。
 #
 # 私有仓库注意：github.token 只能读当前仓库。上述仓库中任何一个为私有时，
 # 需要在 Settings -> Secrets and variables -> Actions 配置 CROSS_REPO_TOKEN
 # （classic PAT，勾选 repo 读权限）；未配置时表达式自动回退到 github.token
 # （公开仓库足够）。
 #
-# macOS 说明：RustDeskTiny 已改为预编译产物（zip 不进 git，缺失时按
-# scripts/rustdesktiny-artifacts.env 钉版自动下载并校验，构建时 lipo 合并），
-# CI 无需 Xcode/Flutter/vcpkg。
-# CI 产物为 --unsigned 测试包（ad-hoc 签名，不可对外分发）；正式 Developer ID
+# macOS 产物为 --unsigned 测试包（ad-hoc 签名，不可对外分发）；正式 Developer ID
 # 签名与公证需导入证书 secrets（APPLE_SIGNING_IDENTITY /
 # APPLE_NOTARY_KEYCHAIN_PROFILE）后去掉 --unsigned，或继续用专用 Mac 编译机。
+# RustDeskTiny 在各平台均按需下载，不随包分发。
 #
 # Linux aarch64 在原生 ARM64 runner 上使用 build-linux.sh --arch aarch64，
 # 保留 Debian 10 容器构建链路；构建和裸二进制、Docker 镜像 smoke test 均原生执行。
-#
-# Windows 7 包（windows-win7-x64 job）：独立工具链线（rust 1.77.2 +
-# tauri.win7.conf.json + WebView2 v109 离线安装器 + RustDeskTinyLegacy）。
-# RustDeskTinyLegacy 按钉版从 RustDeskTinyLegacy 仓库 Release 自动下载；
-# WebView2 v109（134MB，微软官方已无直链）拆两片入库 packaging/webview2-v109/
-# （GitHub 单文件上限 100MB），构建时拼接并校验 SHA-256。
 
 name: build
 
@@ -46,66 +47,46 @@ on:
     branches: [main]
     tags: ['v*']
   workflow_dispatch:
-    inputs:
-      version:
-        description: '版本号（三段式 SemVer，例如 1.12.4）'
-        required: true
-        type: string
 
 permissions:
   contents: read
 
-# 同一 ref 的新 push 取消进行中的旧 run，避免连续提交堆 4 个长任务；
+# 同一 ref 的新 push 取消进行中的旧 run，避免连续提交堆积长任务；
 # 手动 dispatch 不取消已有 run，只排队
 concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'push' }}
 
 env:
-  # tag 触发取 tag 名（v 前缀在 resolve-version 中剥离），手动触发取输入值；
-  # 分支 push 不用此值，resolve-version 改读 src-tauri/tauri.conf.json
-  RAW_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
   CHECKOUT_TOKEN: ${{ secrets.CROSS_REPO_TOKEN || github.token }}
-  # RustDeskTiny 预编译产物不入库（resources/ 下的安装器/deb/zip 均已 untrack），
-  # CI 按此固定版本从公开 Release 下载；升级 RustDeskTiny 时同步修改
-  RUSTDESK_TINY_VERSION: '1.5.1'
-  RUSTDESK_TINY_RELEASE: https://github.com/p2premote/rustdeskTiny/releases/download
-  # Debian 10 编译镜像，headless 与 GUI 共用；改名时必须同步
-  # build-linux.sh / build-linux-gui.sh / make_compile_image.sh 中的 builder_image
-  COMPILE_IMAGE: p2premote-linux-compile:debian10-rust1.77-v1-amd64
+  PUNCH_RS_REF: 83edc3c13867176611f1c8a53870fea0912ceb9d
+  WG_FFI_REF: 9c5b8ae6ed15f111629abf46118aa8a415411d11
+  FLUTTER_VERSION: '3.19.6'
 
 jobs:
-  resolve-version:
+  version:
+    name: Validate version
     runs-on: ubuntu-latest
-    outputs:
-      version: ${{ steps.resolve.outputs.version }}
     steps:
-      # 分支 push 没有 tag 名/输入版本可取，读仓库提交的版本
       - name: Checkout p2premote-desktop-client
-        if: github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')
         uses: actions/checkout@v4
 
-      - name: Resolve and validate version
-        id: resolve
+      - name: Validate pubspec version and release tag
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == "push" && "$GITHUB_REF" != refs/tags/* ]]; then
-            # Tauri v1 schema：版本在 .package.version（顶层无 version 字段）
-            raw="$(jq -r '.package.version' src-tauri/tauri.conf.json)"
-            v="${raw%%[-+]*}"
-          else
-            raw="${RAW_VERSION#v}"
-            v="$raw"
-          fi
-          if [[ ! "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::版本号必须是三段式 SemVer（如 1.12.4），当前为 '$raw'"
+          version="$(awk '/^version:/ {split($2, parts, "+"); print parts[1]}' flutter_client/pubspec.yaml)"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::flutter_client/pubspec.yaml version must be X.Y.Z, found '$version'"
             exit 1
           fi
-          echo "version=$v" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" == refs/tags/* && "${GITHUB_REF_NAME#v}" != "$version" ]]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match flutter_client/pubspec.yaml version $version"
+            exit 1
+          fi
 
-  windows-x64:
-    name: Windows x64 NSIS 安装包
-    needs: resolve-version
-    runs-on: windows-latest
+  windows:
+    name: Windows x64 NSIS 安装包（Windows 7 SP1 / 10 / 11 通用）
+    needs: version
+    runs-on: windows-2022
     timeout-minutes: 90
     steps:
       - name: Checkout p2premote-desktop-client
@@ -115,8 +96,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ${{ github.repository_owner }}/p2premote-punch-rs
-          # 锁定远端 master 提交 SHA，保证历史 tag 可复现构建
-          ref: 83edc3c13867176611f1c8a53870fea0912ceb9d
+          ref: ${{ env.PUNCH_RS_REF }}
           path: p2premote-punch-rs
           token: ${{ env.CHECKOUT_TOKEN }}
 
@@ -124,14 +104,11 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ${{ github.repository_owner }}/p2premote-wg-ffi
-          # 锁定远端 master 提交 SHA（2026-12-08 经 git ls-remote 验证存在），保证历史 tag 可复现构建
-          ref: 9c5b8ae6ed15f111629abf46118aa8a415411d11
+          ref: ${{ env.WG_FFI_REF }}
           path: p2premote-wg-ffi
           token: ${{ env.CHECKOUT_TOKEN }}
 
-      # actions/checkout 不允许 path 越出 GITHUB_WORKSPACE，先检出到工作区
-      # 子目录再移到 ../<repo>，还原本地 p2premote-all 的兄弟目录布局
-      - name: Move sibling repos to ../
+      - name: Move sibling repositories
         shell: bash
         run: |
           mv "$GITHUB_WORKSPACE/p2premote-punch-rs" "$GITHUB_WORKSPACE/../p2premote-punch-rs"
@@ -140,46 +117,67 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
 
-      # src-tauri/build.rs 固定 GOTOOLCHAIN=go1.20.14，精确安装该版本，
-      # 避免构建过程中再触发工具链自动下载
       - uses: actions/setup-go@v5
         with:
           go-version: '1.20.14'
-          cache-dependency-path: ../p2premote-wg-ffi/go.sum
+          cache: false
 
-      # rust-toolchain.toml 锁定 1.77.2（Win7 兼容线）
       - uses: dtolnay/rust-toolchain@1.77.2
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-x64
+          workspaces: '. -> flutter_client/build/native'
+          cache-on-failure: true
+          cache-workspace-crates: true
 
-      - name: Download RustDeskTiny installer
-        # Windows runner 默认 shell 是 pwsh：$VAR 不是环境变量语法、\ 也不是
-        # 续行符，必须显式用 bash
-        shell: bash
-        run: |
-          curl -fL --retry 3 -o src-tauri/resources/RustDeskTiny-install.exe \
-            "$RUSTDESK_TINY_RELEASE/$RUSTDESK_TINY_VERSION/RustDeskTiny-install.exe"
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
 
-      # 脚本内部完成：版本号写入、npm ci、punch/wg-ffi/Go DLL 编排、
-      # npx tauri build、NSIS 产物归档到 artifacts/windows-x64/
-      - name: Build
+      - name: Analyze and test Flutter
+        working-directory: flutter_client
         shell: pwsh
-        run: ./scripts/build-windows.ps1 -v "${{ needs.resolve-version.outputs.version }}"
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test
+
+      - name: Test Rust Flutter bridge
+        shell: pwsh
+        env:
+          P2PREMOTE_WG_FFI_DIR: ${{ github.workspace }}\..\p2premote-wg-ffi
+        run: cargo +1.77.2 test -p p2premote-flutter --lib --target-dir flutter_client/build/native
+
+      - name: Build Windows Flutter bundle
+        shell: pwsh
+        env:
+          P2PREMOTE_WG_FFI_DIR: ${{ github.workspace }}\..\p2premote-wg-ffi
+        run: ./flutter_client/build-windows.ps1 -Flutter flutter.bat -ReleaseTarget windows-x64 -Mode release
+
+      - name: Build Windows NSIS installer
+        shell: pwsh
+        run: ./flutter_client/build-installer.ps1 -ReleaseTarget windows-x64
 
       - name: Upload installer
         uses: actions/upload-artifact@v4
         with:
-          name: windows-x64
-          path: artifacts/windows-x64/
+          name: package-windows-x64
+          path: flutter_client/build/p2premote-*-windows-x64-setup.exe
           if-no-files-found: error
 
-  windows-win7-x64:
-    name: Windows 7 x64 NSIS 安装包（WebView2 v109 离线）
-    needs: resolve-version
-    runs-on: windows-latest
+  linux-gui-amd64:
+    name: Linux GUI x86_64 DEB + RPM (Debian 10 / GCC 8.3 / glibc 2.28)
+    needs: version
+    runs-on: ubuntu-latest
     timeout-minutes: 90
+    env:
+      RUSTUP_DIST_SERVER: https://static.rust-lang.org
+      RUSTUP_UPDATE_ROOT: https://static.rust-lang.org/rustup
+      COMPILE_IMAGE: p2premote-linux-compile:debian10-rust1.77-v1-amd64
     steps:
       - name: Checkout p2premote-desktop-client
         uses: actions/checkout@v4
@@ -188,8 +186,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ${{ github.repository_owner }}/p2premote-punch-rs
-          # 锁定远端 master 提交 SHA，保证历史 tag 可复现构建
-          ref: 83edc3c13867176611f1c8a53870fea0912ceb9d
+          ref: ${{ env.PUNCH_RS_REF }}
           path: p2premote-punch-rs
           token: ${{ env.CHECKOUT_TOKEN }}
 
@@ -197,57 +194,287 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ${{ github.repository_owner }}/p2premote-wg-ffi
-          # 锁定远端 master 提交 SHA（2026-12-08 经 git ls-remote 验证存在），保证历史 tag 可复现构建
-          ref: 9c5b8ae6ed15f111629abf46118aa8a415411d11
+          ref: ${{ env.WG_FFI_REF }}
           path: p2premote-wg-ffi
           token: ${{ env.CHECKOUT_TOKEN }}
 
-      - name: Move sibling repos to ../
-        shell: bash
+      - name: Move sibling repositories
         run: |
           mv "$GITHUB_WORKSPACE/p2premote-punch-rs" "$GITHUB_WORKSPACE/../p2premote-punch-rs"
           mv "$GITHUB_WORKSPACE/p2premote-wg-ffi" "$GITHUB_WORKSPACE/../p2premote-wg-ffi"
 
-      - uses: actions/setup-node@v4
+      - uses: subosito/flutter-action@v2
         with:
-          node-version: 22
-          cache: npm
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
 
-      - uses: actions/setup-go@v5
+      - name: Analyze and test Flutter
+        working-directory: flutter_client
+        run: |
+          flutter config --enable-linux-desktop --no-analytics
+          flutter precache --linux --web
+          flutter pub get
+          flutter analyze
+          flutter test
+
+      - name: Cache Debian 10 compile image
+        id: compile-image
+        uses: actions/cache@v4
         with:
-          go-version: '1.20.14'
-          cache-dependency-path: ../p2premote-wg-ffi/go.sum
+          path: /tmp/p2premote-linux-compile-image.tar
+          key: compile-image-amd64-${{ hashFiles('packaging/linux/builder/**', 'scripts/make_compile_image.sh') }}
 
-      # 与 windows-x64 相同的 Win7 兼容工具链线（rust-toolchain.toml 1.77.2）
-      - uses: dtolnay/rust-toolchain@1.77.2
+      - name: Restore or build Debian 10 compile image
+        run: |
+          if [[ "${{ steps.compile-image.outputs.cache-hit }}" == "true" ]]; then
+            docker load -i /tmp/p2premote-linux-compile-image.tar
+          else
+            ./scripts/make_compile_image.sh --arch amd64
+            docker save -o /tmp/p2premote-linux-compile-image.tar "$COMPILE_IMAGE"
+          fi
 
-      - uses: Swatinem/rust-cache@v2
+      - name: Build Linux GUI x86_64 bundle, DEB and RPM inside Debian 10 (GCC 8.3 / glibc 2.28)
+        run: |
+          flutter_root="$(dirname "$(dirname "$(command -v flutter)")")"
+          pub_cache="${PUB_CACHE:-$HOME/.pub-cache}"
+          mkdir -p "$pub_cache"
+          workspace_parent="$(cd "$GITHUB_WORKSPACE/.." && pwd)"
+          host_uid="$(id -u)"
+          host_gid="$(id -g)"
+          docker run --rm --platform linux/amd64 \
+            -v "$workspace_parent:/workspace" \
+            -v "$flutter_root:$flutter_root" \
+            -v "$pub_cache:$pub_cache" \
+            -e "PUB_CACHE=$pub_cache" \
+            -e "FLUTTER=$flutter_root/bin/flutter" \
+            -e "P2PREMOTE_WG_CC=x86_64-linux-musl-gcc" \
+            -e "GOPROXY=https://proxy.golang.org,direct" \
+            -e "CARGO_REGISTRIES_CRATES_IO_INDEX=sparse+https://index.crates.io/" \
+            -e "HOST_UID=$host_uid" \
+            -e "HOST_GID=$host_gid" \
+            -w /workspace/p2premote-desktop-client \
+            "$COMPILE_IMAGE" \
+            bash -euo pipefail -c '
+              git config --global --add safe.directory "*"
+              gcc --version
+              ldd --version
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get -o Acquire::ForceIPv4=true update
+              apt-get -o Acquire::ForceIPv4=true install -y --no-install-recommends \
+                clang ninja-build libgtk-3-dev libayatana-appindicator3-dev liblzma-dev \
+                dpkg-dev binutils unzip python3
+              trap '\''chown -R "$HOST_UID:$HOST_GID" flutter_client/build flutter_client/.dart_tool resources "$PUB_CACHE" || true'\'' EXIT
+              (cd flutter_client && "$FLUTTER" pub get)
+              cargo +1.77.2 test -p p2premote-flutter --lib --target-dir flutter_client/build/native/linux
+              bash flutter_client/build-linux.sh
+              bash flutter_client/build-deb.sh
+              bash flutter_client/build-rpm.sh
+              rpm_pkg="$(ls flutter_client/build/p2premote-*-1.x86_64.rpm)"
+              rpm -qip "$rpm_pkg"
+              rpm -qpR "$rpm_pkg"
+              rpm -qpl "$rpm_pkg" | grep -q "libayatana-appindicator3.so.1"
+            '
 
-      # 脚本内部完成：RustDeskTinyLegacy 按钉版自动下载（RustDeskTinyLegacy
-      # 仓库 Release）、WebView2 v109 从仓库分片拼接（packaging/webview2-v109/）、
-      # win7 NSIS 模板生成、npx tauri build（tauri.win7.conf.json）、
-      # 产物归档 artifacts/windows-win7-x64/
-      - name: Build Win7 package
-        shell: pwsh
-        run: ./scripts/build-windows-win7.ps1 -v "${{ needs.resolve-version.outputs.version }}"
+      - name: Verify DEB metadata and Debian 10 ABI ceiling (GLIBC <= 2.28, GLIBCXX <= 3.4.25)
+        run: |
+          deb="$(ls flutter_client/build/p2premote_*_amd64.deb)"
+          dpkg-deb --info "$deb"
+          python3 - "$deb" <<'PY'
+          import os, re, subprocess, sys, tempfile
 
-      - name: Upload installer
+          deb = sys.argv[1]
+          with tempfile.TemporaryDirectory() as tmp:
+              subprocess.check_call(['dpkg-deb', '--extract', deb, tmp])
+              bins = [
+                  'opt/p2premote/gui/p2premote_client',
+                  'opt/p2premote/gui/libp2premote_flutter.so',
+                  'opt/p2premote/resources/p2premote-service',
+                  'opt/p2premote/resources/p2premote-cli',
+                  'opt/p2premote/resources/p2premote-notifier',
+              ]
+              for rel in bins:
+                  path = os.path.join(tmp, rel)
+                  out = subprocess.check_output(['readelf', '--version-info', path], text=True, errors='ignore')
+                  glibc = sorted({tuple(map(int, m.split('.'))) for m in re.findall(r'GLIBC_(\d+\.\d+(?:\.\d+)?)', out)})
+                  glibcxx = sorted({tuple(map(int, m.split('.'))) for m in re.findall(r'GLIBCXX_(\d+\.\d+(?:\.\d+)?)', out)})
+                  top_c = '.'.join(map(str, glibc[-1])) if glibc else 'none'
+                  top_cxx = '.'.join(map(str, glibcxx[-1])) if glibcxx else 'none'
+                  print(f'{rel}: max GLIBC={top_c}, max GLIBCXX={top_cxx}')
+                  if glibc and glibc[-1] > (2, 28):
+                      raise SystemExit(f'{rel} requires GLIBC_{top_c} > 2.28')
+                  if glibcxx and glibcxx[-1] > (3, 4, 25):
+                      raise SystemExit(f'{rel} requires GLIBCXX_{top_cxx} > 3.4.25')
+          PY
+
+      - name: Upload Linux GUI x86_64 DEB and RPM
         uses: actions/upload-artifact@v4
         with:
-          name: windows-win7-x64
-          path: artifacts/windows-win7-x64/
+          name: package-linux-gui-amd64
+          path: |
+            flutter_client/build/p2premote_*_amd64.deb
+            flutter_client/build/p2premote-*-1.x86_64.rpm
+          if-no-files-found: error
+
+  linux-gui-arm64:
+    name: Linux GUI ARM64 DEB + RPM (Debian 10 / GCC 8.3 / glibc 2.28)
+    needs: version
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    env:
+      RUSTUP_DIST_SERVER: https://static.rust-lang.org
+      RUSTUP_UPDATE_ROOT: https://static.rust-lang.org/rustup
+      COMPILE_IMAGE: p2premote-linux-compile:debian10-rust1.77-v1-arm64
+    steps:
+      - name: Verify native ARM64 runner
+        run: test "$(uname -m)" = aarch64
+
+      - name: Checkout p2premote-desktop-client
+        uses: actions/checkout@v4
+
+      - name: Checkout p2premote-punch-rs
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/p2premote-punch-rs
+          ref: ${{ env.PUNCH_RS_REF }}
+          path: p2premote-punch-rs
+          token: ${{ env.CHECKOUT_TOKEN }}
+
+      - name: Checkout p2premote-wg-ffi
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/p2premote-wg-ffi
+          ref: ${{ env.WG_FFI_REF }}
+          path: p2premote-wg-ffi
+          token: ${{ env.CHECKOUT_TOKEN }}
+
+      - name: Move sibling repositories
+        run: |
+          mv "$GITHUB_WORKSPACE/p2premote-punch-rs" "$GITHUB_WORKSPACE/../p2premote-punch-rs"
+          mv "$GITHUB_WORKSPACE/p2premote-wg-ffi" "$GITHUB_WORKSPACE/../p2premote-wg-ffi"
+
+      - name: Cache Flutter ARM64 SDK
+        id: flutter-arm64-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.tool_cache }}/flutter-${{ env.FLUTTER_VERSION }}-arm64
+          key: flutter-sdk-${{ env.FLUTTER_VERSION }}-linux-arm64-v1
+
+      - name: Setup Flutter 3.19.6 for Linux ARM64
+        run: |
+          flutter_dir="${{ runner.tool_cache }}/flutter-${{ env.FLUTTER_VERSION }}-arm64"
+          if [[ ! -x "$flutter_dir/bin/flutter" ]]; then
+            git clone --depth 1 --branch "${{ env.FLUTTER_VERSION }}" https://github.com/flutter/flutter.git "$flutter_dir"
+          fi
+          echo "$flutter_dir/bin" >> "$GITHUB_PATH"
+          "$flutter_dir/bin/flutter" config --enable-linux-desktop --no-analytics
+          "$flutter_dir/bin/flutter" precache --linux --web
+
+      - name: Cache ARM64 Debian 10 compile image
+        id: compile-image
+        uses: actions/cache@v4
+        with:
+          path: /tmp/p2premote-linux-compile-image-arm64.tar
+          key: compile-image-arm64-${{ hashFiles('packaging/linux/builder/**', 'scripts/make_compile_image.sh') }}
+
+      - name: Restore or build ARM64 Debian 10 compile image
+        run: |
+          if [[ "${{ steps.compile-image.outputs.cache-hit }}" == "true" ]]; then
+            docker load -i /tmp/p2premote-linux-compile-image-arm64.tar
+          else
+            ./scripts/make_compile_image.sh --arch arm64
+            docker save -o /tmp/p2premote-linux-compile-image-arm64.tar "$COMPILE_IMAGE"
+          fi
+
+      - name: Build Linux GUI ARM64 bundle inside Debian 10 (GCC 8.3 / glibc 2.28)
+        run: |
+          flutter_root="${{ runner.tool_cache }}/flutter-${{ env.FLUTTER_VERSION }}-arm64"
+          pub_cache="${PUB_CACHE:-$HOME/.pub-cache}"
+          mkdir -p "$pub_cache"
+          workspace_parent="$(cd "$GITHUB_WORKSPACE/.." && pwd)"
+          host_uid="$(id -u)"
+          host_gid="$(id -g)"
+          docker run --rm --platform linux/arm64 \
+            -v "$workspace_parent:/workspace" \
+            -v "$flutter_root:$flutter_root" \
+            -v "$pub_cache:$pub_cache" \
+            -e "PUB_CACHE=$pub_cache" \
+            -e "FLUTTER=$flutter_root/bin/flutter" \
+            -e "P2PREMOTE_WG_CC=aarch64-linux-musl-gcc" \
+            -e "GOPROXY=https://proxy.golang.org,direct" \
+            -e "CARGO_REGISTRIES_CRATES_IO_INDEX=sparse+https://index.crates.io/" \
+            -e "HOST_UID=$host_uid" \
+            -e "HOST_GID=$host_gid" \
+            -w /workspace/p2premote-desktop-client \
+            "$COMPILE_IMAGE" \
+            bash -euo pipefail -c '
+              git config --global --add safe.directory "*"
+              gcc --version
+              ldd --version
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get -o Acquire::ForceIPv4=true update
+              apt-get -o Acquire::ForceIPv4=true install -y --no-install-recommends \
+                clang ninja-build libgtk-3-dev libayatana-appindicator3-dev liblzma-dev \
+                dpkg-dev binutils unzip python3
+              trap '\''chown -R "$HOST_UID:$HOST_GID" flutter_client/build flutter_client/.dart_tool resources "$PUB_CACHE" || true'\'' EXIT
+              (cd flutter_client && "$FLUTTER" pub get)
+              bash flutter_client/build-linux.sh
+              bash flutter_client/build-deb.sh
+              bash flutter_client/build-rpm.sh
+              rpm_pkg="$(ls flutter_client/build/p2premote-*-1.aarch64.rpm)"
+              rpm -qip "$rpm_pkg"
+              rpm -qpR "$rpm_pkg"
+              rpm -qpl "$rpm_pkg" | grep -q "libayatana-appindicator3.so.1"
+            '
+          deb="$(ls flutter_client/build/p2premote_*_arm64.deb)"
+          dpkg-deb --info "$deb"
+          bundle="flutter_client/build/linux/arm64/release/bundle"
+          for f in p2premote_client libp2premote_flutter.so lib/libapp.so lib/libflutter_linux_gtk.so resources/p2premote-service resources/p2premote-cli resources/p2premote-notifier resources/wg resources/wireguard-go; do
+            readelf -h "$bundle/$f" | grep -q 'Machine:.*AArch64'
+          done
+          python3 - "$bundle" <<'PY'
+          import os, re, subprocess, sys
+
+          bundle = sys.argv[1]
+          bins = [
+              'p2premote_client',
+              'libp2premote_flutter.so',
+              'resources/p2premote-service',
+              'resources/p2premote-cli',
+              'resources/p2premote-notifier',
+          ]
+          for rel in bins:
+              path = os.path.join(bundle, rel)
+              out = subprocess.check_output(['readelf', '--version-info', path], text=True, errors='ignore')
+              glibc = sorted({tuple(map(int, m.split('.'))) for m in re.findall(r'GLIBC_(\d+\.\d+(?:\.\d+)?)', out)})
+              glibcxx = sorted({tuple(map(int, m.split('.'))) for m in re.findall(r'GLIBCXX_(\d+\.\d+(?:\.\d+)?)', out)})
+              top_c = '.'.join(map(str, glibc[-1])) if glibc else 'none'
+              top_cxx = '.'.join(map(str, glibcxx[-1])) if glibcxx else 'none'
+              print(f'{rel}: max GLIBC={top_c}, max GLIBCXX={top_cxx}')
+              if glibc and glibc[-1] > (2, 28):
+                  raise SystemExit(f'{rel} requires GLIBC_{top_c} > 2.28')
+              if glibcxx and glibcxx[-1] > (3, 4, 25):
+                  raise SystemExit(f'{rel} requires GLIBCXX_{top_cxx} > 3.4.25')
+          PY
+
+      - name: Upload Linux GUI ARM64 DEB and RPM
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-linux-gui-arm64
+          path: |
+            flutter_client/build/p2premote_*_arm64.deb
+            flutter_client/build/p2premote-*-1.aarch64.rpm
           if-no-files-found: error
 
   linux-headless-x86_64:
-    name: Linux headless + Docker x86_64（独立编译）
-    needs: resolve-version
+    name: Linux Headless + Docker x86_64 (Flutter Web)
+    needs: version
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
-      # 编译镜像的 rustup 下载源从国内 rsproxy 切到官方（美国 runner 访问
-      # rsproxy.cn 经常超时）；镜像构建脚本按同名 env 转 --build-arg
       RUSTUP_DIST_SERVER: https://static.rust-lang.org
       RUSTUP_UPDATE_ROOT: https://static.rust-lang.org/rustup
+      COMPILE_IMAGE: p2premote-linux-compile:debian10-rust1.77-v1-amd64
     steps:
       - name: Checkout p2premote-desktop-client
         uses: actions/checkout@v4
@@ -256,8 +483,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ${{ github.repository_owner }}/p2premote-punch-rs
-          # 锁定远端 master 提交 SHA，保证历史 tag 可复现构建
-          ref: 83edc3c13867176611f1c8a53870fea0912ceb9d
+          ref: ${{ env.PUNCH_RS_REF }}
           path: p2premote-punch-rs
           token: ${{ env.CHECKOUT_TOKEN }}
 
@@ -265,20 +491,25 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ${{ github.repository_owner }}/p2premote-wg-ffi
-          # 锁定远端 master 提交 SHA（2026-12-08 经 git ls-remote 验证存在），保证历史 tag 可复现构建
-          ref: 9c5b8ae6ed15f111629abf46118aa8a415411d11
+          ref: ${{ env.WG_FFI_REF }}
           path: p2premote-wg-ffi
           token: ${{ env.CHECKOUT_TOKEN }}
 
-      # actions/checkout 不允许 path 越出 GITHUB_WORKSPACE，先检出到工作区
-      # 子目录再移到 ../<repo>，还原本地 p2premote-all 的兄弟目录布局
-      - name: Move sibling repos to ../
+      - name: Move sibling repositories
         run: |
           mv "$GITHUB_WORKSPACE/p2premote-punch-rs" "$GITHUB_WORKSPACE/../p2premote-punch-rs"
           mv "$GITHUB_WORKSPACE/p2premote-wg-ffi" "$GITHUB_WORKSPACE/../p2premote-wg-ffi"
 
-      # 首次构建会现场创建 Debian 10 编译镜像（整套工具链下载，非常慢），
-      # 用 docker save 的镜像 tar 做缓存；Dockerfile 或创建脚本变化时自动失效重建
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
       - name: Cache compile image
         id: compile-image
         uses: actions/cache@v4
@@ -290,38 +521,50 @@ jobs:
         if: steps.compile-image.outputs.cache-hit == 'true'
         run: docker load -i /tmp/p2premote-linux-compile-image.tar
 
-      # 裸机 headless 与 Docker 使用不同的 P2PREMOTE_RELEASE_TARGET，分别
-      # 编译 service/CLI；依赖下载缓存仍然共享。
-      - name: Build native packages and Docker image
+      - name: Build Linux headless packages and Docker image
         env:
-          # 脚本默认 /mnt/n/rust-cache 是本机 WSL 的 N 盘挂载，CI 改用 runner
-          # 临时目录（runner 上下文只能用于 step 级 env）
           RUST_CACHE_ROOT: ${{ runner.temp }}/rust-cache
-        run: ./scripts/build-linux.sh -v "${{ needs.resolve-version.outputs.version }}"
+        run: |
+          flutter config --no-analytics
+          version="$(awk '/^version:/ {split($2, parts, "+"); print parts[1]}' flutter_client/pubspec.yaml)"
+          ./scripts/build-linux.sh -v "$version"
 
       - name: Save compile image for next run
         if: steps.compile-image.outputs.cache-hit != 'true'
         run: docker save -o /tmp/p2premote-linux-compile-image.tar "$COMPILE_IMAGE"
 
-      - name: Upload artifacts
+      - name: Verify x86_64 headless artifacts (DEB, RPM, tar.gz, Docker tar)
+        run: |
+          ls -lh artifacts/linux-headless/ artifacts/linux-docker/
+          deb="$(ls artifacts/linux-headless/p2premote-headless_*_amd64.deb)"
+          rpm_pkg="$(ls artifacts/linux-headless/p2premote-headless-*.x86_64.rpm)"
+          tar_pkg="$(ls artifacts/linux-headless/p2premote-headless_*_x86_64-linux-gnu.tar.gz)"
+          docker_tar="$(ls artifacts/linux-docker/p2premote-headless-docker_*_x86_64-linux-gnu.tar)"
+          test -f "$deb" && test -f "$rpm_pkg" && test -f "$tar_pkg" && test -f "$docker_tar"
+          dpkg-deb --info "$deb" | grep -q "Conflicts: p2premote"
+
+      - name: Upload Linux headless x86_64 artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: linux-headless-x86_64
+          name: package-linux-headless-x86_64
           path: |
             artifacts/linux-headless/
             artifacts/linux-docker/*.tar
           if-no-files-found: error
 
   linux-headless-aarch64:
-    name: Linux headless + Docker ARM64（原生）
-    needs: resolve-version
+    name: Linux Headless + Docker ARM64 (Flutter Web)
+    needs: version
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 240
+    timeout-minutes: 180
     env:
       RUSTUP_DIST_SERVER: https://static.rust-lang.org
       RUSTUP_UPDATE_ROOT: https://static.rust-lang.org/rustup
       COMPILE_IMAGE: p2premote-linux-compile:debian10-rust1.77-v1-arm64
     steps:
+      - name: Verify native ARM64 runner
+        run: test "$(uname -m)" = aarch64
+
       - name: Checkout p2premote-desktop-client
         uses: actions/checkout@v4
 
@@ -329,8 +572,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ${{ github.repository_owner }}/p2premote-punch-rs
-          # 锁定远端 master 提交 SHA，保证历史 tag 可复现构建
-          ref: 83edc3c13867176611f1c8a53870fea0912ceb9d
+          ref: ${{ env.PUNCH_RS_REF }}
           path: p2premote-punch-rs
           token: ${{ env.CHECKOUT_TOKEN }}
 
@@ -338,18 +580,34 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ${{ github.repository_owner }}/p2premote-wg-ffi
-          # 锁定远端 master 提交 SHA（2026-12-08 经 git ls-remote 验证存在），保证历史 tag 可复现构建
-          ref: 9c5b8ae6ed15f111629abf46118aa8a415411d11
+          ref: ${{ env.WG_FFI_REF }}
           path: p2premote-wg-ffi
           token: ${{ env.CHECKOUT_TOKEN }}
 
-      - name: Move sibling repos to ../
+      - name: Move sibling repositories
         run: |
           mv "$GITHUB_WORKSPACE/p2premote-punch-rs" "$GITHUB_WORKSPACE/../p2premote-punch-rs"
           mv "$GITHUB_WORKSPACE/p2premote-wg-ffi" "$GITHUB_WORKSPACE/../p2premote-wg-ffi"
 
-      - name: Verify native ARM64 runner
-        run: test "$(uname -m)" = aarch64
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Cache Flutter ARM64 SDK
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.tool_cache }}/flutter-${{ env.FLUTTER_VERSION }}-arm64
+          key: flutter-sdk-${{ env.FLUTTER_VERSION }}-linux-arm64-web-v1
+
+      - name: Setup Flutter 3.19.6 for Flutter Web on ARM64
+        run: |
+          flutter_dir="${{ runner.tool_cache }}/flutter-${{ env.FLUTTER_VERSION }}-arm64"
+          if [[ ! -x "$flutter_dir/bin/flutter" ]]; then
+            git clone --depth 1 --branch "${{ env.FLUTTER_VERSION }}" https://github.com/flutter/flutter.git "$flutter_dir"
+          fi
+          echo "$flutter_dir/bin" >> "$GITHUB_PATH"
+          "$flutter_dir/bin/flutter" config --no-analytics
+          "$flutter_dir/bin/flutter" precache --web
 
       - name: Cache ARM64 compile image
         id: compile-image
@@ -362,10 +620,13 @@ jobs:
         if: steps.compile-image.outputs.cache-hit == 'true'
         run: docker load -i /tmp/p2premote-linux-compile-image-arm64.tar
 
-      - name: Build ARM64 binary packages and Docker image
+      - name: Build ARM64 headless packages and Docker image
         env:
           RUST_CACHE_ROOT: ${{ runner.temp }}/rust-cache-arm64
-        run: ./scripts/build-linux.sh -v "${{ needs.resolve-version.outputs.version }}" --arch aarch64
+        run: |
+          version="$(awk '/^version:/ {split($2, parts, "+"); print parts[1]}' flutter_client/pubspec.yaml)"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          ./scripts/build-linux.sh -v "$version" --arch aarch64
 
       - name: Save ARM64 compile image for next run
         if: steps.compile-image.outputs.cache-hit != 'true'
@@ -397,9 +658,8 @@ jobs:
           fi
 
       - name: Native smoke test ARM64 Docker image
-        env:
-          IMAGE_TAG: p2premote/client:${{ needs.resolve-version.outputs.version }}
         run: |
+          IMAGE_TAG="p2premote/client:${VERSION}"
           container=p2premote-arm64-smoke
           cleanup() { docker rm -f "$container" >/dev/null 2>&1 || true; }
           trap cleanup EXIT
@@ -413,110 +673,39 @@ jobs:
             exit 1
           fi
 
-      - name: Upload ARM64 artifacts
+      - name: Verify ARM64 headless artifacts (DEB, RPM, tar.gz, Docker tar)
+        run: |
+          ls -lh artifacts/linux-headless/ artifacts/linux-docker/
+          deb="$(ls artifacts/linux-headless/p2premote-headless_*_arm64.deb)"
+          rpm_pkg="$(ls artifacts/linux-headless/p2premote-headless-*.aarch64.rpm)"
+          tar_pkg="$(ls artifacts/linux-headless/p2premote-headless_*_aarch64-linux-gnu.tar.gz)"
+          docker_tar="$(ls artifacts/linux-docker/p2premote-headless-docker_*_aarch64-linux-gnu.tar)"
+          test -f "$deb" && test -f "$rpm_pkg" && test -f "$tar_pkg" && test -f "$docker_tar"
+          dpkg-deb --info "$deb" | grep -q "Conflicts: p2premote"
+
+      - name: Upload ARM64 headless artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: linux-headless-aarch64
+          name: package-linux-headless-aarch64
           path: |
             artifacts/linux-headless/
             artifacts/linux-docker/*.tar
           if-no-files-found: error
 
-  linux-gui-x86_64:
-    name: Linux GUI x86_64（deb）
-    needs: resolve-version
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    env:
-      # rustup/crates 下载源从国内 rsproxy 切到官方（美国 runner 访问
-      # rsproxy.cn 经常超时）；镜像构建与容器运行脚本按同名 env 透传
-      RUSTUP_DIST_SERVER: https://static.rust-lang.org
-      RUSTUP_UPDATE_ROOT: https://static.rust-lang.org/rustup
-      CARGO_REGISTRIES_CRATES_IO_INDEX: sparse+https://index.crates.io/
-    steps:
-      - name: Checkout p2premote-desktop-client
-        uses: actions/checkout@v4
-
-      - name: Checkout p2premote-punch-rs
-        uses: actions/checkout@v4
-        with:
-          repository: ${{ github.repository_owner }}/p2premote-punch-rs
-          # 锁定远端 master 提交 SHA，保证历史 tag 可复现构建
-          ref: 83edc3c13867176611f1c8a53870fea0912ceb9d
-          path: p2premote-punch-rs
-          token: ${{ env.CHECKOUT_TOKEN }}
-
-      - name: Checkout p2premote-wg-ffi
-        uses: actions/checkout@v4
-        with:
-          repository: ${{ github.repository_owner }}/p2premote-wg-ffi
-          # 锁定远端 master 提交 SHA（2026-12-08 经 git ls-remote 验证存在），保证历史 tag 可复现构建
-          ref: 9c5b8ae6ed15f111629abf46118aa8a415411d11
-          path: p2premote-wg-ffi
-          token: ${{ env.CHECKOUT_TOKEN }}
-
-      # actions/checkout 不允许 path 越出 GITHUB_WORKSPACE，先检出到工作区
-      # 子目录再移到 ../<repo>，还原本地 p2premote-all 的兄弟目录布局
-      - name: Move sibling repos to ../
-        run: |
-          mv "$GITHUB_WORKSPACE/p2premote-punch-rs" "$GITHUB_WORKSPACE/../p2premote-punch-rs"
-          mv "$GITHUB_WORKSPACE/p2premote-wg-ffi" "$GITHUB_WORKSPACE/../p2premote-wg-ffi"
-
-      # 与 linux-headless 共用同一编译镜像缓存；两个 job 并行且缓存均未命中时
-      # 会各自构建一次镜像（其中一个 save 同 key 冲突仅告警，不影响构建结果）
-      - name: Cache compile image
-        id: compile-image
-        uses: actions/cache@v4
-        with:
-          path: /tmp/p2premote-linux-compile-image.tar
-          key: compile-image-amd64-${{ hashFiles('packaging/linux/builder/**', 'scripts/make_compile_image.sh') }}
-
-      - name: Restore compile image
-        if: steps.compile-image.outputs.cache-hit == 'true'
-        run: docker load -i /tmp/p2premote-linux-compile-image.tar
-
-      # GUI deb 打包需要解包合并 RustDeskTiny（headless 不含，无需下载）
-      - name: Download RustDeskTiny deb
-        run: |
-          curl -fL --retry 3 -o src-tauri/resources/RustDeskTiny.deb \
-            "$RUSTDESK_TINY_RELEASE/$RUSTDESK_TINY_VERSION/RustDeskTiny-$RUSTDESK_TINY_VERSION.deb"
-
-      - name: Build GUI package
-        # runner 上下文只能用于 step 级 env——放到 job 级 env 会让整个
-        # workflow 文件解析失败（Invalid workflow file）
-        env:
-          # 脚本默认 /mnt/n/rust-cache 是本机 N 盘路径；CI 改用 runner 临时目录
-          RUST_CACHE_ROOT: ${{ runner.temp }}/rust-cache
-        run: ./scripts/build-linux-gui.sh -v "${{ needs.resolve-version.outputs.version }}"
-
-      - name: Save compile image for next run
-        if: steps.compile-image.outputs.cache-hit != 'true'
-        run: docker save -o /tmp/p2premote-linux-compile-image.tar "$COMPILE_IMAGE"
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: linux-gui-x86_64
-          path: artifacts/linux-gui-x64/
-          if-no-files-found: error
-
   macos-universal:
-    name: macOS universal PKG（unsigned 测试包）
-    needs: resolve-version
-    runs-on: macos-15
+    name: macOS Universal PKG (unsigned)
+    needs: version
+    runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
       - name: Checkout p2premote-desktop-client
         uses: actions/checkout@v4
 
-      # Punch/Exchange 与其他平台一致走 p2premote-punch-rs（core 的 path 依赖）；
-      # Go 侧只需 p2premote-wg-ffi（wgonly 数据面 dylib，与 Windows 同源）
       - name: Checkout p2premote-punch-rs
         uses: actions/checkout@v4
         with:
           repository: ${{ github.repository_owner }}/p2premote-punch-rs
-          # 锁定远端 master 提交 SHA，保证历史 tag 可复现构建
-          ref: 83edc3c13867176611f1c8a53870fea0912ceb9d
+          ref: ${{ env.PUNCH_RS_REF }}
           path: p2premote-punch-rs
           token: ${{ env.CHECKOUT_TOKEN }}
 
@@ -524,15 +713,11 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ${{ github.repository_owner }}/p2premote-wg-ffi
-          # 锁定远端 master 提交 SHA（2026-12-08 经 git ls-remote 验证存在），保证历史 tag 可复现构建
-          ref: 9c5b8ae6ed15f111629abf46118aa8a415411d11
+          ref: ${{ env.WG_FFI_REF }}
           path: p2premote-wg-ffi
           token: ${{ env.CHECKOUT_TOKEN }}
 
-      # actions/checkout 不允许 path 越出 GITHUB_WORKSPACE，先检出到工作区
-      # 子目录再移到 ../<repo>，还原本地 p2premote-all 的兄弟目录布局
-      - name: Move sibling repos to ../
-        shell: bash
+      - name: Move sibling repositories
         run: |
           mv "$GITHUB_WORKSPACE/p2premote-punch-rs" "$GITHUB_WORKSPACE/../p2premote-punch-rs"
           mv "$GITHUB_WORKSPACE/p2premote-wg-ffi" "$GITHUB_WORKSPACE/../p2premote-wg-ffi"
@@ -540,34 +725,167 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
 
-      # wg-ffi go.mod 为 go 1.20，与 Windows job 相同精确版本
       - uses: actions/setup-go@v5
         with:
           go-version: '1.20.14'
-          cache-dependency-path: ../p2premote-wg-ffi/go.sum
+          cache: false
 
-      # rust-toolchain.toml 锁定 1.77.2；双架构 target 由脚本内 rustup target add 补齐
       - uses: dtolnay/rust-toolchain@1.77.2
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: '. -> target/macos-universal'
+          cache-on-failure: true
+          cache-workspace-crates: true
 
-      # RustDeskTiny 走预编译 zip：不在此裸下载——build-macos.sh 缺产物时
-      # 自动按 scripts/rustdesktiny-artifacts.env 钉版下载并校验 SHA-256
-      # （1.5.1 的 aarch64 Release 资产损坏，macOS 目前钉在 1.5.0）。
-      # CI 无证书，只能出 --unsigned 测试包
-      - name: Test nested app symlink validation
-        run: python3 -B -m unittest discover -s scripts/tests -p test_macos_app_links.py -v
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
 
-      - name: Build unsigned PKG
-        run: ./scripts/build-macos.sh -v "${{ needs.resolve-version.outputs.version }}" --no-sccache --unsigned
+      - name: Analyze and test Flutter
+        working-directory: flutter_client
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test
 
-      - name: Upload PKG
+      - name: Build Flutter macOS UI
+        working-directory: flutter_client
+        run: flutter build macos --release
+
+      - name: Build universal test package
+        run: bash flutter_client/build-macos.sh --no-sccache --unsigned
+
+      - name: Test native bridge
+        run: >-
+          python3 flutter_client/integration_test/macos_native_bridge_test.py
+          --library flutter_client/build/macos/Build/Products/Release/p2pRemote.app/Contents/MacOS/libp2premote_flutter.dylib
+
+      - name: Upload macOS PKG
         uses: actions/upload-artifact@v4
         with:
-          name: macos-universal-unsigned
-          path: artifacts/macos-universal/
+          name: package-macos-universal
+          path: flutter_client/build/p2premote-*-macos-universal.pkg
+          if-no-files-found: error
+
+  android:
+    name: Android APK (debug) + JNI + Unit Tests
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      ANDROID_NDK_VERSION: '27.0.12077973'
+      RUSTUP_TOOLCHAIN: '1.94.1'
+    steps:
+      - name: Checkout p2premote-desktop-client
+        uses: actions/checkout@v4
+
+      - name: Checkout p2premote-punch-rs
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/p2premote-punch-rs
+          ref: ${{ env.PUNCH_RS_REF }}
+          path: p2premote-punch-rs
+          token: ${{ env.CHECKOUT_TOKEN }}
+
+      - name: Checkout p2premote-wg-ffi
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/p2premote-wg-ffi
+          ref: ${{ env.WG_FFI_REF }}
+          path: p2premote-wg-ffi
+          token: ${{ env.CHECKOUT_TOKEN }}
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: p2premote-wg-ffi/mobile/libwgmobile/go.mod
+          cache: false
+
+      - name: Move sibling repositories
+        run: |
+          mv "$GITHUB_WORKSPACE/p2premote-punch-rs" "$GITHUB_WORKSPACE/../p2premote-punch-rs"
+          mv "$GITHUB_WORKSPACE/p2premote-wg-ffi" "$GITHUB_WORKSPACE/../p2premote-wg-ffi"
+
+      - uses: dtolnay/rust-toolchain@1.94.1
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: flutter-android-jni
+          workspaces: |
+            flutter_client/native/android/punch-native -> flutter_client/build/android-native
+            flutter_client/native/android/riperf3-native -> flutter_client/build/android-native
+          cache-on-failure: true
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Install Android NDK 27.0.12077973
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;${ANDROID_NDK_VERSION}"
+          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${ANDROID_NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Build Android WireGuard AAR
+        run: |
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          go install golang.org/x/mobile/cmd/gomobile@latest
+          go install golang.org/x/mobile/cmd/gobind@latest
+          gomobile init
+          rm -f ../p2premote-wg-ffi/libwgmobile.aar
+          bash ../p2premote-wg-ffi/build-android-aar.sh
+          mkdir -p flutter_client/android/app/libs
+          cp ../p2premote-wg-ffi/libwgmobile.aar flutter_client/android/app/libs/libwgmobile.aar
+
+      - name: Build Android Rust JNI libraries
+        run: |
+          tool_bin="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          for entry in "aarch64-linux-android:arm64-v8a:aarch64-linux-android29" "x86_64-linux-android:x86_64:x86_64-linux-android29"; do
+            IFS=':' read -r rust_target abi clang_prefix <<< "$entry"
+            key="${rust_target//-/_}"
+            upper_key="${key^^}"
+            export "CC_${key}=${tool_bin}/${clang_prefix}-clang"
+            export "CXX_${key}=${tool_bin}/${clang_prefix}-clang++"
+            export "AR_${key}=${tool_bin}/llvm-ar"
+            export "CARGO_TARGET_${upper_key}_LINKER=${tool_bin}/${clang_prefix}-clang"
+            for crate in "punch-native:p2premote_punch_jni" "riperf3-native:p2premote_riperf3_jni"; do
+              IFS=':' read -r crate_name lib_name <<< "$crate"
+              cargo +1.94.1 build \
+                --manifest-path "flutter_client/native/android/${crate_name}/Cargo.toml" \
+                --release \
+                --target "$rust_target" \
+                --target-dir flutter_client/build/android-native
+              mkdir -p "flutter_client/android/app/src/main/jniLibs/${abi}"
+              cp "flutter_client/build/android-native/${rust_target}/release/lib${lib_name}.so" \
+                "flutter_client/android/app/src/main/jniLibs/${abi}/"
+            done
+          done
+
+      - name: Build Android debug APK and run JVM unit tests
+        working-directory: flutter_client
+        run: |
+          flutter pub get
+          flutter build apk --debug
+          (cd android && chmod +x gradlew && ./gradlew :app:testDebugUnitTest)
+
+      - name: Upload Android debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-debug
+          path: flutter_client/build/app/outputs/flutter-apk/app-debug.apk
           if-no-files-found: error
 
   # Actions artifacts are always downloaded as zip archives. A tag additionally
@@ -577,11 +895,11 @@ jobs:
     name: Publish compiled release assets
     if: startsWith(github.ref, 'refs/tags/v')
     needs:
-      - windows-x64
-      - windows-win7-x64
+      - windows
+      - linux-gui-amd64
+      - linux-gui-arm64
       - linux-headless-x86_64
       - linux-headless-aarch64
-      - linux-gui-x86_64
       - macos-universal
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -601,6 +919,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           path: release-assets
+          pattern: package-*
           merge-multiple: true
 
       - name: Create all-platform ZIP with checksums
@@ -638,8 +957,7 @@ jobs:
           uploaded = {asset['name']: asset['size'] for asset in release['assets'] if asset['state'] == 'uploaded'}
           if any(uploaded.get(name) != size for name, size in current.items()):
               raise RuntimeError('Replacement assets are incomplete; keeping previous assets')
-          prefixes = ('p2pRemote_', 'p2premote_', 'p2premote-headless_',
-                      'p2premote-headless-', 'p2premote-headless-docker_')
+          prefixes = ('p2premote-', 'p2premote_')
           extensions = ('.exe', '.pkg', '.deb', '.rpm', '.tar.gz', '.tar', '-all-platforms.zip')
           for asset in release['assets']:
               name = asset['name']
