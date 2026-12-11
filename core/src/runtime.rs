@@ -42,7 +42,7 @@ use anyhow::{anyhow, Context, Result};
 use parking_lot::Mutex;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -189,6 +189,10 @@ pub(super) struct SharedRuntimeState {
     /// 打一次注定失败的请求。重新登录或 service 重启后才会再试。
     device_registration_abandoned: bool,
     auto_keep_retries: HashMap<i64, AutoKeepRetryRuntime>,
+    /// 休眠/睡眠唤醒后的自动恢复内存抑制集合:集合内的 target 在唤醒后不再由
+    /// auto-keep 自动建链。仅本进程生命周期内有效,service 重启天然清除;
+    /// 手动对该 target 建链、修改其 auto-keep 设置或登出重置时移除。
+    auto_keep_sleep_suppressed: HashSet<i64>,
     auto_keep_settings: Vec<AutoKeepSetting>,
     status_tx: Option<tokio::sync::broadcast::Sender<RuntimeStatus>>,
 }
@@ -1175,6 +1179,8 @@ fn invalidate_saved_session(shared: &Arc<Mutex<SharedRuntimeState>>) -> Result<(
         state.device_registration_abandoned = false;
         state.auto_keep_settings.clear();
         state.auto_keep_retries.clear();
+        // 登出/重置同时清除休眠唤醒抑制集合,重新登录后不残留旧抑制。
+        state.auto_keep_sleep_suppressed.clear();
         state.status.auto_keep_statuses.clear();
     }
     update_status(shared, |status| {

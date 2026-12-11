@@ -3,6 +3,9 @@ use crate::config::MachineConfig;
 
 const AUTO_KEEP_LOOP_SECS: u64 = 1;
 const AUTO_KEEP_MAX_BACKOFF_SECS: u64 = 300;
+/// 休眠/睡眠唤醒判定阈值:协调循环相邻两次 tick 的墙钟差超过该秒数即视为
+/// 发生过挂起;本次唤醒后抑制自动恢复,等待用户手动操作清除。
+const SUSPEND_GAP_SECS: i64 = 60;
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct AutoKeepRetryRuntime {
@@ -72,8 +75,19 @@ pub(super) fn spawn_auto_keep_coordinator(shared: Arc<Mutex<SharedRuntimeState>>
     tokio::spawn(async move {
         let mut tick = interval(Duration::from_secs(AUTO_KEEP_LOOP_SECS));
         let mut loaded_scope = None;
+        // 上一轮 tick 的墙钟时间戳,用于检测休眠/睡眠唤醒导致的时间跳变。
+        // tokio interval 在系统睡眠后会立即补发 tick,不能依赖 tick 次数,
+        // 必须比较墙钟差。
+        let mut last_tick_ts = now_ts();
         loop {
             tick.tick().await;
+            let now = now_ts();
+            if is_suspend_gap(last_tick_ts, now) {
+                suppress_auto_keep_after_suspend(&shared, now - last_tick_ts);
+            }
+            // 检测后立即更新基准:下方循环体存在 continue 分支(如未登录),
+            // 若推迟到轮末更新会遗留过期基准,长时间未登录后会误判为挂起。
+            last_tick_ts = now;
             let scope = {
                 let state = shared.lock();
                 if state.shutdown_requested {
@@ -107,6 +121,42 @@ pub(super) fn spawn_auto_keep_coordinator(shared: Arc<Mutex<SharedRuntimeState>>
             }
         }
     });
+}
+
+/// 依据墙钟差判断是否发生过休眠/睡眠唤醒:差值严格大于 SUSPEND_GAP_SECS
+/// 才为真;时钟回拨(now < last)时差值为负,返回假,避免误判。
+fn is_suspend_gap(last_ts: i64, now_ts: i64) -> bool {
+    // saturating 减法防止极端时间戳下的溢出 panic;实际墙钟差远小于阈值判定范围。
+    now_ts.saturating_sub(last_ts) > SUSPEND_GAP_SECS
+}
+
+/// 判定为休眠/唤醒后:把当前所有 auto-keep 目标加入内存抑制集合,并清掉这些
+/// target 的重试状态,使 evaluate_auto_keep 不再自动建链。只改内存状态,不动
+/// 本地持久化偏好;service 重启、手动建链、set_auto_keep_setting 或登出重置
+/// 会将其清除。
+fn suppress_auto_keep_after_suspend(shared: &Arc<Mutex<SharedRuntimeState>>, gap_secs: i64) {
+    let mut state = shared.lock();
+    let targets: Vec<i64> = state
+        .auto_keep_settings
+        .iter()
+        .map(|setting| setting.target_device_id)
+        .collect();
+    for target in &targets {
+        state.auto_keep_sleep_suppressed.insert(*target);
+        state.auto_keep_retries.remove(target);
+    }
+    info!(
+        "[AutoKeep] sleep/suspend detected: wall clock gap {}s, auto recovery suppressed for {} target(s) until manual action",
+        gap_secs,
+        targets.len()
+    );
+    if !targets.is_empty() {
+        // 清掉重试会改变状态投影(waiting_* 回到 active),需要重建并推送。
+        rebuild_auto_keep_statuses(&mut state);
+        if let Some(tx) = &state.status_tx {
+            let _ = tx.send(state.status.clone());
+        }
+    }
 }
 
 pub(super) fn mark_auto_keep_remote_stop(
@@ -280,6 +330,9 @@ pub(super) async fn set_auto_keep_setting(
             Err(error) => return Some(cmd_response(false, &error.to_string(), None)),
         };
         state.auto_keep_retries.remove(&target_device_id);
+        // 用户显式变更 auto-keep 设置(无论 enabled 方向):清除该 target 的
+        // 休眠唤醒抑制,让自动恢复重新参与评估。
+        state.auto_keep_sleep_suppressed.remove(&target_device_id);
         apply_local_settings(&mut state, &config);
     }
     if enabled {
@@ -327,7 +380,12 @@ async fn evaluate_auto_keep(shared: &Arc<Mutex<SharedRuntimeState>>) -> Result<(
             .auto_keep_settings
             .iter()
             .filter(|setting| {
-                !setting.paused_remote_stop && !has_passive_tunnel(&state, setting.target_device_id)
+                !setting.paused_remote_stop
+                    // 休眠/唤醒被抑制的目标不自动恢复,等待手动操作清除抑制。
+                    && !state
+                        .auto_keep_sleep_suppressed
+                        .contains(&setting.target_device_id)
+                    && !has_passive_tunnel(&state, setting.target_device_id)
             })
             .find(|setting| {
                 let lifecycle = state
@@ -588,5 +646,58 @@ mod tests {
         assert_eq!(state.status.auto_keep_statuses[0].state, "waiting_network");
         assert_eq!(state.status.auto_keep_statuses[0].next_retry_at, Some(500));
         assert_eq!(state.auto_keep_retries[&42].failures, 3);
+    }
+
+    #[test]
+    fn suspend_gap_requires_more_than_threshold_and_ignores_clock_rewind() {
+        // 59 秒差:正常循环抖动,不构成挂起。
+        assert!(!is_suspend_gap(1000, 1059));
+        // 恰好 60 秒(SUSPEND_GAP_SECS):差值需严格大于阈值,不算挂起。
+        assert!(!is_suspend_gap(1000, 1060));
+        // 61 秒:墙钟跳变超过阈值,判定为挂起/唤醒。
+        assert!(is_suspend_gap(1000, 1061));
+        // 时钟回拨(now < last):差值为负,不误判为挂起。
+        assert!(!is_suspend_gap(1000, 900));
+    }
+
+    #[tokio::test]
+    async fn sleep_suppression_prevents_recovery_even_when_retry_is_due() {
+        let mut config = config();
+        save_local_setting(&mut config, 42, true).unwrap();
+        let mut state = SharedRuntimeState::default();
+        apply_local_settings(&mut state, &config);
+        state.status.logged_in = true;
+        state.status.ws_connected = true;
+        // retry 已到期(next_retry_at=0)且生命周期 NotEstablished;
+        // "对端在线"这一面由守卫在读取凭据/探测网络之前就返回来保证(与 paused 用例同风格)。
+        state
+            .auto_keep_retries
+            .insert(42, AutoKeepRetryRuntime::default());
+        state.auto_keep_sleep_suppressed.insert(42);
+        let shared = Arc::new(Mutex::new(state));
+
+        // 被抑制的目标必须在读取凭据或探测网络之前返回。
+        evaluate_auto_keep(&shared).await.unwrap();
+        let state = shared.lock();
+        assert!(state.active_tunnel_job_cancels.is_empty());
+        // 抑制只影响自动恢复:不删除 setting,也不改动抑制集合本身。
+        assert_eq!(state.auto_keep_settings.len(), 1);
+        assert!(state.auto_keep_sleep_suppressed.contains(&42));
+    }
+
+    #[tokio::test]
+    async fn setting_change_clears_sleep_suppression_for_target() {
+        let mut state = SharedRuntimeState::default();
+        state.status.logged_in = true;
+        state.auto_keep_sleep_suppressed.insert(42);
+        let shared = Arc::new(Mutex::new(state));
+
+        // enabled=false 且无既有 setting 时走提交路径且不需要身份信息;
+        // 提交路径必须把该 target 从唤醒抑制集合中移除。
+        assert!(matches!(
+            set_auto_keep_setting(&shared, 42, false).await,
+            Some(Data::CommandResponse { ok: true, .. })
+        ));
+        assert!(!shared.lock().auto_keep_sleep_suppressed.contains(&42));
     }
 }

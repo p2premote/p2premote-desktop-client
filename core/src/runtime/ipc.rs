@@ -429,14 +429,19 @@ pub(super) async fn handle_data(
             connect_code,
             temporary_password,
             lan_cidrs,
-        } => start_active_tunnel_job(
-            shared,
-            peer_device_id,
-            peer_device_uuid,
-            connect_code,
-            temporary_password,
-            lan_cidrs,
-        ),
+        } => {
+            // 用户手动建链:清除该 target 的休眠/唤醒自动恢复抑制。web_admin 的
+            // start_service_active_tunnel 经 dispatch_web_data 走同一处理臂,一并覆盖。
+            shared.lock().auto_keep_sleep_suppressed.remove(&peer_device_id);
+            start_active_tunnel_job(
+                shared,
+                peer_device_id,
+                peer_device_uuid,
+                connect_code,
+                temporary_password,
+                lan_cidrs,
+            )
+        }
         Data::StartAnonymousActiveTunnelJob {
             connect_code,
             temporary_password,
