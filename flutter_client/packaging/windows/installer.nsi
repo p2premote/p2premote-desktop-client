@@ -29,8 +29,6 @@ SetCompressor /SOLID lzma
 !define MANUFACTURER "p2premote"
 !define PRODUCTNAME "p2pRemote"
 !define MAINBINARYNAME "p2premote"
-; Executable and shortcut names of the WebView-based GUI released up to 1.14.
-!define RETIREDBINARYNAME "p2premoteRemote"
 !define BUNDLEID "top.p2premote.client"
 !define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCTNAME}"
 !define MANUPRODUCTKEY "Software\${MANUFACTURER}\${PRODUCTNAME}"
@@ -77,8 +75,9 @@ Var PassiveMode
     DetailPrint "p2premote-service stop exit code: $0"
 
   ; Fallback cleanup. Missing processes are expected during first install.
+  ; The image name also matches p2pRemote.exe, the WebView-based GUI released
+  ; up to 1.14: Windows ignores letter case in file names.
   nsExec::ExecToLog 'taskkill /F /IM ${MAINBINARYNAME}.exe /T'
-  nsExec::ExecToLog 'taskkill /F /IM ${RETIREDBINARYNAME}.exe /T'
   nsExec::ExecToLog 'taskkill /F /IM p2premote-service.exe /T'
   nsExec::ExecToLog 'taskkill /F /IM p2premote-notifier.exe /T'
 !macroend
@@ -186,17 +185,12 @@ Var PassiveMode
 
   ; Make sure no process keeps installed files locked.
   nsExec::ExecToLog 'taskkill /F /IM ${MAINBINARYNAME}.exe /T'
-  nsExec::ExecToLog 'taskkill /F /IM ${RETIREDBINARYNAME}.exe /T'
   nsExec::ExecToLog 'taskkill /F /IM p2premote-service.exe /T'
   nsExec::ExecToLog 'taskkill /F /IM p2premote-cli.exe /T'
   nsExec::ExecToLog 'taskkill /F /IM p2premote-notifier.exe /T'
 
-  ; Explicit cleanup for bundled helper binaries and for the GUI that was
-  ; replaced in place by the Flutter one.
+  ; Explicit cleanup for bundled helper binaries.
   Delete "$INSTDIR\${MAINBINARYNAME}.exe"
-  Delete "$INSTDIR\${RETIREDBINARYNAME}.exe"
-  Delete "$DESKTOP\${RETIREDBINARYNAME}.lnk"
-  Delete "$SMPROGRAMS\${RETIREDBINARYNAME}.lnk"
   Delete "$INSTDIR\resources\p2premote-service.exe"
   Delete "$INSTDIR\resources\p2premote-cli.exe"
   Delete "$INSTDIR\resources\p2premote-notifier.exe"
@@ -499,20 +493,24 @@ Section Install
   !insertmacro CheckIfAppIsRunning ""
   !insertmacro NSIS_HOOK_PREINSTALL
 
-  ; Copy main executable
-  File "${MAINBINARYSRCPATH}"
-
   ; Web management assets carry generated file names. Drop the assets of the
   ; installed release first so an upgrade leaves none of them behind.
   RMDir /r "$INSTDIR\resources\web"
 
+  ; Copy main executable. The WebView-based GUI released up to 1.14 differs
+  ; from it only in letter case, so the delete replaces that one as well.
+  Delete "$INSTDIR\${MAINBINARYNAME}.exe"
+  File "${MAINBINARYSRCPATH}"
+
   ; Copy resources
   !include "${GENERATED}\install-files.nsh"
 
-  ; The Flutter GUI replaces the WebView-based GUI in place.
-  Delete "$INSTDIR\${RETIREDBINARYNAME}.exe"
-  Delete "$DESKTOP\${RETIREDBINARYNAME}.lnk"
-  Delete "$SMPROGRAMS\${RETIREDBINARYNAME}.lnk"
+  ; NSIS skips a file it cannot write and still exits with code 0, so make
+  ; sure the parts the product cannot run without were written.
+  ${IfNot} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+  ${OrIfNot} ${FileExists} "$INSTDIR\resources\web\index.html"
+    Abort "${PRODUCTNAME}: installed files are incomplete"
+  ${EndIf}
 
   ; Create uninstaller
   WriteUninstaller "$INSTDIR\uninstall.exe"

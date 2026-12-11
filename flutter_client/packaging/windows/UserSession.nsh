@@ -21,7 +21,6 @@ Var ProcessFound
 Var RunAsUserExe
 Var RunAsUserArgs
 Var RunAsUserDir
-Var PrivilegeName
 
 ; Removes everything from the first character that is neither a digit nor a
 ; dot. Installed versions record a "-commit" suffix and Flutter versions may
@@ -95,35 +94,6 @@ FunctionEnd
 !insertmacro DefineProcessHelpers "" StrStr
 !insertmacro DefineProcessHelpers "un." UnStrStr
 
-; Enables the privilege named $PrivilegeName for the installer's own process.
-; Privileges the token does not hold are left as they are.
-Function EnableTokenPrivilege
-  Push $0
-  Push $1
-  Push $2
-  Push $3
-  ; TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY
-  System::Call 'kernel32::OpenProcessToken(i -1,i0x28,*i0r0)i.r3'
-  ${If} $3 = 0
-    Goto done
-  ${EndIf}
-  System::Call 'advapi32::LookupPrivilegeValue(t"",t"$PrivilegeName",*i0r1,*i0r2)i.r3'
-  ${If} $3 = 0
-    Goto close_token
-  ${EndIf}
-  ; TOKEN_PRIVILEGES: one entry, SE_PRIVILEGE_ENABLED
-  System::Call '*(i 1,i r1,i r2,i 2)p.r3'
-  System::Call 'advapi32::AdjustTokenPrivileges(ir0,i0,ir3,i0,i0,i0)'
-  System::Free $3
-  close_token:
-  System::Call 'kernel32::CloseHandle(ir0)'
-  done:
-  Pop $3
-  Pop $2
-  Pop $1
-  Pop $0
-FunctionEnd
-
 ; Starts $RunAsUserExe with $RunAsUserArgs in $RunAsUserDir as the desktop user.
 ; The token comes from the shell process, so an installer that runs elevated
 ; still launches the GUI and the notification agent unelevated, under the
@@ -143,10 +113,6 @@ Function RunAsUser
     DetailPrint "No interactive desktop session; not starting $RunAsUserExe"
     Goto done
   ${EndIf}
-  StrCpy $PrivilegeName "SeAssignPrimaryTokenPrivilege"
-  Call EnableTokenPrivilege
-  StrCpy $PrivilegeName "SeIncreaseQuotaPrivilege"
-  Call EnableTokenPrivilege
   System::Call 'user32::GetWindowThreadProcessId(ir0,*i0r1)'
   System::Call 'kernel32::OpenProcess(i0x1000,i0,ir1)i.r0'
   System::Call 'advapi32::OpenProcessToken(ir0,i0xE,*i0r1)'
@@ -162,7 +128,9 @@ Function RunAsUser
   Pop $7
   System::Call 'kernel32::lstrcpyn(ir7,tr6,i ${NSIS_MAX_STRLEN})'
   ; CREATE_UNICODE_ENVIRONMENT (0x400) pairs with the block made above.
-  System::Call 'advapi32::CreateProcessAsUser(ir2,t"$RunAsUserExe",ir7,i0,i0,i0,i0x400,ir5,t"$RunAsUserDir",ir3,ir4)i.r0 ?e'
+  ; CreateProcessWithTokenW needs only SeImpersonatePrivilege, which an
+  ; elevated administrator holds by default.
+  System::Call 'advapi32::CreateProcessWithTokenW(ir2,i0,t"$RunAsUserExe",ir7,i0x400,ir5,t"$RunAsUserDir",ir3,ir4)i.r0 ?e'
   Pop $1
   System::Call 'kernel32::CloseHandle(ir2)'
   ${If} $0 = 0

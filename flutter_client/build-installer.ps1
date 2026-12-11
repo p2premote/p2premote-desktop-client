@@ -55,14 +55,9 @@ Get-ChildItem -LiteralPath $Bundle -File -Recurse | Where-Object {
     $payload.Add([pscustomobject]@{ Source = $_.FullName; Target = $_.FullName.Substring($Bundle.Length + 1) })
 }
 
-# installer.nsi removes resources\web recursively at install and uninstall
-# time, so those directories are left out of the directory lists.
 $directories = @($payload | ForEach-Object {
     $parent = Split-Path -Parent $_.Target
-    while ($parent) {
-        if ($parent -ne 'resources\web' -and -not $parent.StartsWith('resources\web\')) { $parent }
-        $parent = Split-Path -Parent $parent
-    }
+    while ($parent) { $parent; $parent = Split-Path -Parent $parent }
 } | Sort-Object -Unique)
 $byDepth = { [int]($_ -split '\\').Count }
 
@@ -75,7 +70,10 @@ foreach ($entry in $payload) {
     $install.Add("  File `"/oname=$(ConvertTo-NsisLiteral $entry.Target)`" `"$(ConvertTo-NsisLiteral $entry.Source)`"")
     $uninstall.Add("  Delete `"`$INSTDIR\$(ConvertTo-NsisLiteral $entry.Target)`"")
 }
-foreach ($directory in ($directories | Sort-Object $byDepth -Descending)) {
+# installer.nsi removes resources\web recursively at uninstall time, so that
+# tree is left out of the generated directory list.
+$uninstallDirectories = @($directories | Where-Object { $_ -ne 'resources\web' -and -not $_.StartsWith('resources\web\') })
+foreach ($directory in ($uninstallDirectories | Sort-Object $byDepth -Descending)) {
     $uninstall.Add("  RMDir /REBOOTOK `"`$INSTDIR\$(ConvertTo-NsisLiteral $directory)`"")
 }
 $utf8Bom = [Text.UTF8Encoding]::new($true)
