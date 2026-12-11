@@ -3,8 +3,8 @@
 # 覆盖平台：
 #   - Windows x64 NSIS 安装包（windows-x64）
 #   - Windows 7 SP1 x64 NSIS 安装包（windows-win7-x64，内置 RustDeskTinyLegacy）
-#   - Linux GUI x86_64 DEB（Ubuntu 20.04 / glibc 2.31 基线，兼容 Ubuntu 20.04/22.04 与 Kylin V10）
-#   - Linux GUI ARM64 bundle（原生 ubuntu-24.04-arm；RustDeskTiny 官方 ARM64 DEB 尚未发布，先产出并校验完整 bundle）
+#   - Linux GUI x86_64 DEB（Debian 10 / GCC 8.3 / glibc 2.28 最低基线，兼容 Debian 10+ / Ubuntu 20.04+ / Kylin V10 / UOS V20）
+#   - Linux GUI ARM64 bundle（原生 ubuntu-24.04-arm + Debian 10 / GCC 8.3 / glibc 2.28 最低基线）
 #   - Linux Headless + Docker x86_64 / ARM64（嵌入 Flutter Web 管理端）
 #   - macOS Universal PKG（unsigned 测试包）
 #   - Android APK（debug + Rust JNI + libwgmobile.aar + JVM 单测）
@@ -131,23 +131,14 @@ jobs:
           if-no-files-found: error
 
   linux-gui-amd64:
-    name: Linux GUI x86_64 DEB (Ubuntu 20.04 / glibc 2.31)
-    runs-on: ubuntu-22.04
-    container:
-      image: ubuntu:20.04
+    name: Linux GUI x86_64 DEB (Debian 10 / GCC 8.3 / glibc 2.28)
+    runs-on: ubuntu-latest
     timeout-minutes: 90
+    env:
+      RUSTUP_DIST_SERVER: https://static.rust-lang.org
+      RUSTUP_UPDATE_ROOT: https://static.rust-lang.org/rustup
+      COMPILE_IMAGE: p2premote-linux-compile:debian10-rust1.77-v1-amd64
     steps:
-      - name: Install Ubuntu 20.04 build dependencies
-        run: |
-          export DEBIAN_FRONTEND=noninteractive
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            ca-certificates curl git jq unzip xz-utils zip tar file python3 \
-            build-essential pkg-config clang cmake ninja-build \
-            libgtk-3-dev libayatana-appindicator3-dev libssl-dev liblzma-dev \
-            musl-tools dpkg-dev binutils
-          git config --global --add safe.directory '*'
-
       - name: Checkout p2premote-desktop-client
         uses: actions/checkout@v4
 
@@ -172,27 +163,6 @@ jobs:
           mv "$GITHUB_WORKSPACE/p2premote-punch-rs" "$GITHUB_WORKSPACE/../p2premote-punch-rs"
           mv "$GITHUB_WORKSPACE/p2premote-wg-ffi" "$GITHUB_WORKSPACE/../p2premote-wg-ffi"
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.20.14'
-          cache: false
-
-      - name: Install Rust 1.77.2
-        run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.77.2 --profile minimal
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: flutter-linux-gui-amd64-focal
-          workspaces: '. -> flutter_client/build/native/linux'
-          cache-on-failure: true
-          cache-workspace-crates: true
-
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
@@ -203,21 +173,66 @@ jobs:
         working-directory: flutter_client
         run: |
           flutter config --enable-linux-desktop --no-analytics
+          flutter precache --linux --web
           flutter pub get
           flutter analyze
           flutter test
 
-      - name: Test Rust Flutter bridge
-        run: cargo +1.77.2 test -p p2premote-flutter --lib --target-dir flutter_client/build/native/linux
+      - name: Cache Debian 10 compile image
+        id: compile-image
+        uses: actions/cache@v4
+        with:
+          path: /tmp/p2premote-linux-compile-image.tar
+          key: compile-image-amd64-${{ hashFiles('packaging/linux/builder/**', 'scripts/make_compile_image.sh') }}
 
-      - name: Build Linux GUI x86_64 bundle and DEB
-        env:
-          P2PREMOTE_WG_CC: musl-gcc
+      - name: Restore or build Debian 10 compile image
         run: |
-          bash flutter_client/build-linux.sh
-          bash flutter_client/build-deb.sh
+          if [[ "${{ steps.compile-image.outputs.cache-hit }}" == "true" ]]; then
+            docker load -i /tmp/p2premote-linux-compile-image.tar
+          else
+            ./scripts/make_compile_image.sh --arch amd64
+            docker save -o /tmp/p2premote-linux-compile-image.tar "$COMPILE_IMAGE"
+          fi
 
-      - name: Verify DEB metadata and GLIBC ceiling
+      - name: Build Linux GUI x86_64 bundle and DEB inside Debian 10 (GCC 8.3 / glibc 2.28)
+        run: |
+          flutter_root="$(dirname "$(dirname "$(command -v flutter)")")"
+          pub_cache="${PUB_CACHE:-$HOME/.pub-cache}"
+          mkdir -p "$pub_cache"
+          workspace_parent="$(cd "$GITHUB_WORKSPACE/.." && pwd)"
+          host_uid="$(id -u)"
+          host_gid="$(id -g)"
+          docker run --rm --platform linux/amd64 \
+            -v "$workspace_parent:/workspace" \
+            -v "$flutter_root:$flutter_root" \
+            -v "$pub_cache:$pub_cache" \
+            -e "PUB_CACHE=$pub_cache" \
+            -e "FLUTTER=$flutter_root/bin/flutter" \
+            -e "P2PREMOTE_WG_CC=x86_64-linux-musl-gcc" \
+            -e "GOPROXY=https://proxy.golang.org,direct" \
+            -e "CARGO_REGISTRIES_CRATES_IO_INDEX=sparse+https://index.crates.io/" \
+            -e "HOST_UID=$host_uid" \
+            -e "HOST_GID=$host_gid" \
+            -w /workspace/p2premote-desktop-client \
+            "$COMPILE_IMAGE" \
+            bash -euo pipefail -c '
+              git config --global --add safe.directory "*"
+              gcc --version | head -n 1
+              ldd --version | head -n 1
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get -o Acquire::ForceIPv4=true update
+              apt-get -o Acquire::ForceIPv4=true install -y --no-install-recommends \
+                clang ninja-build libgtk-3-dev libayatana-appindicator3-dev liblzma-dev \
+                dpkg-dev binutils unzip python3 \
+                libpulse0 libxcb-randr0 libgstreamer1.0-0 libgstreamer-plugins-base1.0-0
+              trap '\''chown -R "$HOST_UID:$HOST_GID" flutter_client/build flutter_client/.dart_tool src-tauri/resources "$PUB_CACHE" || true'\'' EXIT
+              (cd flutter_client && "$FLUTTER" pub get)
+              cargo +1.77.2 test -p p2premote-flutter --lib --target-dir flutter_client/build/native/linux
+              bash flutter_client/build-linux.sh
+              bash flutter_client/build-deb.sh
+            '
+
+      - name: Verify DEB metadata and Debian 10 ABI ceiling (GLIBC <= 2.28, GLIBCXX <= 3.4.25)
         run: |
           deb="$(ls flutter_client/build/p2premote_*_amd64.deb)"
           dpkg-deb --info "$deb"
@@ -236,14 +251,16 @@ jobs:
               ]
               for rel in bins:
                   path = os.path.join(tmp, rel)
-                  out = subprocess.check_output(['objdump', '-T', path], text=True, errors='ignore')
-                  versions = sorted(
-                      {tuple(map(int, m.split('.'))) for m in re.findall(r'GLIBC_(\d+\.\d+(?:\.\d+)?)', out)}
-                  )
-                  top = '.'.join(map(str, versions[-1])) if versions else 'none'
-                  print(f'{rel}: max GLIBC = {top}')
-                  if versions and versions[-1] > (2, 31):
-                      raise SystemExit(f'{rel} requires GLIBC_{top} > 2.31')
+                  out = subprocess.check_output(['readelf', '--version-info', path], text=True, errors='ignore')
+                  glibc = sorted({tuple(map(int, m.split('.'))) for m in re.findall(r'GLIBC_(\d+\.\d+(?:\.\d+)?)', out)})
+                  glibcxx = sorted({tuple(map(int, m.split('.'))) for m in re.findall(r'GLIBCXX_(\d+\.\d+(?:\.\d+)?)', out)})
+                  top_c = '.'.join(map(str, glibc[-1])) if glibc else 'none'
+                  top_cxx = '.'.join(map(str, glibcxx[-1])) if glibcxx else 'none'
+                  print(f'{rel}: max GLIBC={top_c}, max GLIBCXX={top_cxx}')
+                  if glibc and glibc[-1] > (2, 28):
+                      raise SystemExit(f'{rel} requires GLIBC_{top_c} > 2.28')
+                  if glibcxx and glibcxx[-1] > (3, 4, 25):
+                      raise SystemExit(f'{rel} requires GLIBCXX_{top_cxx} > 3.4.25')
           PY
 
       - name: Upload Linux GUI DEB
@@ -254,20 +271,16 @@ jobs:
           if-no-files-found: error
 
   linux-gui-arm64:
-    name: Linux GUI ARM64 bundle
+    name: Linux GUI ARM64 bundle (Debian 10 / GCC 8.3 / glibc 2.28)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
+    env:
+      RUSTUP_DIST_SERVER: https://static.rust-lang.org
+      RUSTUP_UPDATE_ROOT: https://static.rust-lang.org/rustup
+      COMPILE_IMAGE: p2premote-linux-compile:debian10-rust1.77-v1-arm64
     steps:
       - name: Verify native ARM64 runner
         run: test "$(uname -m)" = aarch64
-
-      - name: Install Linux GUI build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            clang cmake ninja-build pkg-config \
-            libgtk-3-dev libayatana-appindicator3-dev libssl-dev liblzma-dev \
-            musl-tools dpkg-dev binutils
 
       - name: Checkout p2premote-desktop-client
         uses: actions/checkout@v4
@@ -293,24 +306,6 @@ jobs:
           mv "$GITHUB_WORKSPACE/p2premote-punch-rs" "$GITHUB_WORKSPACE/../p2premote-punch-rs"
           mv "$GITHUB_WORKSPACE/p2premote-wg-ffi" "$GITHUB_WORKSPACE/../p2premote-wg-ffi"
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.20.14'
-          cache: false
-
-      - uses: dtolnay/rust-toolchain@1.77.2
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: flutter-linux-gui-arm64
-          workspaces: '. -> flutter_client/build/native/linux'
-          cache-on-failure: true
-          cache-workspace-crates: true
-
       - name: Cache Flutter ARM64 SDK
         id: flutter-arm64-cache
         uses: actions/cache@v4
@@ -328,15 +323,84 @@ jobs:
           "$flutter_dir/bin/flutter" config --enable-linux-desktop --no-analytics
           "$flutter_dir/bin/flutter" precache --linux --web
 
-      - name: Build Linux GUI ARM64 bundle
-        env:
-          P2PREMOTE_WG_CC: musl-gcc
+      - name: Cache ARM64 Debian 10 compile image
+        id: compile-image
+        uses: actions/cache@v4
+        with:
+          path: /tmp/p2premote-linux-compile-image-arm64.tar
+          key: compile-image-arm64-${{ hashFiles('packaging/linux/builder/**', 'scripts/make_compile_image.sh') }}
+
+      - name: Restore or build ARM64 Debian 10 compile image
         run: |
-          bash flutter_client/build-linux.sh
+          if [[ "${{ steps.compile-image.outputs.cache-hit }}" == "true" ]]; then
+            docker load -i /tmp/p2premote-linux-compile-image-arm64.tar
+          else
+            ./scripts/make_compile_image.sh --arch arm64
+            docker save -o /tmp/p2premote-linux-compile-image-arm64.tar "$COMPILE_IMAGE"
+          fi
+
+      - name: Build Linux GUI ARM64 bundle inside Debian 10 (GCC 8.3 / glibc 2.28)
+        run: |
+          flutter_root="${{ runner.tool_cache }}/flutter-${{ env.FLUTTER_VERSION }}-arm64"
+          pub_cache="${PUB_CACHE:-$HOME/.pub-cache}"
+          mkdir -p "$pub_cache"
+          workspace_parent="$(cd "$GITHUB_WORKSPACE/.." && pwd)"
+          host_uid="$(id -u)"
+          host_gid="$(id -g)"
+          docker run --rm --platform linux/arm64 \
+            -v "$workspace_parent:/workspace" \
+            -v "$flutter_root:$flutter_root" \
+            -v "$pub_cache:$pub_cache" \
+            -e "PUB_CACHE=$pub_cache" \
+            -e "FLUTTER=$flutter_root/bin/flutter" \
+            -e "P2PREMOTE_WG_CC=aarch64-linux-musl-gcc" \
+            -e "GOPROXY=https://proxy.golang.org,direct" \
+            -e "CARGO_REGISTRIES_CRATES_IO_INDEX=sparse+https://index.crates.io/" \
+            -e "HOST_UID=$host_uid" \
+            -e "HOST_GID=$host_gid" \
+            -w /workspace/p2premote-desktop-client \
+            "$COMPILE_IMAGE" \
+            bash -euo pipefail -c '
+              git config --global --add safe.directory "*"
+              gcc --version | head -n 1
+              ldd --version | head -n 1
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get -o Acquire::ForceIPv4=true update
+              apt-get -o Acquire::ForceIPv4=true install -y --no-install-recommends \
+                clang ninja-build libgtk-3-dev libayatana-appindicator3-dev liblzma-dev \
+                dpkg-dev binutils unzip python3
+              trap '\''chown -R "$HOST_UID:$HOST_GID" flutter_client/build flutter_client/.dart_tool src-tauri/resources "$PUB_CACHE" || true'\'' EXIT
+              (cd flutter_client && "$FLUTTER" pub get)
+              bash flutter_client/build-linux.sh
+            '
           bundle="flutter_client/build/linux/arm64/release/bundle"
           for f in p2premote_client libp2premote_flutter.so lib/libapp.so lib/libflutter_linux_gtk.so resources/p2premote-service resources/p2premote-cli resources/p2premote-notifier resources/wg resources/wireguard-go; do
             readelf -h "$bundle/$f" | grep -q 'Machine:.*AArch64'
           done
+          python3 - "$bundle" <<'PY'
+          import os, re, subprocess, sys
+
+          bundle = sys.argv[1]
+          bins = [
+              'p2premote_client',
+              'libp2premote_flutter.so',
+              'resources/p2premote-service',
+              'resources/p2premote-cli',
+              'resources/p2premote-notifier',
+          ]
+          for rel in bins:
+              path = os.path.join(bundle, rel)
+              out = subprocess.check_output(['readelf', '--version-info', path], text=True, errors='ignore')
+              glibc = sorted({tuple(map(int, m.split('.'))) for m in re.findall(r'GLIBC_(\d+\.\d+(?:\.\d+)?)', out)})
+              glibcxx = sorted({tuple(map(int, m.split('.'))) for m in re.findall(r'GLIBCXX_(\d+\.\d+(?:\.\d+)?)', out)})
+              top_c = '.'.join(map(str, glibc[-1])) if glibc else 'none'
+              top_cxx = '.'.join(map(str, glibcxx[-1])) if glibcxx else 'none'
+              print(f'{rel}: max GLIBC={top_c}, max GLIBCXX={top_cxx}')
+              if glibc and glibc[-1] > (2, 28):
+                  raise SystemExit(f'{rel} requires GLIBC_{top_c} > 2.28')
+              if glibcxx and glibcxx[-1] > (3, 4, 25):
+                  raise SystemExit(f'{rel} requires GLIBCXX_{top_cxx} > 3.4.25')
+          PY
           version="$(awk '/^version:/ {split($2, parts, "+"); print parts[1]}' flutter_client/pubspec.yaml)"
           tar -C "flutter_client/build/linux/arm64/release" -czf "flutter_client/build/p2premote-${version}-linux-arm64-bundle.tar.gz" bundle
 
