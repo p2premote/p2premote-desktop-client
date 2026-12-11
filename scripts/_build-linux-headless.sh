@@ -170,7 +170,11 @@ if [[ "${P2PREMOTE_IN_BUILDER_CONTAINER:-0}" != "1" ]]; then
     -e "RUSTUP_TOOLCHAIN=1.77.2"
     -e "CARGO_TARGET_DIR=$CARGO_TARGET_DIR"
   )
-  node "$APP_DIR/scripts/build-flutter-web.mjs"
+  if [[ "${P2PREMOTE_SKIP_WEB_BUILD:-0}" != "1" ]]; then
+    node "$APP_DIR/scripts/build-flutter-web.mjs"
+  elif [[ ! -f "$APP_DIR/src-tauri/resources/web/main.dart.js" ]]; then
+    node "$APP_DIR/scripts/build-flutter-web.mjs"
+  fi
   RUN_ENV+=(-e "P2PREMOTE_SKIP_WEB_BUILD=1")
   if [[ -n "$BUILDER_PROXY" ]]; then
     RUN_ENV+=(-e "http_proxy=${BUILDER_PROXY}" -e "https_proxy=${BUILDER_PROXY}"
@@ -241,8 +245,12 @@ bash "$APP_DIR/scripts/build-wireguard-go.sh" -o "$WIREGUARD_GO" -a "$LINUX_ARCH
 echo "==> Building static WireGuard CLI"
 bash "$APP_DIR/scripts/build-wireguard-tools.sh" -o "$WG_CLI" -a "$LINUX_ARCH"
 
-echo "==> Building Flutter browser management UI"
-node "$APP_DIR/scripts/build-flutter-web.mjs"
+if [[ "${P2PREMOTE_SKIP_WEB_BUILD:-0}" != "1" || ! -f "$APP_DIR/src-tauri/resources/web/main.dart.js" ]]; then
+  echo "==> Building Flutter browser management UI"
+  node "$APP_DIR/scripts/build-flutter-web.mjs"
+else
+  echo "==> Reusing prepared Flutter browser management UI in $APP_DIR/src-tauri/resources/web"
+fi
 
 echo "==> Building Rust headless binaries ($RUST_TARGET)"
 (

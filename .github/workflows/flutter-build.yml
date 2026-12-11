@@ -26,13 +26,13 @@ concurrency:
 env:
   CHECKOUT_TOKEN: ${{ secrets.CROSS_REPO_TOKEN || github.token }}
   PUNCH_RS_REF: 83edc3c13867176611f1c8a53870fea0912ceb9d
-  WG_FFI_REF: 64f351ac560b92f631f81e50c35395e0c7440d20
+  WG_FFI_REF: 9c5b8ae6ed15f111629abf46118aa8a415411d11
   FLUTTER_VERSION: '3.19.6'
 
 jobs:
   windows:
     name: Windows (${{ matrix.release_target }})
-    runs-on: windows-latest
+    runs-on: windows-2022
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -142,7 +142,7 @@ jobs:
           export DEBIAN_FRONTEND=noninteractive
           apt-get update
           apt-get install -y --no-install-recommends \
-            ca-certificates curl git unzip xz-utils zip tar file python3 \
+            ca-certificates curl git jq unzip xz-utils zip tar file python3 \
             build-essential pkg-config clang cmake ninja-build \
             libgtk-3-dev libayatana-appindicator3-dev libssl-dev liblzma-dev \
             musl-tools dpkg-dev binutils
@@ -405,6 +405,7 @@ jobs:
         env:
           RUST_CACHE_ROOT: ${{ runner.temp }}/rust-cache
         run: |
+          flutter config --no-analytics
           version="$(awk '/^version:/ {split($2, parts, "+"); print parts[1]}' flutter_client/pubspec.yaml)"
           ./scripts/build-linux.sh -v "$version"
 
@@ -634,6 +635,7 @@ jobs:
     timeout-minutes: 90
     env:
       ANDROID_NDK_VERSION: '27.0.12077973'
+      RUSTUP_TOOLCHAIN: '1.94.1'
     steps:
       - name: Checkout p2premote-desktop-client
         uses: actions/checkout@v4

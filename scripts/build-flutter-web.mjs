@@ -9,9 +9,12 @@ const output = path.join(client, 'build', 'web')
 if (process.env.P2PREMOTE_SKIP_WEB_BUILD !== '1') {
   const flutter = process.env.FLUTTER || (process.platform === 'win32' ? 'flutter.bat' : 'flutter')
   const options = { cwd: client, shell: process.platform === 'win32' }
-  const version = spawnSync(flutter, ['--version', '--machine'], { ...options, encoding: 'utf8' })
+  const version = spawnSync(flutter, ['--suppress-analytics', '--version', '--machine'], { ...options, encoding: 'utf8' })
   if (version.error) throw version.error
-  if (version.status !== 0 || JSON.parse(version.stdout).frameworkVersion !== '3.19.6') {
+  const jsonStart = version.stdout.indexOf('{')
+  const jsonEnd = version.stdout.lastIndexOf('}')
+  const versionInfo = jsonStart >= 0 && jsonEnd > jsonStart ? JSON.parse(version.stdout.slice(jsonStart, jsonEnd + 1)) : null
+  if (version.status !== 0 || versionInfo?.frameworkVersion !== '3.19.6') {
     throw new Error('Flutter Web requires Flutter 3.19.6 for the verified Windows 7 browser baseline. Set FLUTTER to its executable.')
   }
   const clientVersion = (await readFile(path.join(client, 'pubspec.yaml'), 'utf8')).match(/^version:\s*([^+\s]+)/m)[1]
