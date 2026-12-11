@@ -18,7 +18,7 @@ $ReleaseTarget = $bundleTarget
 if ($BundleDesktopEngine -or $EngineInstaller) {
     if (!$EngineInstaller) {
         $engineName = if ($ReleaseTarget -eq 'windows-win7-x64') { 'RustDeskTinyLegacy-install.exe' } else { 'RustDeskTiny-install.exe' }
-        $EngineInstaller = Join-Path $repository "src-tauri\resources\$engineName"
+        $EngineInstaller = Join-Path $repository "resources\$engineName"
         if (!(Test-Path -LiteralPath $EngineInstaller)) {
             & (Join-Path $repository 'scripts\fetch-rustdesktiny-artifact.ps1') -Kind $ReleaseTarget
         }
@@ -106,7 +106,7 @@ if ($nsisVersion -notmatch '^v3\.') { throw "NSIS 3 is required, found $nsisVers
     "/DVERSIONWITHBUILD=$version.0" `
     "/DMAINBINARYSRCPATH=$mainBinary" `
     "/DOUTFILE=$output" `
-    "/DINSTALLERICON=$(Join-Path $repository 'src-tauri\icons\icon.ico')" `
+    "/DINSTALLERICON=$(Join-Path $repository 'resources\icons\icon.ico')" `
     "/DESTIMATEDSIZE=$estimatedSize" `
     "/DGENERATED=$generated" `
     (Join-Path $project 'packaging\windows\installer.nsi')

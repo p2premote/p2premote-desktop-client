@@ -39,7 +39,7 @@ ln -s /opt/p2premote/p2premote "$root/usr/bin/p2premote"
 ln -s /opt/p2premote/resources/p2premote-cli "$root/usr/bin/p2premote-cli"
 install -D -m 0644 "$project/packaging/linux/p2premote.desktop" "$root/usr/share/applications/top.p2premote.client.desktop"
 install -D -m 0644 "$project/packaging/linux/top.p2premote.client.service" "$root/usr/share/dbus-1/services/top.p2premote.client.service"
-install -D -m 0644 "$repository/src-tauri/icons/icon.png" "$root/usr/share/icons/hicolor/256x256/apps/p2premote.png"
+install -D -m 0644 "$repository/resources/icons/icon.png" "$root/usr/share/icons/hicolor/256x256/apps/p2premote.png"
 install -D -m 0644 "$repository/packaging/linux/common/p2premote-service.service" "$root/lib/systemd/system/p2premote-service.service"
 for script in postinst prerm postrm; do
   install -m 0755 "$project/packaging/linux/$script" "$root/DEBIAN/$script"

@@ -27,7 +27,7 @@ if (process.env.P2PREMOTE_SKIP_WEB_BUILD !== '1') {
 }
 const entries = await readdir(output)
 if (!entries.includes('main.dart.js')) throw new Error(`Flutter Web output is missing: ${output}`)
-const destination = path.join(root, 'src-tauri', 'resources', 'web')
+const destination = path.join(root, 'resources', 'web')
 await mkdir(destination, { recursive: true })
 for (const entry of await readdir(destination)) {
   if (entry !== '.gitignore') {

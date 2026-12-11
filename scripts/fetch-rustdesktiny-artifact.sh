@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# 确保 src-tauri/resources/ 下存在指定的 RustDeskTiny 发布产物。
+# 确保 resources/ 下存在指定的 RustDeskTiny 发布产物。
 # 本地已存在时直接复用（本地构建语义，不校验哈希）；缺失时按
 # scripts/rustdesktiny-artifacts.env 钉版从 GitHub Release 下载并校验 SHA-256。
 #
@@ -16,7 +16,7 @@ usage() {
 kind="$1"
 
 repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-resources_dir="$repo_dir/src-tauri/resources"
+resources_dir="$repo_dir/resources"
 pin_file="$repo_dir/scripts/rustdesktiny-artifacts.env"
 [[ -f "$pin_file" ]] || { echo "missing RustDeskTiny pin file: $pin_file" >&2; exit 1; }
 # shellcheck source=/dev/null

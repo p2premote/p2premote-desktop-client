@@ -17,22 +17,13 @@ target
 .claude/
 
 # Generated native resources; build scripts recreate these from source.
-src-tauri/resources/p2premote-cli
-src-tauri/resources/p2premote-cli.exe
-src-tauri/resources/p2premote-notifier
-src-tauri/resources/p2premote-notifier.exe
-src-tauri/resources/p2premote-wg.dll
-src-tauri/resources/wg
-src-tauri/resources/wireguard-go
-src-tauri/resources/libp2premote-punch.*
-src-tauri/resources/p2premote-service
-src-tauri/resources/p2premote-service.exe
-src-tauri/resources/p2premote-desktop-engine
-src-tauri/resources/p2premote-desktop-engine.exe
-src-tauri/resources/RustDeskTiny/
+/resources/p2premote-cli
+/resources/p2premote-service
+/resources/libp2premote-wg.dylib
+/resources/p2premote-wg.dll
 # RustDeskTiny 发布产物（安装器/deb/zip/合成 app）：本地保留复用，
 # 缺失时由构建脚本按 scripts/rustdesktiny-artifacts.env 钉版自动下载，不进 git
-src-tauri/resources/RustDeskTiny*
+/resources/RustDeskTiny*
 
 # Editor directories and files
 .vscode/*

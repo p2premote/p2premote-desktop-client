@@ -25,10 +25,10 @@ mkdir -p "$bundle/resources"
 for binary in p2premote-service p2premote-cli p2premote-notifier; do
   cp "$project/build/native/linux/release/$binary" "$bundle/resources/"
 done
-cp "$repository/src-tauri/resources/.p2premote_default.json" "$bundle/resources/"
+cp "$repository/resources/.p2premote_default.json" "$bundle/resources/"
 FLUTTER="$flutter_bin" node "$repository/scripts/build-flutter-web.mjs"
 mkdir -p "$bundle/resources/web"
-cp -a "$repository/src-tauri/resources/web/." "$bundle/resources/web/"
+cp -a "$repository/resources/web/." "$bundle/resources/web/"
 bash "$repository/scripts/build-wireguard-go.sh" -o "$bundle/resources/wireguard-go" -a "$go_arch" -s "$(dirname "$repository")/p2premote-wg-ffi"
 bash "$repository/scripts/build-wireguard-tools.sh" -o "$bundle/resources/wg" -a "$go_arch"
 printf '%s\n' "$bundle"

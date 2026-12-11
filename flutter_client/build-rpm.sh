@@ -87,7 +87,7 @@ ln -s /opt/p2premote/p2premote "$payload/usr/bin/p2premote"
 ln -s /opt/p2premote/resources/p2premote-cli "$payload/usr/bin/p2premote-cli"
 install -D -m 0644 "$project/packaging/linux/p2premote.desktop" "$payload/usr/share/applications/top.p2premote.client.desktop"
 install -D -m 0644 "$project/packaging/linux/top.p2premote.client.service" "$payload/usr/share/dbus-1/services/top.p2premote.client.service"
-install -D -m 0644 "$repository/src-tauri/icons/icon.png" "$payload/usr/share/icons/hicolor/256x256/apps/p2premote.png"
+install -D -m 0644 "$repository/resources/icons/icon.png" "$payload/usr/share/icons/hicolor/256x256/apps/p2premote.png"
 install -D -m 0644 "$repository/packaging/linux/common/p2premote-service.service" "$payload/lib/systemd/system/p2premote-service.service"
 
 rpmbuild -bb "$project/packaging/linux/p2premote-gui.spec" \

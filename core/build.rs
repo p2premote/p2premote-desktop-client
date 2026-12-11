@@ -17,7 +17,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=P2PREMOTE_RELEASE_TARGET");
     let resources_dir = env::var_os("P2PREMOTE_PUNCH_LIB_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| manifest_dir.join("..").join("src-tauri").join("resources"));
+        .unwrap_or_else(|| manifest_dir.join("..").join("resources"));
     let punch_library = resources_dir.join(punch_library_name(&target_os));
     if target_os == "windows" {
         if let Some(source_dir) = env::var_os("P2PREMOTE_WG_FFI_DIR") {

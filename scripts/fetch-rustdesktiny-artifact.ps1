@@ -1,4 +1,4 @@
-﻿# 确保 src-tauri/resources 下存在指定的 RustDeskTiny 发布产物（Windows 侧）。
+﻿# 确保 resources 下存在指定的 RustDeskTiny 发布产物（Windows 侧）。
 # 本地已存在时直接复用（本地构建语义，不校验哈希）；缺失时按
 # scripts/rustdesktiny-artifacts.env 钉版从 GitHub Release 下载并校验 SHA-256。
 #
@@ -33,14 +33,14 @@ if ($Kind -eq 'windows-win7-x64') {
     $version = $pin['RUSTDESK_TINY_LEGACY_VERSION']
     $baseUrl = $pin['RUSTDESK_TINY_LEGACY_BASE_URL']
     $sha256 = $pin['RUSTDESK_TINY_WINDOWS_WIN7_X64_SHA256']
-    $target = Join-Path $repoRoot "src-tauri\resources\$asset"
+    $target = Join-Path $repoRoot "resources\$asset"
 }
 else {
     $asset = 'RustDeskTiny-install.exe'
     $version = $pin['RUSTDESK_TINY_VERSION']
     $baseUrl = $pin['RUSTDESK_TINY_BASE_URL']
     $sha256 = $pin['RUSTDESK_TINY_WINDOWS_X64_SHA256']
-    $target = Join-Path $repoRoot "src-tauri\resources\$asset"
+    $target = Join-Path $repoRoot "resources\$asset"
 }
 if (Test-Path -LiteralPath $target -PathType Leaf) {
     Write-Host "Reusing local RustDeskTiny artifact: $target"

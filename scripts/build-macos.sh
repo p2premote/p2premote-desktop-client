@@ -53,7 +53,7 @@ export CARGO_TARGET_DIR="$cargo_target_dir"
 # 与 Windows 的 p2premote-wg.dll 同源同参数（GOTOOLCHAIN 钉版仅 Windows 的
 # Win7 兼容需要，macOS 用本机 Go >= 1.20 即可）。
 wg_ffi_dir="${P2PREMOTE_WG_FFI_DIR:-$(cd "$repo_dir/../p2premote-wg-ffi" && pwd)}"
-resources_dir="$repo_dir/src-tauri/resources"
+resources_dir="$repo_dir/resources"
 tiny_app="${RUSTDESK_TINY_APP:-}"
 build_dir="$(mktemp -d "${TMPDIR:-/tmp}/p2premote-macos.XXXXXX")"
 cleanup() {
@@ -188,11 +188,11 @@ if [[ "$bundle_rustdesk_tiny" == 1 ]]; then
 fi
 if [[ "$unsigned" == 1 ]]; then
   codesign --force --deep \
-    --entitlements "$repo_dir/src-tauri/Entitlements.plist" \
+    --entitlements "$repo_dir/packaging/macos/Entitlements.plist" \
     --sign - "$app_path"
 else
   codesign --force --deep --timestamp --options runtime \
-    --entitlements "$repo_dir/src-tauri/Entitlements.plist" \
+    --entitlements "$repo_dir/packaging/macos/Entitlements.plist" \
     --sign "$APPLE_SIGNING_IDENTITY" "$app_path"
 fi
 lipo "$app_path/Contents/MacOS/p2pRemote" -verify_arch x86_64 arm64
@@ -248,7 +248,7 @@ if [[ "$bundle_rustdesk_tiny" == 1 ]]; then
   python3 "$repo_dir/scripts/verify-macos-app-links.py" "$bundled_tiny_app" \
     "$pkg_staging/Applications/$(basename "$app_path")/Contents/Resources/resources/RustDeskTiny.app"
 fi
-cp "$repo_dir/src-tauri/macos/top.p2premote.service.plist" \
+cp "$repo_dir/packaging/macos/top.p2premote.service.plist" \
   "$pkg_staging/Library/LaunchDaemons/top.p2premote.service.plist"
 pkg_path="$repo_dir/flutter_client/build/p2premote-${build_version}-macos-universal.pkg"
 rm -f "$pkg_path"
@@ -257,7 +257,7 @@ pkgbuild \
   --identifier top.p2premote.client \
   --version "$build_version" \
   --scripts "$repo_dir/scripts/macos-pkg" \
-  --component-plist "$repo_dir/src-tauri/macos/component.plist" \
+  --component-plist "$repo_dir/packaging/macos/component.plist" \
   "$pkg_path"
 
 echo "Created $pkg_path"

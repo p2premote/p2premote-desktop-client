@@ -34,8 +34,8 @@ try {
         if (Test-Path -LiteralPath $obsoletePath) { Remove-Item -LiteralPath $obsoletePath }
     }
     Copy-Item -LiteralPath "$TargetDirectory\$Mode\p2premote_flutter.dll" -Destination $output
-    Copy-Item -LiteralPath "$repository\src-tauri\resources\p2premote-wg.dll" -Destination $output
-    Copy-Item -LiteralPath "$repository\src-tauri\resources\wintun.dll" -Destination $output
+    Copy-Item -LiteralPath "$repository\resources\p2premote-wg.dll" -Destination $output
+    Copy-Item -LiteralPath "$repository\resources\wintun.dll" -Destination $output
     $resources = Join-Path $output 'resources'
     New-Item -ItemType Directory -Path "$resources\web" -Force | Out-Null
     Set-Content -LiteralPath "$resources\.release-target" -Value $ReleaseTarget -Encoding ASCII
@@ -43,11 +43,11 @@ try {
         Copy-Item -LiteralPath "$TargetDirectory\$Mode\$binary" -Destination $resources
     }
     foreach ($asset in @('p2premote-wg.dll', 'wintun.dll', '.p2premote_default.json')) {
-        Copy-Item -LiteralPath "$repository\src-tauri\resources\$asset" -Destination $resources
+        Copy-Item -LiteralPath "$repository\resources\$asset" -Destination $resources
     }
     $env:FLUTTER = $Flutter
     & node (Join-Path $repository 'scripts\build-flutter-web.mjs')
     if ($LASTEXITCODE -ne 0) { throw 'Flutter Web management build failed' }
-    Copy-Item -Path "$repository\src-tauri\resources\web\*" -Destination "$resources\web" -Recurse -Force
+    Copy-Item -Path "$repository\resources\web\*" -Destination "$resources\web" -Recurse -Force
     Write-Output $output
 } finally { Pop-Location }

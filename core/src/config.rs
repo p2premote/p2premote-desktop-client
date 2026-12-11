@@ -724,7 +724,7 @@ fn parse_config_value(content: &str) -> Result<Value> {
 
 fn load_default_machine_config() -> Result<MachineConfig> {
     const EMBEDDED_DEFAULTS: &str =
-        include_str!("../../src-tauri/resources/.p2premote_default.json");
+        include_str!("../../resources/.p2premote_default.json");
 
     let path = default_machine_config_path();
     let content = if path.exists() {
@@ -1273,7 +1273,7 @@ mod wgvpn_tests {
     #[test]
     fn ipv6_default_and_user_overrides_survive_settings_roundtrip() {
         let defaults = parse_machine_config(include_str!(
-            "../../src-tauri/resources/.p2premote_default.json"
+            "../../resources/.p2premote_default.json"
         ))
         .unwrap();
         assert!(defaults.prefer_ipv6);

@@ -172,7 +172,7 @@ if [[ "${P2PREMOTE_IN_BUILDER_CONTAINER:-0}" != "1" ]]; then
   )
   if [[ "${P2PREMOTE_SKIP_WEB_BUILD:-0}" != "1" ]]; then
     node "$APP_DIR/scripts/build-flutter-web.mjs"
-  elif [[ ! -f "$APP_DIR/src-tauri/resources/web/main.dart.js" ]]; then
+  elif [[ ! -f "$APP_DIR/resources/web/main.dart.js" ]]; then
     node "$APP_DIR/scripts/build-flutter-web.mjs"
   fi
   RUN_ENV+=(-e "P2PREMOTE_SKIP_WEB_BUILD=1")
@@ -245,11 +245,11 @@ bash "$APP_DIR/scripts/build-wireguard-go.sh" -o "$WIREGUARD_GO" -a "$LINUX_ARCH
 echo "==> Building static WireGuard CLI"
 bash "$APP_DIR/scripts/build-wireguard-tools.sh" -o "$WG_CLI" -a "$LINUX_ARCH"
 
-if [[ "${P2PREMOTE_SKIP_WEB_BUILD:-0}" != "1" || ! -f "$APP_DIR/src-tauri/resources/web/main.dart.js" ]]; then
+if [[ "${P2PREMOTE_SKIP_WEB_BUILD:-0}" != "1" || ! -f "$APP_DIR/resources/web/main.dart.js" ]]; then
   echo "==> Building Flutter browser management UI"
   node "$APP_DIR/scripts/build-flutter-web.mjs"
 else
-  echo "==> Reusing prepared Flutter browser management UI in $APP_DIR/src-tauri/resources/web"
+  echo "==> Reusing prepared Flutter browser management UI in $APP_DIR/resources/web"
 fi
 
 echo "==> Building Rust headless binaries ($RUST_TARGET)"
@@ -302,7 +302,7 @@ chmod 755 "$DEB_ROOT/DEBIAN"
 cp -a "$PKG_ROOT/resources/." "$DEB_ROOT/opt/p2premote/resources/"
 install -m 0644 "$APP_DIR/packaging/linux/common/p2premote-service.service" "$DEB_ROOT/lib/systemd/system/p2premote-service.service"
 install -m 0644 "$APP_DIR/packaging/linux/common/p2premote-web.desktop" "$DEB_ROOT/usr/share/applications/p2premote.desktop"
-install -m 0644 "$APP_DIR/src-tauri/icons/icon.png" "$DEB_ROOT/usr/share/icons/hicolor/512x512/apps/p2premote.png"
+install -m 0644 "$APP_DIR/resources/icons/icon.png" "$DEB_ROOT/usr/share/icons/hicolor/512x512/apps/p2premote.png"
 sed -e "s/@VERSION@/$BUILD_VERSION/g" -e "s/@ARCH@/$DEB_ARCH/g" \
   "$APP_DIR/packaging/linux/deb/control.in" > "$DEB_ROOT/DEBIAN/control"
 for script in preinst postinst prerm postrm; do
@@ -327,7 +327,7 @@ mkdir -p "$RPM_PAYLOAD/opt/p2premote/resources" "$RPM_PAYLOAD/lib/systemd/system
 cp -a "$PKG_ROOT/resources/." "$RPM_PAYLOAD/opt/p2premote/resources/"
 install -m 0644 "$APP_DIR/packaging/linux/common/p2premote-service.service" "$RPM_PAYLOAD/lib/systemd/system/p2premote-service.service"
 install -m 0644 "$APP_DIR/packaging/linux/common/p2premote-web.desktop" "$RPM_PAYLOAD/usr/share/applications/p2premote.desktop"
-install -m 0644 "$APP_DIR/src-tauri/icons/icon.png" "$RPM_PAYLOAD/usr/share/icons/hicolor/512x512/apps/p2premote.png"
+install -m 0644 "$APP_DIR/resources/icons/icon.png" "$RPM_PAYLOAD/usr/share/icons/hicolor/512x512/apps/p2premote.png"
 rpmbuild -bb "$APP_DIR/packaging/linux/rpm/p2premote.spec" \
   --target "$RPM_ARCH" \
   --define "_topdir $RPM_TOPDIR" \
