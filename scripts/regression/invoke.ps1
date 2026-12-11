@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory=$true)][string]$ConfigPath,
-    [string]$Version = '1.14.0',
+    [string]$Version,
+    [string]$Flutter = 'flutter',
     [string]$OutputDirectory,
     [ValidateRange(1,100)][int]$Repeat = 1,
     [switch]$UseInstalledBuild
@@ -13,6 +14,12 @@ if (-not $OutputDirectory) { $OutputDirectory = Join-Path $root 'build/windows-r
 $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
 [IO.Directory]::CreateDirectory($OutputDirectory) | Out-Null
 $config = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
+# flutter_client/pubspec.yaml is the only version source of the installer and its service.
+$pubspecVersion = ([IO.File]::ReadAllLines((Join-Path $root 'flutter_client/pubspec.yaml')) |
+    Where-Object { $_.StartsWith('version:') } | ForEach-Object { ($_ -replace '^\s*version:\s*', '').Split('+')[0] })
+if (-not $pubspecVersion) { throw 'flutter_client/pubspec.yaml does not declare a version' }
+if ($Version -and $Version -ne $pubspecVersion) { throw "Version $Version does not match flutter_client/pubspec.yaml ($pubspecVersion)" }
+$Version = $pubspecVersion
 Push-Location $root
 try {
     & python scripts/regression/run.py --config $ConfigPath --output $OutputDirectory --validate-only
@@ -23,18 +30,17 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Desktop unit tests failed' }
     $arguments = @('scripts/regression/run.py', '--output', $OutputDirectory, '--repeat', [string]$Repeat)
     if (-not $UseInstalledBuild) {
-        & (Join-Path $root 'scripts/build-windows.ps1') -Version $Version
+        & (Join-Path $root 'flutter_client/build-windows.ps1') -Flutter $Flutter -ReleaseTarget windows-x64 -Mode release
         if (-not $?) { throw 'Windows package build failed' }
-        $commit = (& git rev-parse --short=6 HEAD).Trim()
-        if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve build revision' }
-        $buildVersion = $Version + '-' + $commit
-        $installer = Join-Path $root ('artifacts/windows-x64/p2pRemote_' + $buildVersion + '_x64-setup.exe')
+        & (Join-Path $root 'flutter_client/build-installer.ps1') -ReleaseTarget windows-x64
+        if (-not $?) { throw 'Windows installer build failed' }
+        $installer = Join-Path $root "flutter_client/build/p2premote-$Version-windows-x64-setup.exe"
         if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) { throw 'Current build installer is missing' }
         $env:P2PREMOTE_REGRESSION_BUILT_INSTALLER = $installer
         $env:P2PREMOTE_REGRESSION_BUILT_SHA256 = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
         foreach ($name in @('a','b')) {
             $peer = $config.peers.$name
-            $peer | Add-Member -Force NoteProperty expected_service_version $buildVersion
+            $peer | Add-Member -Force NoteProperty expected_service_version $Version
             $peer | Add-Member -Force NoteProperty installer_env 'P2PREMOTE_REGRESSION_BUILT_INSTALLER'
             $peer | Add-Member -Force NoteProperty installer_sha256_env 'P2PREMOTE_REGRESSION_BUILT_SHA256'
         }

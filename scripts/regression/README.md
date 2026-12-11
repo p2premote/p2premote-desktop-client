@@ -29,9 +29,9 @@
 - 两台机器可访问同一业务服务器，测试账号可注册至少两个独立设备。
 - 已准备实际安装目录。示例中的 CLI 路径需要按安装位置核对。
 
-控制机需具备现有 Windows 打包脚本需要的 Rust、Go、Node、NSIS 和依赖仓库。完整打包仍使用 `scripts/build-windows.ps1`。
+控制机需具备 Flutter 打包脚本需要的 Rust 1.77.2、Flutter 3.19.6、Go、Node、NSIS 3 和依赖仓库。打包使用 `flutter_client/build-windows.ps1` 和 `flutter_client/build-installer.ps1`，版本取自 `flutter_client/pubspec.yaml`；Flutter 不在 PATH 上时用 `-Flutter` 指定其 `flutter.bat`。
 
-复制 `config.example.json` 为 `config.local.json`，填写 VM 地址、SSH 用户和版本。配置中只有环境变量名，不允许写入密码、token 或 secret。`minimum_probe_bytes` 可配置为 1024 至 1048576，默认 65536。
+复制 `config.example.json` 为 `config.local.json`，填写 VM 地址、SSH 用户和版本。`expected_service_version` 是 `pubspec.yaml` 中的三段式版本号。配置中只有环境变量名，不允许写入密码、token 或 secret。`minimum_probe_bytes` 可配置为 1024 至 1048576，默认 65536。
 
 当前两台测试机 `10.10.100.200` 和 `10.10.100.52` 位于同一局域网。2026-10-18，用户已手动恢复 `.200` 的路由。后续自动化回归使用现有网络配置，不配置 `temporary_gateway`，也不添加或删除临时路由。网络异常时记录失败，由管理员检查网络配置。
 
@@ -42,10 +42,10 @@ $credential = Get-Credential
 $env:P2PREMOTE_TEST_IDENTIFIER = $credential.UserName
 $env:P2PREMOTE_TEST_PASSWORD = $credential.GetNetworkCredential().Password
 
-./scripts/regression/invoke.ps1 -ConfigPath ./scripts/regression/config.local.json -Version 1.14.0
+./scripts/regression/invoke.ps1 -ConfigPath ./scripts/regression/config.local.json
 ```
 
-上述入口先跑驱动和桌面单元测试，然后构建当前修订的安装包、校验 SHA-256、上传并静默安装到两台 VM，再运行回归。安装包安装失败或远端服务版本不匹配时直接失败。安装只使用 NSIS 的 `/S`，不会自动确认重启请求。
+上述入口先跑驱动和桌面单元测试，然后构建当前修订的安装包 `flutter_client/build/p2premote-<版本>-windows-x64-setup.exe`、校验 SHA-256、上传并静默安装到两台 VM，再运行回归。传入 `-Version` 时它必须与 `pubspec.yaml` 的版本一致，只用于确认检出的是预期修订。安装包安装失败或远端服务版本不匹配时直接失败。安装只使用 NSIS 的 `/S`，不会自动确认重启请求。
 
 SSH 用户密码不参与此流程；远程执行使用已配置的密钥。测试账号密码经 SSH 标准输入传给 CLI，不放入子进程命令行。报告会递归移除凭据字段，并替换已知测试凭据。报告不采集可能含令牌的原始服务日志。
 
@@ -87,9 +87,9 @@ python scripts/regression/run.py --config scripts/regression/config.local.json -
 
 `.github/workflows/windows-regression.yml` 在 main 提交及手动触发时运行。启用前需要：
 
-1. 注册带 `Windows`、`X64`、`p2premote-regression` 标签的自托管 runner。
+1. 注册带 `Windows`、`X64`、`p2premote-regression` 标签的自托管 runner，并在其上预装 Flutter 3.19.6（`flutter` 位于 PATH）、Rust 1.77.2、Go、Node 与 NSIS 3。
 2. 在 runner 仓库目录之外保存实际配置文件。
-3. 设置仓库变量 `WINDOWS_REGRESSION_ENABLED=true`、`WINDOWS_REGRESSION_CONFIG`，可选设置 `WINDOWS_REGRESSION_VERSION`。
+3. 设置仓库变量 `WINDOWS_REGRESSION_ENABLED=true`、`WINDOWS_REGRESSION_CONFIG`。
 4. 在 `windows-regression` environment 配置测试账号的两个 secret。私有依赖仓库还需 `CROSS_REPO_TOKEN`。
 
 工作流检出桌面、打洞库及 WG FFI，构建当前版本，部署后验证。依赖修订、安装包哈希及服务预期版本记录到 `build-manifest.json`，实际 CLI 哈希记录在事件中。
