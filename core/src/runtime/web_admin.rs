@@ -1677,6 +1677,14 @@ async fn handle_web_command(
 }
 
 fn flutter_web_command_allowed(data: &Data) -> bool {
+    if matches!(
+        data,
+        Data::InstallDesktopComponent
+            | Data::CancelDesktopComponentInstall
+            | Data::UninstallDesktopComponent
+    ) {
+        return crate::device::is_desktop_gui_edition();
+    }
     matches!(
         data,
         Data::Status
@@ -1712,9 +1720,6 @@ fn flutter_web_command_allowed(data: &Data) -> bool {
             | Data::SaveConnectionPreferences { .. }
             | Data::SaveWgvpnLanAccessConfig { .. }
             | Data::GetDesktopComponentStatus
-            | Data::InstallDesktopComponent
-            | Data::CancelDesktopComponentInstall
-            | Data::UninstallDesktopComponent
             | Data::StartActiveTunnelJob { .. }
             | Data::StartAnonymousActiveTunnelJob { .. }
             | Data::StopActiveTunnelJob { .. }

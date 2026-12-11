@@ -346,4 +346,55 @@ void main() {
     expect(bridge.lastLaunchArgs?['tool_id'], 'rustdesk-tiny');
     await tester.pumpWidget(const SizedBox());
   });
+
+  testWidgets(
+      'DesktopDevicePanel hides RustDeskTiny download tile on Headless unsupported edition',
+      (tester) async {
+    await tester.pumpWidget(_wrapZh(
+      Scaffold(
+        body: DesktopDevicePanel(
+          device: const {
+            'device_id': 88,
+            'name': 'Remote-Host',
+            'status': 'online',
+            'device_type': 'linux-gui',
+            'capabilities': ['rustdesk_tiny'],
+          },
+          local: false,
+          busy: false,
+          pro: true,
+          session: const {
+            'peer_device_id': 88,
+            'peer_virtual_ip': '100.99.71.88',
+            'is_active': true,
+            'approval_pending': false,
+            'latency_ms': 10,
+          },
+          desktopComponent: const {
+            'supported': false,
+            'installed': false,
+            'state': 'unsupported',
+            'unsupported_reason': 'Headless/容器版本不支持下载远程桌面组件',
+          },
+          externalTools: const [],
+          onConnect: () {},
+          onDisconnect: () {},
+          onCancel: () {},
+          onRename: () {},
+          onDelete: () {},
+          onRemote: () {},
+          onRdp: () {},
+          onCopy: (_) {},
+          onSpeed: () {},
+          onWake: () {},
+          onKeep: (_) {},
+          onMembership: () {},
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    expect(find.text('连接 p2pRemote 桌面'), findsNothing);
+    expect(find.text('首次使用需按需下载'), findsNothing);
+  });
 }

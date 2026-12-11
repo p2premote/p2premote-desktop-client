@@ -4,6 +4,7 @@ Release:        %{pkg_release}
 Summary:        p2pRemote headless remote access service
 License:        Proprietary
 BuildArch:      %{pkg_arch}
+Conflicts:      p2premote
 Requires:       systemd
 Requires:       xdg-utils
 

@@ -58,6 +58,47 @@ struct ComponentManifestFile {
     rustdesk_tiny: HashMap<String, ComponentArtifact>,
 }
 
+/// 检测当前 Linux 宿主机的原生包管理器格式（"deb" 或 "rpm"）。
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn detect_linux_package_format() -> &'static str {
+    if let Ok(explicit) = std::env::var("P2PREMOTE_LINUX_PKG_FORMAT") {
+        match explicit.trim().to_ascii_lowercase().as_str() {
+            "rpm" => return "rpm",
+            "deb" => return "deb",
+            _ => {}
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if Path::new("/usr/bin/dpkg").is_file() || Path::new("/var/lib/dpkg/status").is_file() {
+            return "deb";
+        }
+        if Path::new("/usr/bin/rpm").is_file() || Path::new("/var/lib/rpm").is_dir() {
+            return "rpm";
+        }
+    }
+    "deb"
+}
+
+/// 根据 Linux 架构、GUI/Headless 形态与包格式计算组件清单目标键。
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn resolve_linux_component_target(
+    arch: &str,
+    is_gui: bool,
+    pkg_format: &str,
+) -> &'static str {
+    if !is_gui {
+        return "linux-headless";
+    }
+    match (arch, pkg_format) {
+        ("x86_64", "rpm") => "linux-amd64-rpm",
+        ("x86_64", _) => "linux-amd64-deb",
+        ("aarch64", "rpm") => "linux-arm64-rpm",
+        ("aarch64", _) => "linux-arm64-deb",
+        _ => "unsupported",
+    }
+}
+
 /// 返回当前主机对应的 RustDeskTiny 目标标识。
 pub fn current_component_target() -> &'static str {
     #[cfg(windows)]
@@ -74,13 +115,13 @@ pub fn current_component_target() -> &'static str {
         }
         "windows-x64"
     }
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(target_os = "linux")]
     {
-        "linux-amd64"
-    }
-    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-    {
-        "linux-arm64"
+        resolve_linux_component_target(
+            std::env::consts::ARCH,
+            crate::device::is_desktop_gui_edition(),
+            detect_linux_package_format(),
+        )
     }
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {
@@ -92,7 +133,7 @@ pub fn current_component_target() -> &'static str {
     }
     #[cfg(not(any(
         windows,
-        all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")),
+        target_os = "linux",
         all(target_os = "macos", any(target_arch = "x86_64", target_arch = "aarch64"))
     )))]
     {
@@ -144,7 +185,7 @@ pub fn default_manifest() -> HashMap<String, ComponentArtifact> {
         },
     );
     map.insert(
-        "linux-amd64".to_string(),
+        "linux-amd64-deb".to_string(),
         ComponentArtifact {
             version: "1.5.2".to_string(),
             filename: "RustDeskTiny-1.5.1.deb".to_string(),
@@ -187,16 +228,29 @@ pub fn default_manifest() -> HashMap<String, ComponentArtifact> {
 
 /// 加载生效的组件清单（支持通过环境变量 P2PREMOTE_COMPONENT_MANIFEST_FILE 覆盖，便于内网镜像或测试）。
 pub fn resolve_artifact(target: &str) -> Option<ComponentArtifact> {
+    let legacy_alias = match target {
+        "linux-amd64-deb" => Some("linux-amd64"),
+        "linux-arm64-deb" => Some("linux-arm64"),
+        _ => None,
+    };
     if let Ok(path) = std::env::var("P2PREMOTE_COMPONENT_MANIFEST_FILE") {
         if let Ok(raw) = std::fs::read_to_string(&path) {
             if let Ok(parsed) = serde_json::from_str::<ComponentManifestFile>(&raw) {
                 if let Some(entry) = parsed.rustdesk_tiny.get(target) {
                     return Some(entry.clone());
                 }
+                if let Some(alias) = legacy_alias {
+                    if let Some(entry) = parsed.rustdesk_tiny.get(alias) {
+                        return Some(entry.clone());
+                    }
+                }
             }
         }
     }
-    default_manifest().remove(target)
+    let mut manifest = default_manifest();
+    manifest
+        .remove(target)
+        .or_else(|| legacy_alias.and_then(|alias| manifest.remove(alias)))
 }
 
 fn component_record_path() -> PathBuf {
@@ -278,9 +332,31 @@ fn probe_service_running() -> bool {
     }
 }
 
+const HEADLESS_UNSUPPORTED_REASON: &str =
+    "Headless/容器版本不支持下载远程桌面组件，如需桌面控制请安装 Linux GUI 版本";
+
 /// 探测当前主机 RustDeskTiny 组件的实时状态。
 pub fn probe_status() -> DesktopComponentStatus {
     let target = current_component_target().to_string();
+    if !crate::device::is_desktop_gui_edition() {
+        return DesktopComponentStatus {
+            supported: false,
+            unsupported_reason: Some(HEADLESS_UNSUPPORTED_REASON.to_string()),
+            installed: false,
+            service_running: false,
+            executable_path: None,
+            target,
+            installed_version: None,
+            target_version: None,
+            size_bytes: None,
+            update_available: false,
+            state: "unsupported".to_string(),
+            downloaded_bytes: 0,
+            total_bytes: None,
+            error: None,
+        };
+    }
+
     let artifact = resolve_artifact(&target);
     let executable = rustdesk_tiny_executable_path();
     let installed = executable.is_some();
@@ -304,7 +380,12 @@ pub fn probe_status() -> DesktopComponentStatus {
         (false, Some(reason))
     } else if artifact.is_some() {
         (true, None)
-    } else if target == "linux-arm64" {
+    } else if target == "linux-amd64-rpm" {
+        (
+            false,
+            Some("RPM 版官方 RustDeskTiny 组件包待发布，发布后将支持一键安装；当前可在外置工具中自行配置远程桌面".to_string()),
+        )
+    } else if target == "linux-arm64-deb" || target == "linux-arm64-rpm" {
         (
             false,
             Some("Linux ARM64 暂未发布官方 RustDeskTiny 产物，请在外置工具中自行配置".to_string()),
@@ -473,6 +554,9 @@ pub fn cancel_install(shared: &Arc<Mutex<SharedRuntimeState>>) -> Result<Desktop
 
 /// 卸载已安装的 RustDeskTiny 组件并刷新设备能力。
 pub async fn uninstall(shared: &Arc<Mutex<SharedRuntimeState>>) -> Result<DesktopComponentStatus> {
+    if !crate::device::is_desktop_gui_edition() {
+        return Err(anyhow!("{HEADLESS_UNSUPPORTED_REASON}"));
+    }
     {
         let mut guard = ACTIVE_TASK.lock();
         if guard.is_some() {
@@ -719,26 +803,53 @@ fn uninstall_platform_component() -> Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn install_platform_package(_target: &str, deb_path: &Path) -> Result<()> {
-    let output = if Command::new("apt-get").arg("--version").output().is_ok() {
+fn install_platform_package(target: &str, pkg_path: &Path) -> Result<()> {
+    let is_rpm = target.ends_with("-rpm")
+        || pkg_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("rpm"));
+
+    let output = if is_rpm {
+        if Command::new("dnf").arg("--version").output().is_ok() {
+            Command::new("dnf")
+                .args(["install", "-y", "--setopt=install_weak_deps=False"])
+                .arg(pkg_path)
+                .output()
+                .context("执行 dnf 安装 RustDeskTiny RPM 失败")?
+        } else if Command::new("yum").arg("--version").output().is_ok() {
+            Command::new("yum")
+                .args(["localinstall", "-y"])
+                .arg(pkg_path)
+                .output()
+                .context("执行 yum 安装 RustDeskTiny RPM 失败")?
+        } else {
+            Command::new("rpm")
+                .args(["-Uvh", "--replacepkgs"])
+                .arg(pkg_path)
+                .output()
+                .context("执行 rpm 安装 RustDeskTiny RPM 失败")?
+        }
+    } else if Command::new("apt-get").arg("--version").output().is_ok() {
         Command::new("apt-get")
             .env("DEBIAN_FRONTEND", "noninteractive")
             .args(["install", "-y", "--reinstall"])
-            .arg(deb_path)
+            .arg(pkg_path)
             .output()
             .context("执行 apt-get 安装 RustDeskTiny DEB 失败")?
     } else {
         Command::new("dpkg")
             .args(["-i"])
-            .arg(deb_path)
+            .arg(pkg_path)
             .output()
             .context("执行 dpkg 安装 RustDeskTiny DEB 失败")?
     };
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stdout = String::from_utf8_lossy(&output.stdout);
+        let kind = if is_rpm { "RPM" } else { "DEB" };
         return Err(anyhow!(
-            "Linux RustDeskTiny DEB 安装失败: {} {}",
+            "Linux RustDeskTiny {kind} 安装失败: {} {}",
             stderr.trim(),
             stdout.trim()
         ));
@@ -767,7 +878,17 @@ fn uninstall_platform_component() -> Result<()> {
         .status();
     let _ = std::fs::remove_file("/lib/systemd/system/rustdesktiny.service");
     let _ = std::fs::remove_file("/usr/bin/rustdesktiny");
-    if Command::new("apt-get").arg("--version").output().is_ok() {
+    if detect_linux_package_format() == "rpm" {
+        for pkg in ["rustdesktiny", "RustDeskTiny"] {
+            if Command::new("dnf").arg("--version").output().is_ok() {
+                let _ = Command::new("dnf").args(["remove", "-y", pkg]).output();
+            } else if Command::new("yum").arg("--version").output().is_ok() {
+                let _ = Command::new("yum").args(["remove", "-y", pkg]).output();
+            } else {
+                let _ = Command::new("rpm").args(["-e", pkg]).output();
+            }
+        }
+    } else if Command::new("apt-get").arg("--version").output().is_ok() {
         let _ = Command::new("apt-get")
             .env("DEBIAN_FRONTEND", "noninteractive")
             .args(["remove", "-y", "rustdesktiny"])
@@ -990,7 +1111,7 @@ mod tests {
         for target in [
             "windows-x64",
             "windows-win7-x64",
-            "linux-amd64",
+            "linux-amd64-deb",
             "macos-x86_64",
             "macos-aarch64",
         ] {
@@ -1001,6 +1122,31 @@ mod tests {
             assert!(!entry.urls.is_empty(), "missing urls for {target}");
             assert!(entry.size_bytes > 1_000_000, "unexpected size for {target}");
         }
+        assert!(resolve_artifact("linux-amd64-deb").is_some());
+    }
+
+    #[test]
+    fn linux_component_target_separates_gui_deb_rpm_arm_and_headless() {
+        assert_eq!(resolve_linux_component_target("x86_64", true, "deb"), "linux-amd64-deb");
+        assert_eq!(resolve_linux_component_target("x86_64", true, "rpm"), "linux-amd64-rpm");
+        assert_eq!(resolve_linux_component_target("aarch64", true, "deb"), "linux-arm64-deb");
+        assert_eq!(resolve_linux_component_target("aarch64", true, "rpm"), "linux-arm64-rpm");
+        assert_eq!(resolve_linux_component_target("x86_64", false, "deb"), "linux-headless");
+        assert_eq!(resolve_linux_component_target("aarch64", false, "rpm"), "linux-headless");
+    }
+
+    #[test]
+    fn desktop_gui_edition_gate_blocks_headless_and_docker_targets() {
+        use crate::device::is_desktop_gui_edition_for;
+        assert!(is_desktop_gui_edition_for(Some("linux-gui-x64"), None, "linux"));
+        assert!(is_desktop_gui_edition_for(Some("linux-gui-aarch64"), None, "linux"));
+        assert!(!is_desktop_gui_edition_for(Some("linux-headless-x64"), None, "linux"));
+        assert!(!is_desktop_gui_edition_for(Some("linux-headless-aarch64"), None, "linux"));
+        assert!(!is_desktop_gui_edition_for(Some("linux-docker-x64"), None, "linux"));
+        assert!(!is_desktop_gui_edition_for(Some("linux-docker-aarch64"), None, "linux"));
+        assert!(!is_desktop_gui_edition_for(None, None, "linux"));
+        assert!(is_desktop_gui_edition_for(None, None, "windows"));
+        assert!(is_desktop_gui_edition_for(None, None, "macos"));
     }
 
     #[test]
@@ -1017,6 +1163,9 @@ mod tests {
     fn probe_status_reports_consistent_target_and_state() {
         let status = probe_status();
         assert_eq!(status.target, current_component_target());
-        assert!(matches!(status.state.as_str(), "installed" | "not_installed"));
+        assert!(matches!(
+            status.state.as_str(),
+            "installed" | "not_installed" | "unsupported"
+        ));
     }
 }

@@ -83,6 +83,41 @@ pub fn rustdesk_tiny_executable_path() -> Option<std::path::PathBuf> {
     }
 }
 
+/// 判断当前构建是否属于桌面 GUI 形态（可管理/下载远程桌面组件并上报桌面被控能力）。
+///
+/// Linux Headless（DEB/RPM/tar.gz）与 Docker 容器构建烘焙了 `linux-headless-*` 或
+/// `linux-docker-*`，必须严格判定为 `false`；Linux 开发构建未烘焙 target 时同样默认按
+/// Headless 保守处理，避免无头服务误开启组件下载或误报 `rustdesk_tiny` 能力。
+pub fn is_desktop_gui_edition() -> bool {
+    let env_target = std::env::var("P2PREMOTE_RELEASE_TARGET").ok();
+    is_desktop_gui_edition_for(
+        option_env!("P2PREMOTE_RELEASE_TARGET"),
+        env_target.as_deref(),
+        std::env::consts::OS,
+    )
+}
+
+pub(crate) fn is_desktop_gui_edition_for(
+    baked_target: Option<&str>,
+    env_target: Option<&str>,
+    host_os: &str,
+) -> bool {
+    let effective = baked_target
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| env_target.map(str::trim).filter(|s| !s.is_empty()));
+    match effective {
+        Some("linux-gui-x64" | "linux-gui-aarch64") => true,
+        Some(target)
+            if target.starts_with("linux-headless-") || target.starts_with("linux-docker-") =>
+        {
+            false
+        }
+        Some("windows" | "windows-x64" | "windows-win7-x64" | "macos-universal") => true,
+        _ => matches!(host_os, "windows" | "macos"),
+    }
+}
+
 fn current_capabilities() -> Vec<String> {
     let mut capabilities = vec![CAPABILITY_STRUCTURED_TUNNEL_STOP_REASON.to_string()];
     if crate::punch_signal::local_offer()
@@ -92,7 +127,7 @@ fn current_capabilities() -> Vec<String> {
     {
         capabilities.push("punch_signal_ws_v1".into());
     }
-    if rustdesk_tiny_executable_path().is_some() {
+    if is_desktop_gui_edition() && rustdesk_tiny_executable_path().is_some() {
         capabilities.push(CAPABILITY_RUSTDESK_TINY.to_string());
     }
     capabilities

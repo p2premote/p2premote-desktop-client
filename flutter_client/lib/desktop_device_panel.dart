@@ -460,6 +460,11 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
           final componentInstalled = widget.desktopComponent == null
               ? true
               : widget.desktopComponent!['installed'] == true;
+          final componentSupported = widget.desktopComponent == null
+              ? true
+              : widget.desktopComponent!['supported'] == true;
+          final componentUnsupportedEdition =
+              widget.desktopComponent?['state']?.toString() == 'unsupported';
           final activeReady =
               ready && session['is_active'] == true && !widget.busy;
           return Wrap(spacing: 10, runSpacing: 10, children: [
@@ -482,11 +487,14 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
                   tooltip: context.tr('通过隧道连接 Windows 远程桌面。'),
                   image: 'mstsc.png',
                   onTap: ready && !widget.busy ? widget.onRdp : null),
-            if (!ClientPlatform.isBrowserWeb && !hasManagedTiny)
+            if (!ClientPlatform.isBrowserWeb &&
+                !hasManagedTiny &&
+                !componentUnsupportedEdition)
               ActionTile(
                   label: context.tr('连接 p2pRemote 桌面'),
                   subtitle: !componentInstalled
-                      ? context.tr('首次使用需按需下载')
+                      ? context.tr(
+                          componentSupported ? '首次使用需按需下载' : '请在外置工具中配置')
                       : null,
                   tooltip: context.tr('通过隧道连接 p2pRemote 桌面。'),
                   image: 'rustdesk-tiny.png',

@@ -75,6 +75,9 @@ const formsEnglish = <String, String>{
   '重试下载': 'Retry Download',
   '下载并启动': 'Download & Launch',
   '首次使用需按需下载': 'On-demand download on first use',
+  '请在外置工具中配置': 'Configure in External Tools',
+  '当前平台暂不支持自动下载 RustDeskTiny，请在「设置 → 远程控制工具」中配置外置工具':
+      'Automatic RustDeskTiny download is not supported on this platform. Configure an external tool in Settings → Remote Control Tools.',
   '对端设备尚未安装远程桌面组件，请在对端「设置 → 远程控制工具」中一键安装，或使用其他外置远程工具':
       'The remote device does not have the p2pRemote Remote Desktop (RustDeskTiny) component installed yet. Install it under Settings → Remote Control Tools on the peer, or use another external tool.',
   '已启动「{name}」，地址已复制：{address}':

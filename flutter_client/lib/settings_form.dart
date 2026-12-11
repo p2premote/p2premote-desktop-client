@@ -62,7 +62,9 @@ class _SettingsFormState extends State<SettingsForm> {
   @override
   void initState() {
     super.initState();
-    section = widget.initialSection;
+    section = ClientPlatform.isBrowserWeb && widget.initialSection == 6
+        ? 0
+        : widget.initialSection;
     load();
   }
 
@@ -679,7 +681,7 @@ class _SettingsFormState extends State<SettingsForm> {
       3: '安全',
       if (widget.loggedIn) 4: '账户与产品',
       5: '关于与支持',
-      6: '远程控制工具',
+      if (!ClientPlatform.isBrowserWeb) 6: '远程控制工具',
       if (ClientPlatform.isBrowserWeb) 7: 'Web 管理',
     };
     return PopScope(
@@ -952,7 +954,7 @@ class _SettingsFormState extends State<SettingsForm> {
                                           builder: (_) => LogExportForm(
                                               bridge: widget.bridge))),
                         ]),
-                        if (section == 6)
+                        if (!ClientPlatform.isBrowserWeb && section == 6)
                           RemoteToolsForm(
                               bridge: widget.bridge,
                               onChanged: widget.onToolsChanged)

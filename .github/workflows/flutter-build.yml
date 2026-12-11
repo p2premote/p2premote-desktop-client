@@ -131,7 +131,7 @@ jobs:
           if-no-files-found: error
 
   linux-gui-amd64:
-    name: Linux GUI x86_64 DEB (Debian 10 / GCC 8.3 / glibc 2.28)
+    name: Linux GUI x86_64 DEB + RPM (Debian 10 / GCC 8.3 / glibc 2.28)
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -194,7 +194,7 @@ jobs:
             docker save -o /tmp/p2premote-linux-compile-image.tar "$COMPILE_IMAGE"
           fi
 
-      - name: Build Linux GUI x86_64 bundle and DEB inside Debian 10 (GCC 8.3 / glibc 2.28)
+      - name: Build Linux GUI x86_64 bundle, DEB and RPM inside Debian 10 (GCC 8.3 / glibc 2.28)
         run: |
           flutter_root="$(dirname "$(dirname "$(command -v flutter)")")"
           pub_cache="${PUB_CACHE:-$HOME/.pub-cache}"
@@ -229,6 +229,11 @@ jobs:
               cargo +1.77.2 test -p p2premote-flutter --lib --target-dir flutter_client/build/native/linux
               bash flutter_client/build-linux.sh
               bash flutter_client/build-deb.sh
+              bash flutter_client/build-rpm.sh
+              rpm_pkg="$(ls flutter_client/build/p2premote-*-1.x86_64.rpm)"
+              rpm -qip "$rpm_pkg"
+              rpm -qpR "$rpm_pkg"
+              rpm -qpl "$rpm_pkg" | grep -q "libayatana-appindicator3.so.1"
             '
 
       - name: Verify DEB metadata and Debian 10 ABI ceiling (GLIBC <= 2.28, GLIBCXX <= 3.4.25)
@@ -262,15 +267,17 @@ jobs:
                       raise SystemExit(f'{rel} requires GLIBCXX_{top_cxx} > 3.4.25')
           PY
 
-      - name: Upload Linux GUI DEB
+      - name: Upload Linux GUI x86_64 DEB and RPM
         uses: actions/upload-artifact@v4
         with:
           name: flutter-linux-amd64
-          path: flutter_client/build/p2premote_*_amd64.deb
+          path: |
+            flutter_client/build/p2premote_*_amd64.deb
+            flutter_client/build/p2premote-*-1.x86_64.rpm
           if-no-files-found: error
 
   linux-gui-arm64:
-    name: Linux GUI ARM64 DEB (Debian 10 / GCC 8.3 / glibc 2.28)
+    name: Linux GUI ARM64 DEB + RPM (Debian 10 / GCC 8.3 / glibc 2.28)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     env:
@@ -372,6 +379,11 @@ jobs:
               (cd flutter_client && "$FLUTTER" pub get)
               bash flutter_client/build-linux.sh
               bash flutter_client/build-deb.sh
+              bash flutter_client/build-rpm.sh
+              rpm_pkg="$(ls flutter_client/build/p2premote-*-1.aarch64.rpm)"
+              rpm -qip "$rpm_pkg"
+              rpm -qpR "$rpm_pkg"
+              rpm -qpl "$rpm_pkg" | grep -q "libayatana-appindicator3.so.1"
             '
           deb="$(ls flutter_client/build/p2premote_*_arm64.deb)"
           dpkg-deb --info "$deb"
@@ -403,16 +415,14 @@ jobs:
               if glibcxx and glibcxx[-1] > (3, 4, 25):
                   raise SystemExit(f'{rel} requires GLIBCXX_{top_cxx} > 3.4.25')
           PY
-          version="$(awk '/^version:/ {split($2, parts, "+"); print parts[1]}' flutter_client/pubspec.yaml)"
-          tar -C "flutter_client/build/linux/arm64/release" -czf "flutter_client/build/p2premote-${version}-linux-arm64-bundle.tar.gz" bundle
 
-      - name: Upload Linux GUI ARM64 DEB and bundle
+      - name: Upload Linux GUI ARM64 DEB and RPM
         uses: actions/upload-artifact@v4
         with:
           name: flutter-linux-arm64
           path: |
             flutter_client/build/p2premote_*_arm64.deb
-            flutter_client/build/p2premote-*-linux-arm64-bundle.tar.gz
+            flutter_client/build/p2premote-*-1.aarch64.rpm
           if-no-files-found: error
 
   linux-headless-x86_64:
@@ -480,6 +490,16 @@ jobs:
       - name: Save compile image for next run
         if: steps.compile-image.outputs.cache-hit != 'true'
         run: docker save -o /tmp/p2premote-linux-compile-image.tar "$COMPILE_IMAGE"
+
+      - name: Verify x86_64 headless artifacts (DEB, RPM, tar.gz, Docker tar)
+        run: |
+          ls -lh artifacts/linux-headless/ artifacts/linux-docker/
+          deb="$(ls artifacts/linux-headless/p2premote-headless_*_amd64.deb)"
+          rpm_pkg="$(ls artifacts/linux-headless/p2premote-headless-*.x86_64.rpm)"
+          tar_pkg="$(ls artifacts/linux-headless/p2premote-headless_*_x86_64-linux-gnu.tar.gz)"
+          docker_tar="$(ls artifacts/linux-docker/p2premote-headless-docker_*_x86_64-linux-gnu.tar)"
+          test -f "$deb" && test -f "$rpm_pkg" && test -f "$tar_pkg" && test -f "$docker_tar"
+          dpkg-deb --info "$deb" | grep -q "Conflicts: p2premote"
 
       - name: Upload Linux headless x86_64 artifacts
         uses: actions/upload-artifact@v4
@@ -609,6 +629,16 @@ jobs:
             echo "::error::ARM64 Docker container exited during the native smoke test"
             exit 1
           fi
+
+      - name: Verify ARM64 headless artifacts (DEB, RPM, tar.gz, Docker tar)
+        run: |
+          ls -lh artifacts/linux-headless/ artifacts/linux-docker/
+          deb="$(ls artifacts/linux-headless/p2premote-headless_*_arm64.deb)"
+          rpm_pkg="$(ls artifacts/linux-headless/p2premote-headless-*.aarch64.rpm)"
+          tar_pkg="$(ls artifacts/linux-headless/p2premote-headless_*_aarch64-linux-gnu.tar.gz)"
+          docker_tar="$(ls artifacts/linux-docker/p2premote-headless-docker_*_aarch64-linux-gnu.tar)"
+          test -f "$deb" && test -f "$rpm_pkg" && test -f "$tar_pkg" && test -f "$docker_tar"
+          dpkg-deb --info "$deb" | grep -q "Conflicts: p2premote"
 
       - name: Upload ARM64 headless artifacts
         uses: actions/upload-artifact@v4

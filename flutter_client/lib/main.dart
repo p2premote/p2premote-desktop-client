@@ -1334,6 +1334,13 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
     if (!ClientPlatform.isBrowserWeb &&
         desktopComp is Map &&
         desktopComp['installed'] == false) {
+      if (desktopComp['supported'] == false) {
+        final reason = desktopComp['unsupported_reason']?.toString().trim();
+        _showSnack(reason != null && reason.isNotEmpty
+            ? reason
+            : context.tr('当前平台暂不支持自动下载 RustDeskTiny，请在「设置 → 远程控制工具」中配置外置工具'));
+        return;
+      }
       final installedNow = await showClientDialog<bool>(
         context: context,
         barrierDismissible: false,
