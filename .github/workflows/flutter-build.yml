@@ -223,8 +223,7 @@ jobs:
               apt-get -o Acquire::ForceIPv4=true update
               apt-get -o Acquire::ForceIPv4=true install -y --no-install-recommends \
                 clang ninja-build libgtk-3-dev libayatana-appindicator3-dev liblzma-dev \
-                dpkg-dev binutils unzip python3 \
-                libpulse0 libxcb-randr0 libgstreamer1.0-0 libgstreamer-plugins-base1.0-0
+                dpkg-dev binutils unzip python3
               trap '\''chown -R "$HOST_UID:$HOST_GID" flutter_client/build flutter_client/.dart_tool src-tauri/resources "$PUB_CACHE" || true'\'' EXIT
               (cd flutter_client && "$FLUTTER" pub get)
               cargo +1.77.2 test -p p2premote-flutter --lib --target-dir flutter_client/build/native/linux
@@ -271,7 +270,7 @@ jobs:
           if-no-files-found: error
 
   linux-gui-arm64:
-    name: Linux GUI ARM64 bundle (Debian 10 / GCC 8.3 / glibc 2.28)
+    name: Linux GUI ARM64 DEB (Debian 10 / GCC 8.3 / glibc 2.28)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     env:
@@ -372,7 +371,10 @@ jobs:
               trap '\''chown -R "$HOST_UID:$HOST_GID" flutter_client/build flutter_client/.dart_tool src-tauri/resources "$PUB_CACHE" || true'\'' EXIT
               (cd flutter_client && "$FLUTTER" pub get)
               bash flutter_client/build-linux.sh
+              bash flutter_client/build-deb.sh
             '
+          deb="$(ls flutter_client/build/p2premote_*_arm64.deb)"
+          dpkg-deb --info "$deb"
           bundle="flutter_client/build/linux/arm64/release/bundle"
           for f in p2premote_client libp2premote_flutter.so lib/libapp.so lib/libflutter_linux_gtk.so resources/p2premote-service resources/p2premote-cli resources/p2premote-notifier resources/wg resources/wireguard-go; do
             readelf -h "$bundle/$f" | grep -q 'Machine:.*AArch64'
@@ -404,11 +406,13 @@ jobs:
           version="$(awk '/^version:/ {split($2, parts, "+"); print parts[1]}' flutter_client/pubspec.yaml)"
           tar -C "flutter_client/build/linux/arm64/release" -czf "flutter_client/build/p2premote-${version}-linux-arm64-bundle.tar.gz" bundle
 
-      - name: Upload Linux GUI ARM64 bundle
+      - name: Upload Linux GUI ARM64 DEB and bundle
         uses: actions/upload-artifact@v4
         with:
-          name: flutter-linux-arm64-bundle
-          path: flutter_client/build/p2premote-*-linux-arm64-bundle.tar.gz
+          name: flutter-linux-arm64
+          path: |
+            flutter_client/build/p2premote_*_arm64.deb
+            flutter_client/build/p2premote-*-linux-arm64-bundle.tar.gz
           if-no-files-found: error
 
   linux-headless-x86_64:

@@ -53,6 +53,7 @@ use tracing::{debug, error, info, warn};
 
 mod active_jobs;
 mod auto_keep_runtime;
+pub(crate) mod desktop_component;
 mod desktop_engine;
 mod ipc;
 mod p2p_signal;
@@ -541,6 +542,7 @@ pub async fn run_service_foreground() -> Result<()> {
     let shared = Arc::new(Mutex::new(SharedRuntimeState {
         status: RuntimeStatus {
             service_session_id: uuid::Uuid::new_v4().to_string(),
+            desktop_component: Some(desktop_component::probe_status()),
             ..Default::default()
         },
         status_tx: Some(status_tx),

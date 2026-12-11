@@ -3372,8 +3372,10 @@ name = "p2premote-flutter"
 version = "0.1.0"
 dependencies = [
  "p2premote-core",
+ "serde",
  "serde_json",
  "tokio",
+ "uuid",
  "winreg",
 ]
 

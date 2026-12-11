@@ -7,14 +7,23 @@ import 'client_style.dart';
 import 'localization.dart';
 import 'service_access_form.dart';
 import 'log_export_form.dart';
+import 'remote_tools_form.dart';
 import 'desktop_titlebar.dart';
 import 'ui_preferences.dart';
 import 'package:flutter/services.dart';
 
 class SettingsForm extends StatefulWidget {
-  const SettingsForm({super.key, required this.bridge, this.loggedIn = false});
+  const SettingsForm({
+    super.key,
+    required this.bridge,
+    this.loggedIn = false,
+    this.initialSection = 0,
+    this.onToolsChanged,
+  });
   final ClientBridge bridge;
   final bool loggedIn;
+  final int initialSection;
+  final VoidCallback? onToolsChanged;
   @override
   State<SettingsForm> createState() => _SettingsFormState();
 }
@@ -53,6 +62,7 @@ class _SettingsFormState extends State<SettingsForm> {
   @override
   void initState() {
     super.initState();
+    section = widget.initialSection;
     load();
   }
 
@@ -669,7 +679,8 @@ class _SettingsFormState extends State<SettingsForm> {
       3: '安全',
       if (widget.loggedIn) 4: '账户与产品',
       5: '关于与支持',
-      if (ClientPlatform.isBrowserWeb) 6: 'Web 管理',
+      6: '远程控制工具',
+      if (ClientPlatform.isBrowserWeb) 7: 'Web 管理',
     };
     return PopScope(
         canPop: false,
@@ -710,7 +721,8 @@ class _SettingsFormState extends State<SettingsForm> {
                         children: [
                       SizedBox(
                           width: 144,
-                          child: Column(children: [
+                          child: SingleChildScrollView(
+                              child: Column(children: [
                             for (final entry in groups.entries)
                               SizedBox(
                                   width: double.infinity,
@@ -739,7 +751,7 @@ class _SettingsFormState extends State<SettingsForm> {
                                       child: Padding(
                                           padding: const EdgeInsets.symmetric(vertical: 8),
                                           child: Text(context.tr(entry.value)))))
-                          ])),
+                          ]))),
                       const SizedBox(width: 16),
                       const VerticalDivider(),
                       const SizedBox(width: 24),
@@ -940,6 +952,12 @@ class _SettingsFormState extends State<SettingsForm> {
                                           builder: (_) => LogExportForm(
                                               bridge: widget.bridge))),
                         ]),
+                        if (section == 6)
+                          RemoteToolsForm(
+                              bridge: widget.bridge,
+                              onChanged: widget.onToolsChanged)
+                        else
+                          const SizedBox.shrink(),
                         if (ClientPlatform.isBrowserWeb)
                           scrollSection([const WebAdminSettings()]),
                       ])),

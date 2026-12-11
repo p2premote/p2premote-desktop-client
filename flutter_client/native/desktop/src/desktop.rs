@@ -46,28 +46,10 @@ pub fn launch(
 }
 
 fn executable() -> Result<PathBuf, String> {
-    #[cfg(target_os = "linux")]
-    let candidates = vec![PathBuf::from(
-        p2premote_core::device::LINUX_RUSTDESK_TINY_EXECUTABLE,
-    )];
-    #[cfg(any(windows, target_os = "macos"))]
-    let directory = std::env::current_exe()
-        .map_err(|error| error.to_string())?
-        .parent()
-        .ok_or_else(|| "无法定位应用目录".to_owned())?
-        .to_path_buf();
-    #[cfg(windows)]
-    let candidates = vec![
-        directory.join("resources/RustDeskTiny/RustDeskTiny.exe"),
-        directory.join("resources/RustDeskTiny/RustDeskTinyLegacy.exe"),
-    ];
-    #[cfg(target_os = "macos")]
-    let candidates =
-        vec![directory.join("../Resources/resources/RustDeskTiny.app/Contents/MacOS/RustDeskTiny")];
-    candidates
-        .into_iter()
-        .find(|path| path.is_file())
-        .ok_or_else(|| "安装包中缺少 RustDeskTiny".into())
+    if let Some(found) = p2premote_core::device::rustdesk_tiny_executable_path() {
+        return Ok(found);
+    }
+    Err("尚未安装 RustDeskTiny 组件，请在界面中点击下载安装".into())
 }
 
 pub fn launch_windows_rdp(address: &str) -> Result<(), String> {

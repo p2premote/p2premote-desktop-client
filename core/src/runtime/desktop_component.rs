@@ -1,0 +1,1022 @@
+//! 按需下载与托管 RustDeskTiny 远程桌面组件。
+//!
+//! 职责边界：
+//! - 运行在特权后台服务 `p2premote-service` 内（Windows SYSTEM / Linux root / macOS root LaunchDaemon），
+//!   让用户点击安装或卸载时无需二次提权；
+//! - 仅负责官方钉版 `RustDeskTiny` 的清单解析、HTTPS 流式下载、SHA-256 校验、平台静默安装/卸载与能力刷新；
+//! - 不负责拉起用户自定义外置程序（外置工具由桌面用户态 `p2premote_flutter` 独立管理与启动）。
+
+use super::status::update_status;
+use super::SharedRuntimeState;
+use crate::config::{atomic_write_json, install_data_dir, load_machine_config};
+#[cfg(windows)]
+use crate::config::install_root_dir;
+use crate::control::DesktopComponentStatus;
+use crate::device::{register_current_device_auto, rustdesk_tiny_executable_path};
+use anyhow::{anyhow, Context, Result};
+use once_cell::sync::Lazy;
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::io::AsyncWriteExt;
+use tracing::{info, warn};
+
+const COMPONENT_STATE_FILE: &str = "desktop-component.json";
+const DOWNLOAD_PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
+
+static ACTIVE_TASK: Lazy<Mutex<Option<ActiveComponentTask>>> = Lazy::new(|| Mutex::new(None));
+
+struct ActiveComponentTask {
+    cancel: Arc<AtomicBool>,
+    can_cancel: Arc<AtomicBool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ComponentArtifact {
+    pub version: String,
+    pub filename: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+    pub urls: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct InstalledComponentRecord {
+    installed_version: String,
+    target: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct ComponentManifestFile {
+    #[serde(default)]
+    rustdesk_tiny: HashMap<String, ComponentArtifact>,
+}
+
+/// 返回当前主机对应的 RustDeskTiny 目标标识。
+pub fn current_component_target() -> &'static str {
+    #[cfg(windows)]
+    {
+        if option_env!("P2PREMOTE_RELEASE_TARGET") == Some("windows-win7-x64") {
+            return "windows-win7-x64";
+        }
+        if std::env::var("P2PREMOTE_RELEASE_TARGET")
+            .ok()
+            .as_deref()
+            == Some("windows-win7-x64")
+        {
+            return "windows-win7-x64";
+        }
+        "windows-x64"
+    }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        "linux-amd64"
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        "linux-arm64"
+    }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        "macos-aarch64"
+    }
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    {
+        "macos-x86_64"
+    }
+    #[cfg(not(any(
+        windows,
+        all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")),
+        all(target_os = "macos", any(target_arch = "x86_64", target_arch = "aarch64"))
+    )))]
+    {
+        "unsupported"
+    }
+}
+
+/// 默认内置钉版清单（与 scripts/rustdesktiny-artifacts.env 保持同源）。
+pub fn default_manifest() -> HashMap<String, ComponentArtifact> {
+    let mut map = HashMap::new();
+    let mirror_base = std::env::var("P2PREMOTE_COMPONENT_MIRROR_BASE")
+        .ok()
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty());
+
+    let build_urls = |mirror_rel: &str, github_url: &str| -> Vec<String> {
+        let mut urls = Vec::new();
+        if let Some(base) = &mirror_base {
+            urls.push(format!("{base}/{mirror_rel}"));
+        }
+        urls.push(github_url.to_string());
+        urls
+    };
+
+    map.insert(
+        "windows-x64".to_string(),
+        ComponentArtifact {
+            version: "1.5.1".to_string(),
+            filename: "RustDeskTiny-install.exe".to_string(),
+            size_bytes: 23_799_296,
+            sha256: "58ec1fc928c52b26473a2e7df14c7c0250edcfa754c3138142330065f2d46a71".to_string(),
+            urls: build_urls(
+                "rustdesktiny/1.5.1/RustDeskTiny-install.exe",
+                "https://github.com/p2premote/rustdeskTiny/releases/download/1.5.1/RustDeskTiny-install.exe",
+            ),
+        },
+    );
+    map.insert(
+        "windows-win7-x64".to_string(),
+        ComponentArtifact {
+            version: "1.3.7".to_string(),
+            filename: "RustDeskTinyLegacy-install.exe".to_string(),
+            size_bytes: 20_138_496,
+            sha256: "985c013d23700ffd4c0dde9efbfae169bd6cfa97116ef8b2e6224950929155a7".to_string(),
+            urls: build_urls(
+                "rustdesktiny-legacy/1.3.7/RustDeskTinyLegacy-install.exe",
+                "https://github.com/p2premote/RustDeskTinyLegacy/releases/download/1.3.7/RustDeskTinyLegacy-install.exe",
+            ),
+        },
+    );
+    map.insert(
+        "linux-amd64".to_string(),
+        ComponentArtifact {
+            version: "1.5.2".to_string(),
+            filename: "RustDeskTiny-1.5.1.deb".to_string(),
+            size_bytes: 23_272_836,
+            sha256: "e9e615d4d8c3576d3ba10e41701ca98ba7ecd2d341bf8307407856526efa8e8a".to_string(),
+            urls: build_urls(
+                "rustdesktiny/1.5.2/RustDeskTiny-1.5.1.deb",
+                "https://github.com/p2premote/rustdeskTiny/releases/download/1.5.2/RustDeskTiny-1.5.1.deb",
+            ),
+        },
+    );
+    map.insert(
+        "macos-x86_64".to_string(),
+        ComponentArtifact {
+            version: "1.5.2".to_string(),
+            filename: "RustDeskTiny-macos-x86_64.zip".to_string(),
+            size_bytes: 34_665_868,
+            sha256: "8d7ca5d017dd502bd091621ceba93adb733da8ebe4143d41ba84ed1a73f21b56".to_string(),
+            urls: build_urls(
+                "rustdesktiny/1.5.2/RustDeskTiny-macos-x86_64.zip",
+                "https://github.com/p2premote/rustdeskTiny/releases/download/1.5.2/RustDeskTiny-macos-x86_64.zip",
+            ),
+        },
+    );
+    map.insert(
+        "macos-aarch64".to_string(),
+        ComponentArtifact {
+            version: "1.5.2".to_string(),
+            filename: "RustDeskTiny-macos-aarch64.zip".to_string(),
+            size_bytes: 27_965_999,
+            sha256: "f761914da30ba17d63139f4b92cb77d813f77bf4a2793a8d14bcaba396384eed".to_string(),
+            urls: build_urls(
+                "rustdesktiny/1.5.2/RustDeskTiny-macos-aarch64.zip",
+                "https://github.com/p2premote/rustdeskTiny/releases/download/1.5.2/RustDeskTiny-macos-aarch64.zip",
+            ),
+        },
+    );
+    map
+}
+
+/// 加载生效的组件清单（支持通过环境变量 P2PREMOTE_COMPONENT_MANIFEST_FILE 覆盖，便于内网镜像或测试）。
+pub fn resolve_artifact(target: &str) -> Option<ComponentArtifact> {
+    if let Ok(path) = std::env::var("P2PREMOTE_COMPONENT_MANIFEST_FILE") {
+        if let Ok(raw) = std::fs::read_to_string(&path) {
+            if let Ok(parsed) = serde_json::from_str::<ComponentManifestFile>(&raw) {
+                if let Some(entry) = parsed.rustdesk_tiny.get(target) {
+                    return Some(entry.clone());
+                }
+            }
+        }
+    }
+    default_manifest().remove(target)
+}
+
+fn component_record_path() -> PathBuf {
+    install_data_dir().join(COMPONENT_STATE_FILE)
+}
+
+fn read_installed_record() -> Option<InstalledComponentRecord> {
+    let raw = std::fs::read_to_string(component_record_path()).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+fn write_installed_record(version: &str, target: &str) -> Result<()> {
+    let record = InstalledComponentRecord {
+        installed_version: version.to_string(),
+        target: target.to_string(),
+    };
+    atomic_write_json(&component_record_path(), &record)
+}
+
+fn remove_installed_record() {
+    let _ = std::fs::remove_file(component_record_path());
+}
+
+#[cfg(target_os = "linux")]
+fn check_linux_glibc_floor() -> Option<String> {
+    let output = Command::new("ldd").arg("--version").output().ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let first = text.lines().next()?;
+    let version = first.split_whitespace().last()?;
+    let mut parts = version.split('.');
+    let major: u32 = parts.next()?.parse().ok()?;
+    let minor: u32 = parts.next()?.parse().ok()?;
+    if (major, minor) < (2, 28) {
+        return Some(format!(
+            "当前系统 glibc {major}.{minor} 低于 2.28，无法运行官方 RustDeskTiny，请在外置工具中自行配置远程桌面"
+        ));
+    }
+    None
+}
+
+#[cfg(not(target_os = "linux"))]
+fn check_linux_glibc_floor() -> Option<String> {
+    None
+}
+
+/// 探测本机 RustDeskTiny 后台服务运行状态。
+fn probe_service_running() -> bool {
+    #[cfg(windows)]
+    {
+        for name in ["RustDeskTiny", "RustDeskTinyLegacy"] {
+            if let Ok(output) = Command::new("sc").args(["query", name]).output() {
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                if stdout.contains("RUNNING") {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Command::new("systemctl")
+            .args(["is-active", "--quiet", "rustdesktiny.service"])
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("/bin/launchctl")
+            .args(["print", "system/com.carriez.RustDeskTiny_service"])
+            .output()
+            .map(|output| output.status.success())
+            .unwrap_or(false)
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        false
+    }
+}
+
+/// 探测当前主机 RustDeskTiny 组件的实时状态。
+pub fn probe_status() -> DesktopComponentStatus {
+    let target = current_component_target().to_string();
+    let artifact = resolve_artifact(&target);
+    let executable = rustdesk_tiny_executable_path();
+    let installed = executable.is_some();
+    let service_running = if installed {
+        probe_service_running()
+    } else {
+        false
+    };
+    let record = read_installed_record();
+    let installed_version = if installed {
+        record
+            .as_ref()
+            .map(|r| r.installed_version.clone())
+            .or_else(|| artifact.as_ref().map(|a| a.version.clone()))
+    } else {
+        None
+    };
+
+    let glibc_block = check_linux_glibc_floor();
+    let (supported, unsupported_reason) = if let Some(reason) = glibc_block {
+        (false, Some(reason))
+    } else if artifact.is_some() {
+        (true, None)
+    } else if target == "linux-arm64" {
+        (
+            false,
+            Some("Linux ARM64 暂未发布官方 RustDeskTiny 产物，请在外置工具中自行配置".to_string()),
+        )
+    } else {
+        (false, Some("当前平台暂不支持自动下载 RustDeskTiny".to_string()))
+    };
+
+    let target_version = artifact.as_ref().map(|a| a.version.clone());
+    let update_available = match (&installed_version, &target_version) {
+        (Some(cur), Some(tgt)) => cur != tgt,
+        _ => false,
+    };
+
+    DesktopComponentStatus {
+        supported,
+        unsupported_reason,
+        installed,
+        service_running,
+        executable_path: executable.map(|p| p.to_string_lossy().into_owned()),
+        target,
+        installed_version,
+        target_version,
+        size_bytes: artifact.as_ref().map(|a| a.size_bytes),
+        update_available,
+        state: if installed {
+            "installed".to_string()
+        } else {
+            "not_installed".to_string()
+        },
+        downloaded_bytes: 0,
+        total_bytes: artifact.as_ref().map(|a| a.size_bytes),
+        error: None,
+    }
+}
+
+fn set_component_status(
+    shared: &Arc<Mutex<SharedRuntimeState>>,
+    status: DesktopComponentStatus,
+) {
+    update_status(shared, |runtime_status| {
+        runtime_status.desktop_component = Some(status);
+    });
+}
+
+/// 查询最新状态（若当前正在下载/安装/卸载，保留进行中的进度快照）。
+pub fn current_or_probe_status(shared: &Arc<Mutex<SharedRuntimeState>>) -> DesktopComponentStatus {
+    let active = ACTIVE_TASK.lock().is_some();
+    if active {
+        if let Some(existing) = shared.lock().status.desktop_component.clone() {
+            return existing;
+        }
+    }
+    let fresh = probe_status();
+    set_component_status(shared, fresh.clone());
+    fresh
+}
+
+/// 启动异步下载、校验并安装 RustDeskTiny。
+pub fn start_install(shared: &Arc<Mutex<SharedRuntimeState>>) -> Result<DesktopComponentStatus> {
+    let mut guard = ACTIVE_TASK.lock();
+    if guard.is_some() {
+        let existing = shared
+            .lock()
+            .status
+            .desktop_component
+            .clone()
+            .unwrap_or_else(probe_status);
+        return Ok(existing);
+    }
+
+    let initial = probe_status();
+    if !initial.supported {
+        return Err(anyhow!(
+            "{}",
+            initial
+                .unsupported_reason
+                .unwrap_or_else(|| "当前平台不支持按需安装 RustDeskTiny".to_string())
+        ));
+    }
+    let artifact = resolve_artifact(&initial.target)
+        .ok_or_else(|| anyhow!("未找到目标 {} 的组件清单", initial.target))?;
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let can_cancel = Arc::new(AtomicBool::new(true));
+    *guard = Some(ActiveComponentTask {
+        cancel: cancel.clone(),
+        can_cancel: can_cancel.clone(),
+    });
+    drop(guard);
+
+    let mut starting = initial;
+    starting.state = "downloading".to_string();
+    starting.downloaded_bytes = 0;
+    starting.total_bytes = Some(artifact.size_bytes);
+    starting.error = None;
+    set_component_status(shared, starting.clone());
+
+    let shared_clone = Arc::clone(shared);
+    let target_name = starting.target.clone();
+    tokio::spawn(async move {
+        let outcome = run_install_pipeline(
+            &shared_clone,
+            &target_name,
+            &artifact,
+            &cancel,
+            &can_cancel,
+        )
+        .await;
+
+        ACTIVE_TASK.lock().take();
+
+        match outcome {
+            Ok(()) => {
+                if let Err(err) = write_installed_record(&artifact.version, &target_name) {
+                    warn!(error = %err, "[DesktopComponent] failed to persist installed version record");
+                }
+                let mut done = probe_status();
+                done.state = if done.installed {
+                    "installed".to_string()
+                } else {
+                    "failed".to_string()
+                };
+                if !done.installed {
+                    done.error = Some("安装程序已结束，但未检测到 RustDeskTiny 可执行文件".to_string());
+                }
+                set_component_status(&shared_clone, done);
+                refresh_device_capabilities(&shared_clone).await;
+            }
+            Err(err) => {
+                let cancelled = cancel.load(Ordering::Relaxed);
+                let mut next = probe_status();
+                if cancelled {
+                    info!("[DesktopComponent] install cancelled by user");
+                } else {
+                    warn!(error = %err, "[DesktopComponent] install failed");
+                    next.state = "failed".to_string();
+                    next.error = Some(err.to_string());
+                }
+                set_component_status(&shared_clone, next);
+            }
+        }
+    });
+
+    Ok(starting)
+}
+
+/// 取消正在进行的下载任务（若已进入静默安装阶段则不可中断）。
+pub fn cancel_install(shared: &Arc<Mutex<SharedRuntimeState>>) -> Result<DesktopComponentStatus> {
+    let guard = ACTIVE_TASK.lock();
+    let Some(task) = guard.as_ref() else {
+        return Ok(current_or_probe_status(shared));
+    };
+    if !task.can_cancel.load(Ordering::Relaxed) {
+        return Err(anyhow!("组件正在安装中，请等待安装完成"));
+    }
+    task.cancel.store(true, Ordering::Relaxed);
+    drop(guard);
+    Ok(shared
+        .lock()
+        .status
+        .desktop_component
+        .clone()
+        .unwrap_or_else(probe_status))
+}
+
+/// 卸载已安装的 RustDeskTiny 组件并刷新设备能力。
+pub async fn uninstall(shared: &Arc<Mutex<SharedRuntimeState>>) -> Result<DesktopComponentStatus> {
+    {
+        let mut guard = ACTIVE_TASK.lock();
+        if guard.is_some() {
+            return Err(anyhow!("组件任务正在执行中，请稍后再试"));
+        }
+        *guard = Some(ActiveComponentTask {
+            cancel: Arc::new(AtomicBool::new(false)),
+            can_cancel: Arc::new(AtomicBool::new(false)),
+        });
+    }
+
+    let mut updating = probe_status();
+    updating.state = "uninstalling".to_string();
+    updating.error = None;
+    set_component_status(shared, updating);
+
+    let result = tokio::task::spawn_blocking(uninstall_platform_component)
+        .await
+        .map_err(|e| anyhow!("卸载任务异常中断：{e}"))
+        .and_then(|inner| inner);
+
+    ACTIVE_TASK.lock().take();
+
+    match result {
+        Ok(()) => {
+            remove_installed_record();
+            let fresh = probe_status();
+            set_component_status(shared, fresh.clone());
+            refresh_device_capabilities(shared).await;
+            Ok(fresh)
+        }
+        Err(err) => {
+            let mut failed = probe_status();
+            failed.state = "failed".to_string();
+            failed.error = Some(err.to_string());
+            set_component_status(shared, failed);
+            Err(err)
+        }
+    }
+}
+
+async fn run_install_pipeline(
+    shared: &Arc<Mutex<SharedRuntimeState>>,
+    target: &str,
+    artifact: &ComponentArtifact,
+    cancel: &Arc<AtomicBool>,
+    can_cancel: &Arc<AtomicBool>,
+) -> Result<()> {
+    if artifact.urls.is_empty() {
+        return Err(anyhow!("组件清单未配置可用下载地址"));
+    }
+    let downloads_dir = install_data_dir().join("downloads");
+    std::fs::create_dir_all(&downloads_dir)
+        .with_context(|| format!("创建下载目录失败: {}", downloads_dir.display()))?;
+    let partial_path = downloads_dir.join(format!("{}.partial", artifact.filename));
+    let verified_path = downloads_dir.join(&artifact.filename);
+
+    let mut last_error: Option<anyhow::Error> = None;
+    let mut downloaded = false;
+    for url in &artifact.urls {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = std::fs::remove_file(&partial_path);
+            return Err(anyhow!("cancelled"));
+        }
+        if !url.starts_with("https://") && !url.starts_with("http://127.0.0.1") && !url.starts_with("http://localhost") {
+            last_error = Some(anyhow!("拒绝非 HTTPS 下载地址: {url}"));
+            continue;
+        }
+        info!(url, target, "[DesktopComponent] downloading RustDeskTiny");
+        match download_and_verify(shared, url, &partial_path, artifact, cancel).await {
+            Ok(()) => {
+                downloaded = true;
+                break;
+            }
+            Err(err) => {
+                let _ = std::fs::remove_file(&partial_path);
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(anyhow!("cancelled"));
+                }
+                warn!(url, error = %err, "[DesktopComponent] mirror download failed, trying next");
+                last_error = Some(err);
+            }
+        }
+    }
+    if !downloaded {
+        return Err(last_error.unwrap_or_else(|| anyhow!("下载 RustDeskTiny 失败")));
+    }
+
+    if verified_path.exists() {
+        let _ = std::fs::remove_file(&verified_path);
+    }
+    std::fs::rename(&partial_path, &verified_path)
+        .with_context(|| format!("重命名下载文件失败: {}", verified_path.display()))?;
+
+    can_cancel.store(false, Ordering::Relaxed);
+    update_status(shared, |status| {
+        if let Some(comp) = status.desktop_component.as_mut() {
+            comp.state = "installing".to_string();
+        }
+    });
+
+    let install_file = verified_path.clone();
+    let target_owned = target.to_string();
+    let install_result = tokio::task::spawn_blocking(move || {
+        install_platform_package(&target_owned, &install_file)
+    })
+    .await
+    .map_err(|e| anyhow!("安装任务异常中断：{e}"))
+    .and_then(|inner| inner);
+
+    let _ = std::fs::remove_file(&verified_path);
+    install_result
+}
+
+async fn download_and_verify(
+    shared: &Arc<Mutex<SharedRuntimeState>>,
+    url: &str,
+    partial_path: &Path,
+    artifact: &ComponentArtifact,
+    cancel: &Arc<AtomicBool>,
+) -> Result<()> {
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(20))
+        .timeout(Duration::from_secs(600))
+        .build()
+        .context("创建 HTTP 客户端失败")?;
+
+    let mut response = client
+        .get(url)
+        .send()
+        .await
+        .with_context(|| format!("请求下载地址失败: {url}"))?;
+    if !response.status().is_success() {
+        return Err(anyhow!("下载服务器返回异常状态码: {}", response.status()));
+    }
+
+    let total_bytes = response.content_length().or(Some(artifact.size_bytes));
+    let mut file = tokio::fs::File::create(partial_path)
+        .await
+        .with_context(|| format!("创建临时文件失败: {}", partial_path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut downloaded: u64 = 0;
+    let mut last_emit = Instant::now() - DOWNLOAD_PROGRESS_INTERVAL;
+
+    while let Some(chunk) = response.chunk().await.context("读取下载数据流失败")? {
+        if cancel.load(Ordering::Relaxed) {
+            drop(file);
+            return Err(anyhow!("cancelled"));
+        }
+        file.write_all(&chunk).await.context("写入临时文件失败")?;
+        hasher.update(&chunk);
+        downloaded += chunk.len() as u64;
+        if last_emit.elapsed() >= DOWNLOAD_PROGRESS_INTERVAL {
+            last_emit = Instant::now();
+            update_status(shared, |status| {
+                if let Some(comp) = status.desktop_component.as_mut() {
+                    comp.state = "downloading".to_string();
+                    comp.downloaded_bytes = downloaded;
+                    comp.total_bytes = total_bytes;
+                }
+            });
+        }
+    }
+    file.flush().await.context("刷新下载文件失败")?;
+    drop(file);
+
+    update_status(shared, |status| {
+        if let Some(comp) = status.desktop_component.as_mut() {
+            comp.state = "verifying".to_string();
+            comp.downloaded_bytes = downloaded;
+            comp.total_bytes = total_bytes;
+        }
+    });
+
+    let actual_hex = format!("{:x}", hasher.finalize());
+    verify_sha256(&actual_hex, &artifact.sha256)?;
+    Ok(())
+}
+
+pub fn verify_sha256(actual_hex: &str, expected_hex: &str) -> Result<()> {
+    if actual_hex.eq_ignore_ascii_case(expected_hex.trim()) {
+        Ok(())
+    } else {
+        Err(anyhow!(
+            "组件 SHA-256 校验失败：期望 {}，实际 {}",
+            expected_hex.trim(),
+            actual_hex
+        ))
+    }
+}
+
+async fn refresh_device_capabilities(shared: &Arc<Mutex<SharedRuntimeState>>) {
+    let logged_in = shared.lock().status.logged_in;
+    if !logged_in {
+        return;
+    }
+    let mut config = match load_machine_config() {
+        Ok(cfg) => cfg,
+        Err(_) => return,
+    };
+    if let Err(err) = register_current_device_auto(&mut config).await {
+        warn!(error = %err, "[DesktopComponent] failed to refresh device capabilities after component change");
+    }
+}
+
+#[cfg(windows)]
+fn install_platform_package(_target: &str, installer_path: &Path) -> Result<()> {
+    let install_dir = install_root_dir().join("resources").join("RustDeskTiny");
+    std::fs::create_dir_all(&install_dir)
+        .with_context(|| format!("创建组件目录失败: {}", install_dir.display()))?;
+    let output = Command::new(installer_path)
+        .args(["--silent-install", "--install-dir"])
+        .arg(&install_dir)
+        .output()
+        .with_context(|| format!("执行安装程序失败: {}", installer_path.display()))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        return Err(anyhow!(
+            "RustDeskTiny 安装失败 (exit {:?}): {} {}",
+            output.status.code(),
+            stderr.trim(),
+            stdout.trim()
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn uninstall_platform_component() -> Result<()> {
+    for service in ["RustDeskTiny", "RustDeskTinyLegacy"] {
+        let _ = Command::new("sc").args(["stop", service]).output();
+        let _ = Command::new("sc").args(["delete", service]).output();
+    }
+    for exe in ["RustDeskTiny.exe", "RustDeskTinyLegacy.exe"] {
+        let _ = Command::new("taskkill").args(["/F", "/IM", exe, "/T"]).output();
+    }
+    let install_dir = install_root_dir().join("resources").join("RustDeskTiny");
+    if install_dir.exists() {
+        std::fs::remove_dir_all(&install_dir)
+            .with_context(|| format!("删除组件目录失败: {}", install_dir.display()))?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn install_platform_package(_target: &str, deb_path: &Path) -> Result<()> {
+    let output = if Command::new("apt-get").arg("--version").output().is_ok() {
+        Command::new("apt-get")
+            .env("DEBIAN_FRONTEND", "noninteractive")
+            .args(["install", "-y", "--reinstall"])
+            .arg(deb_path)
+            .output()
+            .context("执行 apt-get 安装 RustDeskTiny DEB 失败")?
+    } else {
+        Command::new("dpkg")
+            .args(["-i"])
+            .arg(deb_path)
+            .output()
+            .context("执行 dpkg 安装 RustDeskTiny DEB 失败")?
+    };
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        return Err(anyhow!(
+            "Linux RustDeskTiny DEB 安装失败: {} {}",
+            stderr.trim(),
+            stdout.trim()
+        ));
+    }
+    let _ = std::fs::remove_file("/usr/bin/rustdesktiny");
+    let _ = std::os::unix::fs::symlink("/usr/share/rustdesktiny/rustdesktiny", "/usr/bin/rustdesktiny");
+    let unit_src = Path::new("/usr/share/rustdesktiny/files/systemd/rustdesk.service");
+    let unit_dst = Path::new("/lib/systemd/system/rustdesktiny.service");
+    if unit_src.is_file() {
+        if let Ok(content) = std::fs::read_to_string(unit_src) {
+            let patched = content.replace("pkill", "/usr/bin/pkill");
+            let _ = std::fs::write(unit_dst, patched);
+        }
+        let _ = Command::new("systemctl").arg("daemon-reload").status();
+        let _ = Command::new("systemctl")
+            .args(["enable", "--now", "rustdesktiny.service"])
+            .status();
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn uninstall_platform_component() -> Result<()> {
+    let _ = Command::new("systemctl")
+        .args(["disable", "--now", "rustdesktiny.service"])
+        .status();
+    let _ = std::fs::remove_file("/lib/systemd/system/rustdesktiny.service");
+    let _ = std::fs::remove_file("/usr/bin/rustdesktiny");
+    if Command::new("apt-get").arg("--version").output().is_ok() {
+        let _ = Command::new("apt-get")
+            .env("DEBIAN_FRONTEND", "noninteractive")
+            .args(["remove", "-y", "rustdesktiny"])
+            .output();
+    } else {
+        let _ = Command::new("dpkg").args(["-r", "rustdesktiny"]).output();
+    }
+    let _ = Command::new("systemctl").arg("daemon-reload").status();
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn install_platform_package(_target: &str, zip_path: &Path) -> Result<()> {
+    let stage = install_data_dir().join("downloads").join("rustdesktiny-stage");
+    let _ = std::fs::remove_dir_all(&stage);
+    std::fs::create_dir_all(&stage).context("创建 macOS 解压目录失败")?;
+
+    let unpack = Command::new("/usr/bin/ditto")
+        .args(["-x", "-k"])
+        .arg(zip_path)
+        .arg(&stage)
+        .output()
+        .context("解压 RustDeskTiny.app 失败")?;
+    if !unpack.status.success() {
+        let _ = std::fs::remove_dir_all(&stage);
+        return Err(anyhow!(
+            "ditto 解压失败: {}",
+            String::from_utf8_lossy(&unpack.stderr).trim()
+        ));
+    }
+
+    let extracted_app = stage.join("RustDeskTiny.app");
+    if !extracted_app.join("Contents/MacOS/RustDeskTiny").is_file()
+        || !extracted_app.join("Contents/MacOS/service").is_file()
+    {
+        let _ = std::fs::remove_dir_all(&stage);
+        return Err(anyhow!("解压后的 RustDeskTiny.app 缺少核心可执行文件"));
+    }
+
+    let target_app = Path::new("/Applications/RustDeskTiny.app");
+    let _ = Command::new("/bin/launchctl")
+        .args(["bootout", "system/com.carriez.RustDeskTiny_service"])
+        .output();
+    let _ = std::fs::remove_dir_all(target_app);
+    let copy = Command::new("/usr/bin/ditto")
+        .arg(&extracted_app)
+        .arg(target_app)
+        .output()
+        .context("安装 RustDeskTiny.app 到 /Applications 失败")?;
+    let _ = std::fs::remove_dir_all(&stage);
+    if !copy.status.success() {
+        return Err(anyhow!(
+            "拷贝 RustDeskTiny.app 失败: {}",
+            String::from_utf8_lossy(&copy.stderr).trim()
+        ));
+    }
+    let _ = Command::new("/usr/bin/xattr")
+        .args(["-dr", "com.apple.quarantine", "/Applications/RustDeskTiny.app"])
+        .output();
+
+    let daemon_plist = "/Library/LaunchDaemons/com.carriez.RustDeskTiny_service.plist";
+    let agent_plist = "/Library/LaunchAgents/com.carriez.RustDeskTiny_server.plist";
+    let daemon_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+    <dict>
+        <key>Label</key>
+        <string>com.carriez.RustDeskTiny_service</string>
+        <key>AssociatedBundleIdentifiers</key>
+        <string>top.p2premote.rustdesktiny</string>
+        <key>KeepAlive</key>
+        <true/>
+        <key>ThrottleInterval</key>
+        <integer>1</integer>
+        <key>ProgramArguments</key>
+        <array>
+            <string>/bin/sh</string>
+            <string>-c</string>
+            <string>/Applications/RustDeskTiny.app/Contents/MacOS/service</string>
+        </array>
+        <key>RunAtLoad</key>
+        <true/>
+        <key>WorkingDirectory</key>
+        <string>/Applications/RustDeskTiny.app/Contents/MacOS/</string>
+        <key>StandardErrorPath</key>
+        <string>/var/log/rustdesktiny_service.err</string>
+        <key>StandardOutPath</key>
+        <string>/var/log/rustdesktiny_service.out</string>
+    </dict>
+</plist>
+"#;
+    let agent_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+    <dict>
+        <key>Label</key>
+        <string>com.carriez.RustDeskTiny_server</string>
+        <key>AssociatedBundleIdentifiers</key>
+        <string>top.p2premote.rustdesktiny</string>
+        <key>LimitLoadToSessionType</key>
+        <array>
+            <string>LoginWindow</string>
+            <string>Aqua</string>
+        </array>
+        <key>KeepAlive</key>
+        <dict>
+            <key>SuccessfulExit</key>
+            <false/>
+            <key>AfterInitialDemand</key>
+            <false/>
+        </dict>
+        <key>ThrottleInterval</key>
+        <integer>1</integer>
+        <key>RunAtLoad</key>
+        <true/>
+        <key>ProgramArguments</key>
+        <array>
+            <string>/Applications/RustDeskTiny.app/Contents/MacOS/RustDeskTiny</string>
+            <string>--server</string>
+        </array>
+        <key>WorkingDirectory</key>
+        <string>/Applications/RustDeskTiny.app/Contents/MacOS/</string>
+        <key>ProcessType</key>
+        <string>Interactive</string>
+    </dict>
+</plist>
+"#;
+    std::fs::write(daemon_plist, daemon_xml).context("写入 LaunchDaemon plist 失败")?;
+    std::fs::write(agent_plist, agent_xml).context("写入 LaunchAgent plist 失败")?;
+    let _ = Command::new("/usr/sbin/chown")
+        .args(["root:wheel", daemon_plist, agent_plist])
+        .status();
+    let _ = Command::new("/bin/chmod")
+        .args(["644", daemon_plist, agent_plist])
+        .status();
+    let _ = Command::new("/bin/launchctl")
+        .args(["enable", "system/com.carriez.RustDeskTiny_service"])
+        .status();
+    let _ = Command::new("/bin/launchctl")
+        .args(["bootstrap", "system", daemon_plist])
+        .status();
+    if let Ok(out) = Command::new("/usr/bin/stat")
+        .args(["-f", "%u", "/dev/console"])
+        .output()
+    {
+        let uid = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !uid.is_empty() && uid != "0" {
+            let _ = Command::new("/bin/launchctl")
+                .args([
+                    "asuser",
+                    &uid,
+                    "/bin/launchctl",
+                    "enable",
+                    &format!("gui/{uid}/com.carriez.RustDeskTiny_server"),
+                ])
+                .status();
+            let _ = Command::new("/bin/launchctl")
+                .args([
+                    "asuser",
+                    &uid,
+                    "/bin/launchctl",
+                    "bootstrap",
+                    &format!("gui/{uid}"),
+                    agent_plist,
+                ])
+                .status();
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn uninstall_platform_component() -> Result<()> {
+    let _ = Command::new("/bin/launchctl")
+        .args(["bootout", "system/com.carriez.RustDeskTiny_service"])
+        .output();
+    if let Ok(out) = Command::new("/usr/bin/stat")
+        .args(["-f", "%u", "/dev/console"])
+        .output()
+    {
+        let uid = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !uid.is_empty() && uid != "0" {
+            let _ = Command::new("/bin/launchctl")
+                .args([
+                    "asuser",
+                    &uid,
+                    "/bin/launchctl",
+                    "bootout",
+                    &format!("gui/{uid}/com.carriez.RustDeskTiny_server"),
+                ])
+                .output();
+        }
+    }
+    let _ = std::fs::remove_file("/Library/LaunchDaemons/com.carriez.RustDeskTiny_service.plist");
+    let _ = std::fs::remove_file("/Library/LaunchAgents/com.carriez.RustDeskTiny_server.plist");
+    let target_app = Path::new("/Applications/RustDeskTiny.app");
+    if target_app.exists() {
+        std::fs::remove_dir_all(target_app).context("删除 /Applications/RustDeskTiny.app 失败")?;
+    }
+    Ok(())
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+fn install_platform_package(_target: &str, _path: &Path) -> Result<()> {
+    Err(anyhow!("当前平台不支持按需安装 RustDeskTiny"))
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+fn uninstall_platform_component() -> Result<()> {
+    Err(anyhow!("当前平台不支持卸载 RustDeskTiny"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_manifest_contains_all_pinned_desktop_targets() {
+        let manifest = default_manifest();
+        for target in [
+            "windows-x64",
+            "windows-win7-x64",
+            "linux-amd64",
+            "macos-x86_64",
+            "macos-aarch64",
+        ] {
+            let entry = manifest
+                .get(target)
+                .unwrap_or_else(|| panic!("missing manifest entry for {target}"));
+            assert_eq!(entry.sha256.len(), 64, "invalid sha256 length for {target}");
+            assert!(!entry.urls.is_empty(), "missing urls for {target}");
+            assert!(entry.size_bytes > 1_000_000, "unexpected size for {target}");
+        }
+    }
+
+    #[test]
+    fn sha256_verification_accepts_case_insensitive_match_and_rejects_mismatch() {
+        assert!(verify_sha256(
+            "58ec1fc928c52b26473a2e7df14c7c0250edcfa754c3138142330065f2d46a71",
+            "58EC1FC928C52B26473A2E7DF14C7C0250EDCFA754C3138142330065F2D46A71"
+        )
+        .is_ok());
+        assert!(verify_sha256("deadbeef", "58ec1fc9").is_err());
+    }
+
+    #[test]
+    fn probe_status_reports_consistent_target_and_state() {
+        let status = probe_status();
+        assert_eq!(status.target, current_component_target());
+        assert!(matches!(status.state.as_str(), "installed" | "not_installed"));
+    }
+}

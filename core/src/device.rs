@@ -26,6 +26,63 @@ fn rustdesk_tiny_executable_installed(path: &std::path::Path) -> bool {
         .unwrap_or(false)
 }
 
+/// 探测本机已安装的 RustDeskTiny 主可执行文件路径（供能力上报、按需安装状态与外部工具同步共用）。
+pub fn rustdesk_tiny_executable_path() -> Option<std::path::PathBuf> {
+    #[cfg(windows)]
+    {
+        let mut roots = vec![crate::config::install_root_dir()];
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                roots.push(dir.to_path_buf());
+                if let Some(parent) = dir.parent() {
+                    roots.push(parent.to_path_buf());
+                }
+            }
+        }
+        for root in roots {
+            let engine_dir = root.join("resources").join("RustDeskTiny");
+            for name in ["RustDeskTiny.exe", "RustDeskTinyLegacy.exe"] {
+                let candidate = engine_dir.join(name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+        None
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let path = std::path::PathBuf::from(LINUX_RUSTDESK_TINY_EXECUTABLE);
+        if rustdesk_tiny_executable_installed(&path) {
+            Some(path)
+        } else {
+            None
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // 正式布局：按需安装与旧版 pkg postinstall 均把 RustDeskTiny.app 放在 /Applications。
+        let installed_in_applications = std::path::PathBuf::from(
+            "/Applications/RustDeskTiny.app/Contents/MacOS/RustDeskTiny",
+        );
+        if rustdesk_tiny_executable_installed(&installed_in_applications) {
+            return Some(installed_in_applications);
+        }
+        std::env::current_exe()
+            .ok()
+            .and_then(|service| {
+                service
+                    .parent()
+                    .map(|resources| resources.join("RustDeskTiny.app/Contents/MacOS/RustDeskTiny"))
+            })
+            .filter(|executable| rustdesk_tiny_executable_installed(executable))
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        None
+    }
+}
+
 fn current_capabilities() -> Vec<String> {
     let mut capabilities = vec![CAPABILITY_STRUCTURED_TUNNEL_STOP_REASON.to_string()];
     if crate::punch_signal::local_offer()
@@ -35,39 +92,9 @@ fn current_capabilities() -> Vec<String> {
     {
         capabilities.push("punch_signal_ws_v1".into());
     }
-    #[cfg(windows)]
-    {
+    if rustdesk_tiny_executable_path().is_some() {
         capabilities.push(CAPABILITY_RUSTDESK_TINY.to_string());
     }
-    #[cfg(target_os = "linux")]
-    {
-        if rustdesk_tiny_executable_installed(std::path::Path::new(LINUX_RUSTDESK_TINY_EXECUTABLE))
-        {
-            capabilities.push(CAPABILITY_RUSTDESK_TINY.to_string());
-        }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        // 正式布局：pkg postinstall 把 RustDeskTiny.app 装到 /Applications（上游
-        // RustDesk 的服务布局，也是 TCC 授权的目标）。exe 同目录的拷贝仅用于
-        // 开发布局，服务进程本身在 /Library/Application Support 下，那里没有它。
-        let bundled_next_to_exe = std::env::current_exe()
-            .ok()
-            .and_then(|service| {
-                service
-                    .parent()
-                    .map(|resources| resources.join("RustDeskTiny.app/Contents/MacOS/RustDeskTiny"))
-            })
-            .is_some_and(|executable| rustdesk_tiny_executable_installed(&executable));
-        let installed_in_applications = rustdesk_tiny_executable_installed(std::path::Path::new(
-            "/Applications/RustDeskTiny.app/Contents/MacOS/RustDeskTiny",
-        ));
-        if bundled_next_to_exe || installed_in_applications {
-            capabilities.push(CAPABILITY_RUSTDESK_TINY.to_string());
-        }
-    }
-    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-    {}
     capabilities
 }
 

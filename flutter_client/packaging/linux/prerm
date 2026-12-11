@@ -3,11 +3,9 @@ set -e
 case "$1" in
   remove|upgrade|deconfigure)
     systemctl stop p2premote-service.service >/dev/null 2>&1 || true
-    systemctl stop rustdesktiny.service >/dev/null 2>&1 || true
     ;;
 esac
 if [ "$1" = remove ]; then
   systemctl disable p2premote-service.service >/dev/null 2>&1 || true
-  systemctl disable rustdesktiny.service >/dev/null 2>&1 || true
 fi
 exit 0

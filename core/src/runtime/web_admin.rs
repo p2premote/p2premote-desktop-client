@@ -1711,6 +1711,10 @@ fn flutter_web_command_allowed(data: &Data) -> bool {
             | Data::GetConnectionPreferences
             | Data::SaveConnectionPreferences { .. }
             | Data::SaveWgvpnLanAccessConfig { .. }
+            | Data::GetDesktopComponentStatus
+            | Data::InstallDesktopComponent
+            | Data::CancelDesktopComponentInstall
+            | Data::UninstallDesktopComponent
             | Data::StartActiveTunnelJob { .. }
             | Data::StartAnonymousActiveTunnelJob { .. }
             | Data::StopActiveTunnelJob { .. }

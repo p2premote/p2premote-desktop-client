@@ -109,16 +109,20 @@ Unicode true
   ${EndIf}
 
   ; Restore remote connectivity before starting the slower optional desktop
-  ; engine install. The RustDeskTiny installer is idempotent and unattended, so
-  ; leaving the outer GUI open cannot leave p2pRemote permanently offline.
-  DetailPrint "Installing or upgrading RustDeskTiny..."
-  ExecWait '"$INSTDIR\resources\RustDeskTiny-install.exe" --silent-install --install-dir "$INSTDIR\resources\RustDeskTiny"' $3
-  DetailPrint "RustDeskTiny installer exit code: $3"
-  ${If} $3 != 0
-    ; RustDeskTiny is optional. On Win7 its installer may return a non-zero
-    ; compatibility code; keep the primary p2pRemote service running.
-    DetailPrint "Warning: RustDeskTiny installation failed; p2pRemote remains available"
-    nsExec::ExecToLog 'cmd /c echo RUSTDESKTINY_RC_$3 >> C:\Windows\Temp\p2premote-installer-trace.log'
+  ; engine install. Slim Flutter installers download RustDeskTiny on demand, so
+  ; only invoke the bundled installer when it is actually present.
+  ${If} ${FileExists} "$INSTDIR\resources\RustDeskTiny-install.exe"
+    DetailPrint "Installing or upgrading RustDeskTiny..."
+    ExecWait '"$INSTDIR\resources\RustDeskTiny-install.exe" --silent-install --install-dir "$INSTDIR\resources\RustDeskTiny"' $3
+    DetailPrint "RustDeskTiny installer exit code: $3"
+    ${If} $3 != 0
+      ; RustDeskTiny is optional. On Win7 its installer may return a non-zero
+      ; compatibility code; keep the primary p2pRemote service running.
+      DetailPrint "Warning: RustDeskTiny installation failed; p2pRemote remains available"
+      nsExec::ExecToLog 'cmd /c echo RUSTDESKTINY_RC_$3 >> C:\Windows\Temp\p2premote-installer-trace.log'
+    ${EndIf}
+  ${Else}
+    DetailPrint "RustDeskTiny is not bundled; skipping optional desktop engine install."
   ${EndIf}
 !macroend
 

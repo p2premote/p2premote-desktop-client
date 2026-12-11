@@ -386,6 +386,14 @@ pub enum Data {
         #[serde(default)]
         cidrs: Vec<String>,
     },
+    /// 查询按需下载远程桌面组件（RustDeskTiny）的状态。
+    GetDesktopComponentStatus,
+    /// 启动远程桌面组件的按需下载、校验与静默安装/升级。
+    InstallDesktopComponent,
+    /// 取消正在进行的远程桌面组件下载。
+    CancelDesktopComponentInstall,
+    /// 卸载已安装的远程桌面组件并刷新设备能力。
+    UninstallDesktopComponent,
     // --- 服务端 → 客户端：命令响应 ---
     CommandResponse {
         ok: bool,
@@ -466,6 +474,30 @@ pub struct RuntimeStatus {
     /// 当前 UI 语言（"zh-CN" | "en"）。None 表示尚未设置，前端兜底探测系统语言。
     #[serde(default)]
     pub locale: Option<String>,
+    /// 按需托管的远程桌面组件（RustDeskTiny）实时安装与下载进度。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop_component: Option<DesktopComponentStatus>,
+}
+
+/// 远程桌面组件（RustDeskTiny）按需安装状态快照。
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct DesktopComponentStatus {
+    pub supported: bool,
+    pub unsupported_reason: Option<String>,
+    pub installed: bool,
+    pub service_running: bool,
+    pub executable_path: Option<String>,
+    pub target: String,
+    pub installed_version: Option<String>,
+    pub target_version: Option<String>,
+    pub size_bytes: Option<u64>,
+    pub update_available: bool,
+    /// not_installed | downloading | verifying | installing | installed | uninstalling | failed
+    pub state: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -1235,6 +1267,7 @@ mod tests {
                 auto_keep_statuses: vec![],
                 pending_inbound_approvals: vec![],
                 locale: Some("zh-CN".to_string()),
+                desktop_component: None,
             }),
             data: None,
         });

@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'client_bridge.dart';
 import 'account_form.dart';
 import 'settings_form.dart';
+import 'remote_tools_form.dart';
 import 'assistance_form.dart';
 import 'auto_keep_form.dart';
 import 'device_display.dart';
@@ -169,6 +170,9 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
   final password = TextEditingController();
   Map<String, dynamic> status = {};
   List<Map<String, dynamic>> devices = [];
+  List<Map<String, dynamic>> externalTools = [];
+  String? _lastSyncedRustDeskPath;
+  bool? _lastSyncedComponentInstalled;
   List<Map<String, dynamic>> get orderedDevices {
     int rank(Map device) => device['device_id'] == status['device_id']
         ? 0
@@ -301,6 +305,9 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
       }
       openApprovalsDisposer =
           registerClientOpenApprovalsHandler(_openApprovalsFromHost);
+      if (!ClientPlatform.isBrowserWeb) {
+        unawaited(loadExternalTools());
+      }
     }
     if (ClientPlatform.isBrowserWeb) {
       tunnelEvents = bridge.watchChanges().listen((event) {
@@ -758,6 +765,17 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
       wasConnectionUnavailable = true;
     }
     if (!desktop) return;
+    final comp = next['desktop_component'];
+    if (!ClientPlatform.isBrowserWeb && comp is Map) {
+      final installedNow = comp['installed'] == true;
+      final pathNow = comp['executable_path']?.toString();
+      if (_lastSyncedComponentInstalled != installedNow ||
+          _lastSyncedRustDeskPath != pathNow) {
+        _lastSyncedComponentInstalled = installedNow;
+        _lastSyncedRustDeskPath = pathNow;
+        unawaited(loadExternalTools(rustdeskPath: pathNow));
+      }
+    }
 
     // 设备身份重建标记在服务启动首帧即可能存在，不能在 initial 时跳过。
     if (next['device_identity_rebuilt'] == true && !identityRebuildNotified) {
@@ -1206,12 +1224,134 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> loadExternalTools({String? rustdeskPath}) async {
+    if (!desktop || ClientPlatform.isBrowserWeb) return;
+    try {
+      final compPath = rustdeskPath ??
+          (status['desktop_component'] as Map?)?['executable_path']?.toString();
+      final raw = await bridge.value('GetExternalTools', {
+        if (compPath != null && compPath.isNotEmpty)
+          'rustdesk_tiny_path': compPath,
+      });
+      if (raw is Map && mounted) {
+        final list = (raw['tools'] as List? ?? [])
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+        setState(() => externalTools = list);
+      }
+    } catch (_) {
+      // Widget 测试或精简 mock 桥接未实现 GetExternalTools 时静默忽略。
+    }
+  }
+
+  Future<void> openSettingsDialog({int initialSection = 0}) =>
+      showClientDialog<void>(
+          transitionMilliseconds: 300,
+          context: context,
+          barrierDismissible: false,
+          builder: (_) => SettingsForm(
+              bridge: bridge,
+              loggedIn: status['logged_in'] == true,
+              initialSection: initialSection,
+              onToolsChanged: () => unawaited(loadExternalTools())));
+
+  Future<void> launchExternalToolForDevice(
+      Map<String, dynamic> device, Map<String, dynamic> tool) async {
+    final toolId = tool['id']?.toString() ?? '';
+    final toolName = tool['name']?.toString() ?? toolId;
+    if (toolId == 'rustdesk-tiny') {
+      final capabilities = device['capabilities'] as List? ?? [];
+      if (!capabilities.contains('rustdesk_tiny')) {
+        _showSnack(context.tr(
+            '对端设备尚未安装远程桌面组件，请在对端「设置 → 远程控制工具」中一键安装，或使用其他外置远程工具'));
+        return;
+      }
+      if (!await confirmHeadlessIfNeeded(device)) return;
+      if (!mounted) return;
+    }
+    final virtualIp =
+        sessionFor(device['device_id'])?['peer_virtual_ip']?.toString() ?? '';
+    final portNum = (tool['default_port'] as num?)?.toInt();
+    final addr = virtualIp.isEmpty
+        ? ''
+        : (portNum != null && portNum > 0 ? '$virtualIp:$portNum' : virtualIp);
+    final copyOnLaunch = tool['copy_address_on_launch'] != false;
+    var copied = false;
+    if (copyOnLaunch && addr.isNotEmpty) {
+      try {
+        await Clipboard.setData(ClipboardData(text: addr));
+        copied = true;
+      } catch (_) {}
+    }
+    final remoteAccess = device['remote_access'] as Map?;
+    final rdpPort = (remoteAccess?['port'] as num?)?.toInt();
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      await bridge.command('LaunchExternalTool', {
+        'peer_device_id': device['device_id'],
+        'tool_id': toolId,
+        if (rdpPort != null && rdpPort > 0) 'rdp_port': rdpPort,
+        'device_name': deviceDisplayName(device),
+      });
+      if (mounted) {
+        _showSnack(copied
+            ? context
+                .tr('已启动「{name}」，地址已复制：{address}')
+                .replaceAll('{name}', toolName)
+                .replaceAll('{address}', addr)
+            : context.tr('已启动「{name}」').replaceAll('{name}', toolName));
+      }
+    } catch (failure) {
+      if (mounted) {
+        if (copied) {
+          _showSnack(context
+              .tr('「{name}」未能自动启动，地址已复制：{address}，请手动打开并粘贴')
+              .replaceAll('{name}', toolName)
+              .replaceAll('{address}', addr));
+        } else {
+          setState(() => error = failure.toString());
+        }
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+    if (ClientPlatform.isWindows) await windowsEventsQueue;
+    await refresh();
+  }
+
   Future<void> launchRustDeskForDevice(Map<String, dynamic> device) async {
     final capabilities = device['capabilities'] as List? ?? [];
     if (!capabilities.contains('rustdesk_tiny')) {
-      _showSnack(context
-          .tr('对端未包含 p2pRemote 远程桌面能力，请升级对端客户端或使用其他远程桌面工具'));
+      _showSnack(context.tr(
+          '对端设备尚未安装远程桌面组件，请在对端「设置 → 远程控制工具」中一键安装，或使用其他外置远程工具'));
       return;
+    }
+    final desktopComp = status['desktop_component'];
+    if (!ClientPlatform.isBrowserWeb &&
+        desktopComp is Map &&
+        desktopComp['installed'] == false) {
+      final installedNow = await showClientDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => OnDemandComponentInstallDialog(
+          bridge: bridge,
+          initialStatus: Map<String, dynamic>.from(desktopComp),
+        ),
+      );
+      if (installedNow != true || !mounted) return;
+      await refresh();
+      await loadExternalTools();
+      final synced = externalTools
+          .where((t) => t['id']?.toString() == 'rustdesk-tiny')
+          .toList();
+      if (synced.isNotEmpty) {
+        await launchExternalToolForDevice(device, synced.first);
+        return;
+      }
     }
     if (!await confirmHeadlessIfNeeded(device)) return;
     if (!mounted) return;
@@ -1912,13 +2052,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                         : null,
                     onHelp: () => openExternal(
                         'https://www.p2premote.top/${clientLocale.value.languageCode == 'en' ? 'en' : 'zh'}/docs'),
-                    onSettings: () => showClientDialog<void>(
-                        transitionMilliseconds: 300,
-                        context: context,
-                        barrierDismissible: false,
-                        builder: (_) => SettingsForm(
-                            bridge: bridge,
-                            loggedIn: status['logged_in'] == true)),
+                    onSettings: () => openSettingsDialog(),
                     onLogout: confirmLogout,
                     onError: (message) => setState(() => error = message))
                 : ClientPlatform.isAndroid &&
@@ -2850,6 +2984,15 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                             onDelete: () => deleteDevice(device),
                             onRemote: () => launchRustDeskForDevice(device),
                             onRdp: () => launchRdpForDevice(device),
+                            externalTools: externalTools,
+                            desktopComponent: status['desktop_component'] is Map
+                                ? Map<String, dynamic>.from(
+                                    status['desktop_component'] as Map)
+                                : null,
+                            onLaunchExternalTool: (tool) =>
+                                launchExternalToolForDevice(device, tool),
+                            onManageTools: () =>
+                                openSettingsDialog(initialSection: 6),
                             onCopy: copyAddress,
                             onCopyRdp: () => copyRdpAddress(device),
                             onDisableTcpRetry: () => retryWithoutTcp(device),

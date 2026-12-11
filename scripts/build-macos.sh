@@ -169,27 +169,38 @@ merge_universal_app() {
 }
 
 mkdir -p "$resources_dir"
-if [[ -z "$tiny_app" ]]; then
-  # 产物不进 git：本地已有直接复用，缺失时（CI 等干净环境）按钉版自动下载并校验
-  "$repo_dir/scripts/fetch-rustdesktiny-artifact.sh" macos-x86_64
-  "$repo_dir/scripts/fetch-rustdesktiny-artifact.sh" macos-aarch64
-  echo "==> Merging RustDeskTiny prebuilt archives into a universal app"
-  ditto -x -k "$tiny_zip_x64" "$build_dir/tiny-x86_64"
-  ditto -x -k "$tiny_zip_arm64" "$build_dir/tiny-arm64"
-  merge_universal_app \
-    "$build_dir/tiny-x86_64/RustDeskTiny.app" \
-    "$build_dir/tiny-arm64/RustDeskTiny.app" \
-    "$build_dir/tiny-universal/RustDeskTiny.app"
-  tiny_app="$build_dir/tiny-universal/RustDeskTiny.app"
+# Flutter 版默认改为按需下载 RustDeskTiny（不随主包分发，减小 ~60MB 体积并省去双架构合并与嵌套签名）；
+# 若显式传入 --tiny-app 或非 Flutter（主线 WebView）构建，仍保留内置打包。
+bundle_rustdesk_tiny=1
+if [[ "$flutter_client" == 1 && -z "$tiny_app" ]]; then
+  bundle_rustdesk_tiny=0
 fi
-[[ -d "$tiny_app" ]] || { echo "RustDeskTiny.app is missing: $tiny_app" >&2; exit 1; }
-[[ -f "$tiny_app/Contents/MacOS/RustDeskTiny" && -f "$tiny_app/Contents/MacOS/service" ]] || {
-  echo "RustDeskTiny.app is incomplete (needs Contents/MacOS/RustDeskTiny and service): $tiny_app" >&2
-  exit 1
-}
-rm -rf "$resources_dir/RustDeskTiny.app"
-cp -a "$tiny_app" "$resources_dir/RustDeskTiny.app"
-python3 "$repo_dir/scripts/verify-macos-app-links.py" "$tiny_app" "$resources_dir/RustDeskTiny.app"
+if [[ "$bundle_rustdesk_tiny" == 1 ]]; then
+  if [[ -z "$tiny_app" ]]; then
+    # 产物不进 git：本地已有直接复用，缺失时（CI 等干净环境）按钉版自动下载并校验
+    "$repo_dir/scripts/fetch-rustdesktiny-artifact.sh" macos-x86_64
+    "$repo_dir/scripts/fetch-rustdesktiny-artifact.sh" macos-aarch64
+    echo "==> Merging RustDeskTiny prebuilt archives into a universal app"
+    ditto -x -k "$tiny_zip_x64" "$build_dir/tiny-x86_64"
+    ditto -x -k "$tiny_zip_arm64" "$build_dir/tiny-arm64"
+    merge_universal_app \
+      "$build_dir/tiny-x86_64/RustDeskTiny.app" \
+      "$build_dir/tiny-arm64/RustDeskTiny.app" \
+      "$build_dir/tiny-universal/RustDeskTiny.app"
+    tiny_app="$build_dir/tiny-universal/RustDeskTiny.app"
+  fi
+  [[ -d "$tiny_app" ]] || { echo "RustDeskTiny.app is missing: $tiny_app" >&2; exit 1; }
+  [[ -f "$tiny_app/Contents/MacOS/RustDeskTiny" && -f "$tiny_app/Contents/MacOS/service" ]] || {
+    echo "RustDeskTiny.app is incomplete (needs Contents/MacOS/RustDeskTiny and service): $tiny_app" >&2
+    exit 1
+  }
+  rm -rf "$resources_dir/RustDeskTiny.app"
+  cp -a "$tiny_app" "$resources_dir/RustDeskTiny.app"
+  python3 "$repo_dir/scripts/verify-macos-app-links.py" "$tiny_app" "$resources_dir/RustDeskTiny.app"
+else
+  rm -rf "$resources_dir/RustDeskTiny.app"
+  echo "==> Skipping bundled RustDeskTiny.app for slim Flutter macOS package (downloaded on demand)"
+fi
 rustup target add x86_64-apple-darwin aarch64-apple-darwin
 mkdir -p "$resources_dir" "$build_dir/x86_64" "$build_dir/arm64"
 
@@ -240,8 +251,10 @@ for artifact in p2premote-service p2premote-cli libp2premote-wg.dylib; do
 done
 
 if [[ "$unsigned" == 0 && -n "${APPLE_SIGNING_IDENTITY:-}" ]]; then
-  codesign --force --deep --timestamp --options runtime \
-    --sign "$APPLE_SIGNING_IDENTITY" "$resources_dir/RustDeskTiny.app"
+  if [[ "$bundle_rustdesk_tiny" == 1 ]]; then
+    codesign --force --deep --timestamp --options runtime \
+      --sign "$APPLE_SIGNING_IDENTITY" "$resources_dir/RustDeskTiny.app"
+  fi
   codesign --force --timestamp --options runtime \
     --sign "$APPLE_SIGNING_IDENTITY" "$resources_dir/libp2premote-wg.dylib"
   codesign --force --timestamp --options runtime \
@@ -249,7 +262,9 @@ if [[ "$unsigned" == 0 && -n "${APPLE_SIGNING_IDENTITY:-}" ]]; then
   codesign --force --timestamp --options runtime \
     --sign "$APPLE_SIGNING_IDENTITY" "$resources_dir/p2premote-cli"
 elif [[ "$unsigned" == 1 ]]; then
-  codesign --force --deep --sign - "$resources_dir/RustDeskTiny.app"
+  if [[ "$bundle_rustdesk_tiny" == 1 ]]; then
+    codesign --force --deep --sign - "$resources_dir/RustDeskTiny.app"
+  fi
 elif [[ "$unsigned" == 0 ]]; then
   echo "APPLE_SIGNING_IDENTITY is required for a distributable Developer ID build." >&2
   exit 1
@@ -304,8 +319,10 @@ fi
 # app with ditto instead, before the final signature seals the outer app.
 bundled_tiny_app="$app_path/Contents/Resources/resources/RustDeskTiny.app"
 rm -rf "$bundled_tiny_app"
-ditto "$resources_dir/RustDeskTiny.app" "$bundled_tiny_app"
-python3 "$repo_dir/scripts/verify-macos-app-links.py" "$resources_dir/RustDeskTiny.app" "$bundled_tiny_app"
+if [[ "$bundle_rustdesk_tiny" == 1 ]]; then
+  ditto "$resources_dir/RustDeskTiny.app" "$bundled_tiny_app"
+  python3 "$repo_dir/scripts/verify-macos-app-links.py" "$resources_dir/RustDeskTiny.app" "$bundled_tiny_app"
+fi
 if [[ "$unsigned" == 1 ]]; then
   codesign --force --deep \
     --entitlements "$repo_dir/src-tauri/Entitlements.plist" \
@@ -335,9 +352,11 @@ fi
 for artifact in p2premote-service p2premote-cli libp2premote-wg.dylib; do
   lipo "$app_path/Contents/Resources/resources/$artifact" -verify_arch x86_64 arm64
 done
-lipo "$app_path/Contents/Resources/resources/RustDeskTiny.app/Contents/MacOS/RustDeskTiny" \
-  -verify_arch x86_64 arm64
-codesign --verify --deep --strict --verbose=2 "$bundled_tiny_app"
+if [[ "$bundle_rustdesk_tiny" == 1 ]]; then
+  lipo "$app_path/Contents/Resources/resources/RustDeskTiny.app/Contents/MacOS/RustDeskTiny" \
+    -verify_arch x86_64 arm64
+  codesign --verify --deep --strict --verbose=2 "$bundled_tiny_app"
+fi
 codesign --verify --deep --strict --verbose=2 "$app_path"
 
 mkdir -p "$dist_dir"
@@ -373,8 +392,10 @@ pkg_staging="$build_dir/pkg-root"
 rm -rf "$pkg_staging"
 mkdir -p "$pkg_staging/Applications" "$pkg_staging/Library/LaunchDaemons"
 ditto "$app_path" "$pkg_staging/Applications/$(basename "$app_path")"
-python3 "$repo_dir/scripts/verify-macos-app-links.py" "$bundled_tiny_app" \
-  "$pkg_staging/Applications/$(basename "$app_path")/Contents/Resources/resources/RustDeskTiny.app"
+if [[ "$bundle_rustdesk_tiny" == 1 ]]; then
+  python3 "$repo_dir/scripts/verify-macos-app-links.py" "$bundled_tiny_app" \
+    "$pkg_staging/Applications/$(basename "$app_path")/Contents/Resources/resources/RustDeskTiny.app"
+fi
 cp "$repo_dir/src-tauri/macos/top.p2premote.service.plist" \
   "$pkg_staging/Library/LaunchDaemons/top.p2premote.service.plist"
 pkg_path="$dist_dir/p2pRemote_${build_version}_macos-universal.pkg"

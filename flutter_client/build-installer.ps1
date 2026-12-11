@@ -1,7 +1,8 @@
 param(
     [string]$Bundle,
     [string]$EngineInstaller,
-    [ValidateSet('windows-x64', 'windows-win7-x64')][string]$ReleaseTarget
+    [ValidateSet('windows-x64', 'windows-win7-x64')][string]$ReleaseTarget,
+    [switch]$BundleDesktopEngine
 )
 $ErrorActionPreference = 'Stop'
 $project = $PSScriptRoot
@@ -13,11 +14,13 @@ $bundleTarget = [IO.File]::ReadAllText($targetFile).Trim()
 if ($bundleTarget -notin @('windows-x64', 'windows-win7-x64')) { throw 'Unsupported bundle release target' }
 if ($ReleaseTarget -and $ReleaseTarget -ne $bundleTarget) { throw 'The installer release target must match the compiled Windows bundle.' }
 $ReleaseTarget = $bundleTarget
-if (!$EngineInstaller) {
-    $engineName = if ($ReleaseTarget -eq 'windows-win7-x64') { 'RustDeskTinyLegacy-install.exe' } else { 'RustDeskTiny-install.exe' }
-    $EngineInstaller = Join-Path $repository "src-tauri\resources\$engineName"
-    if (!(Test-Path -LiteralPath $EngineInstaller)) {
-        & (Join-Path $repository 'scripts\fetch-rustdesktiny-artifact.ps1') -Kind $ReleaseTarget
+if ($BundleDesktopEngine -or $EngineInstaller) {
+    if (!$EngineInstaller) {
+        $engineName = if ($ReleaseTarget -eq 'windows-win7-x64') { 'RustDeskTinyLegacy-install.exe' } else { 'RustDeskTiny-install.exe' }
+        $EngineInstaller = Join-Path $repository "src-tauri\resources\$engineName"
+        if (!(Test-Path -LiteralPath $EngineInstaller)) {
+            & (Join-Path $repository 'scripts\fetch-rustdesktiny-artifact.ps1') -Kind $ReleaseTarget
+        }
     }
 }
 foreach ($name in @('p2premote.exe', 'resources\p2premote-service.exe', 'resources\p2premote-cli.exe', 'resources\p2premote-notifier.exe', 'resources\p2premote-wg.dll', 'resources\wintun.dll', 'resources\web\index.html', 'p2premote_flutter.dll', 'p2premote-wg.dll', 'wintun.dll', 'msvcp140.dll', 'vcruntime140.dll')) {
@@ -46,9 +49,11 @@ Get-ChildItem -LiteralPath $Bundle -File -Recurse | Where-Object {
     $directory = Split-Path -Parent $relative
     $resources[$_.FullName] = if ($directory) { $directory } else { '.' }
 }
-$enginePayload = Join-Path $generated 'RustDeskTiny-install.exe'
-Copy-Item -LiteralPath $EngineInstaller -Destination $enginePayload -Force
-$resources[$enginePayload] = 'resources'
+if ($EngineInstaller) {
+    $enginePayload = Join-Path $generated 'RustDeskTiny-install.exe'
+    Copy-Item -LiteralPath $EngineInstaller -Destination $enginePayload -Force
+    $resources[$enginePayload] = 'resources'
+}
 $config = @{
     package = @{ version = $version }
     build = @{ beforeBuildCommand = ''; distDir = '../flutter_client/build/web' }

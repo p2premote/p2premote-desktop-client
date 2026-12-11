@@ -342,6 +342,10 @@ pub(super) fn data_variant(data: &Data) -> &'static str {
         Data::GetConnectionPreferences => "GetConnectionPreferences",
         Data::SaveConnectionPreferences { .. } => "SaveConnectionPreferences",
         Data::SaveWgvpnLanAccessConfig { .. } => "SaveWgvpnLanAccessConfig",
+        Data::GetDesktopComponentStatus => "GetDesktopComponentStatus",
+        Data::InstallDesktopComponent => "InstallDesktopComponent",
+        Data::CancelDesktopComponentInstall => "CancelDesktopComponentInstall",
+        Data::UninstallDesktopComponent => "UninstallDesktopComponent",
         Data::CommandResponse { .. } => "CommandResponse",
         Data::StatusChanged(_) => "StatusChanged",
     }
@@ -1054,6 +1058,36 @@ pub(super) async fn handle_data(
             crate::service_access::status(),
             |value| value,
         )),
+        Data::GetDesktopComponentStatus => {
+            let status = super::desktop_component::current_or_probe_status(shared);
+            Some(cmd_response_with_data(
+                true,
+                "ok",
+                None,
+                serde_json::to_value(status).unwrap_or_default(),
+            ))
+        }
+        Data::InstallDesktopComponent => {
+            Some(response_from_result(
+                super::desktop_component::start_install(shared)
+                    .and_then(|s| Ok(serde_json::to_value(s)?)),
+                |value| value,
+            ))
+        }
+        Data::CancelDesktopComponentInstall => {
+            Some(response_from_result(
+                super::desktop_component::cancel_install(shared)
+                    .and_then(|s| Ok(serde_json::to_value(s)?)),
+                |value| value,
+            ))
+        }
+        Data::UninstallDesktopComponent => {
+            let result = super::desktop_component::uninstall(shared).await;
+            Some(response_from_result(
+                result.and_then(|s| Ok(serde_json::to_value(s)?)),
+                |value| value,
+            ))
+        }
         Data::SaveServiceAccessPolicy { policy } => {
             let result =
                 tokio::task::spawn_blocking(move || crate::service_access::save(policy)).await;

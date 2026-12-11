@@ -4,6 +4,8 @@ import 'client_style.dart';
 import 'connection_display.dart';
 import 'device_display.dart';
 import 'localization.dart';
+import 'remote_tools_form.dart';
+import 'tool_icon_widget.dart';
 
 class DesktopDevicePanel extends StatefulWidget {
   const DesktopDevicePanel(
@@ -33,7 +35,11 @@ class DesktopDevicePanel extends StatefulWidget {
       this.onRebuild,
       this.onCancelRecovering,
       this.onDisableTcpRetry,
-      this.onNetworkHelp});
+      this.onNetworkHelp,
+      this.externalTools = const [],
+      this.desktopComponent,
+      this.onLaunchExternalTool,
+      this.onManageTools});
   final Map<String, dynamic> device;
   final Map? session, job, lifecycle;
   final bool local, busy, waking;
@@ -47,9 +53,12 @@ class DesktopDevicePanel extends StatefulWidget {
       onSpeed,
       onWake,
       onMembership;
-  final VoidCallback? onCopyRdp, onRebuild, onCancelRecovering;
+  final VoidCallback? onCopyRdp, onRebuild, onCancelRecovering, onManageTools;
   final ValueChanged<bool> onKeep;
   final Map? autoKeep;
+  final Map<String, dynamic>? desktopComponent;
+  final List<Map<String, dynamic>> externalTools;
+  final ValueChanged<Map<String, dynamic>>? onLaunchExternalTool;
   final bool pro;
   final VoidCallback? onDisableTcpRetry, onNetworkHelp;
   final ValueChanged<String> onCopy;
@@ -432,38 +441,76 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
                         : widget.onKeep)
               ])),
         const SizedBox(height: 18),
-        groupLabel(context, '远程控制'),
-        const SizedBox(height: 8),
-        Wrap(spacing: 10, runSpacing: 10, children: [
-          if (windows)
-            ActionTile(
-                label: context.tr('复制 RDP 地址'),
-                tooltip: context.tr('复制通过隧道访问的远程桌面地址（RDP）'),
-                icon: 'CopyDocument',
-                onTap: ready && !widget.busy
-                    ? (widget.onCopyRdp ??
-                        () {
-                          final rdpAddr = remoteDesktopAddress(device, address);
-                          if (rdpAddr.isNotEmpty) widget.onCopy(rdpAddr);
-                        })
-                    : null),
-          if (ClientPlatform.isWindows && protocol == 'rdp')
-            ActionTile(
-                label: context.tr('连接远程桌面'),
-                tooltip: context.tr('通过隧道连接 Windows 远程桌面。'),
-                image: 'mstsc.png',
-                onTap: ready && !widget.busy ? widget.onRdp : null),
-          if (!ClientPlatform.isBrowserWeb)
-            ActionTile(
-                label: context.tr('连接 p2pRemote 桌面'),
-                tooltip: context.tr('通过隧道连接 p2pRemote 桌面。'),
-                image: 'rustdesk-tiny.png',
-                onTap: ready &&
-                        session['is_active'] == true &&
-                        !widget.busy
-                    ? widget.onRemote
-                    : null),
+        Row(children: [
+          groupLabel(context, '远程控制'),
+          const Spacer(),
+          if (widget.onManageTools != null && !ClientPlatform.isBrowserWeb)
+            TextButton.icon(
+                onPressed: widget.onManageTools,
+                icon: const Icon(Icons.tune, size: 15),
+                label: Text(context.tr('管理工具'))),
         ]),
+        const SizedBox(height: 8),
+        Builder(builder: (context) {
+          final visibleTools = widget.externalTools
+              .where((tool) => externalToolMatchesDevice(tool, device))
+              .toList();
+          final hasManagedTiny = widget.externalTools
+              .any((tool) => tool['id']?.toString() == 'rustdesk-tiny');
+          final componentInstalled = widget.desktopComponent == null
+              ? true
+              : widget.desktopComponent!['installed'] == true;
+          final activeReady =
+              ready && session['is_active'] == true && !widget.busy;
+          return Wrap(spacing: 10, runSpacing: 10, children: [
+            if (windows)
+              ActionTile(
+                  label: context.tr('复制 RDP 地址'),
+                  tooltip: context.tr('复制通过隧道访问的远程桌面地址（RDP）'),
+                  icon: 'CopyDocument',
+                  onTap: ready && !widget.busy
+                      ? (widget.onCopyRdp ??
+                          () {
+                            final rdpAddr =
+                                remoteDesktopAddress(device, address);
+                            if (rdpAddr.isNotEmpty) widget.onCopy(rdpAddr);
+                          })
+                      : null),
+            if (ClientPlatform.isWindows && protocol == 'rdp')
+              ActionTile(
+                  label: context.tr('连接远程桌面'),
+                  tooltip: context.tr('通过隧道连接 Windows 远程桌面。'),
+                  image: 'mstsc.png',
+                  onTap: ready && !widget.busy ? widget.onRdp : null),
+            if (!ClientPlatform.isBrowserWeb && !hasManagedTiny)
+              ActionTile(
+                  label: context.tr('连接 p2pRemote 桌面'),
+                  subtitle: !componentInstalled
+                      ? context.tr('首次使用需按需下载')
+                      : null,
+                  tooltip: context.tr('通过隧道连接 p2pRemote 桌面。'),
+                  image: 'rustdesk-tiny.png',
+                  onTap: activeReady ? widget.onRemote : null),
+            if (!ClientPlatform.isBrowserWeb)
+              for (final tool in visibleTools)
+                ActionTile(
+                    label: tool['id']?.toString() == 'rustdesk-tiny' &&
+                            tool['name']?.toString() == 'p2pRemote 桌面'
+                        ? context.tr('连接 p2pRemote 桌面')
+                        : '${tool['name'] ?? ''}',
+                    subtitle: tool['executable_exists'] == false
+                        ? context.tr('路径不存在')
+                        : (tool['default_port'] != null
+                            ? ':${tool['default_port']}'
+                            : null),
+                    tooltip: tool['executable_path']?.toString(),
+                    leading: buildToolIcon(context, tool['icon'] as Map?,
+                        size: 24, color: Theme.of(context).colorScheme.primary),
+                    onTap: activeReady && widget.onLaunchExternalTool != null
+                        ? () => widget.onLaunchExternalTool!(tool)
+                        : null),
+          ]);
+        }),
         if (address.isNotEmpty && !graceExpired) ...[
           const SizedBox(height: 18),
           groupLabel(context, '隧道工具'),
@@ -546,11 +593,13 @@ class ActionTile extends StatelessWidget {
       this.tooltip,
       this.icon,
       this.image,
+      this.leading,
       this.subtitle,
       this.onTap,
       this.primary = false});
   final String label;
   final String? tooltip, icon, image, subtitle;
+  final Widget? leading;
   final VoidCallback? onTap;
   final bool primary;
   @override
@@ -598,9 +647,11 @@ class ActionTile extends StatelessWidget {
                                             ? palette.strokeStrong
                                             : palette.stroke))),
                     child: Row(children: [
-                      if (icon != null)
-                        SourceIcon(icon!, size: 22, color: color),
-                      if (image != null)
+                      if (leading != null)
+                        leading!
+                      else if (icon != null)
+                        SourceIcon(icon!, size: 22, color: color)
+                      else if (image != null)
                         Image.asset('assets/icons/$image',
                             width: 24, height: 24),
                       const SizedBox(width: 12),

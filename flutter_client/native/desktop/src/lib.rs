@@ -4,6 +4,7 @@ use std::sync::OnceLock;
 mod desktop;
 #[cfg(windows)]
 mod events;
+mod external_tools;
 mod startup;
 
 static RUNTIME: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
@@ -108,6 +109,132 @@ fn execute(request: &str) -> Result<String, String> {
                 .map_err(|error| error.to_string())?;
             return Ok(serde_json::json!({
                 "t": "CommandResponse", "c": {"ok": true, "data": count}
+            })
+            .to_string());
+        }
+        Some("GetExternalTools") => {
+            let explicit_tiny = value["c"]["rustdesk_tiny_path"].as_str();
+            let cfg = external_tools::load_and_sync(explicit_tiny)?;
+            return Ok(serde_json::json!({
+                "t": "CommandResponse",
+                "c": {
+                    "ok": true,
+                    "data": {
+                        "version": cfg.version,
+                        "config_path": external_tools::config_file_path().to_string_lossy(),
+                        "tools": cfg.tools,
+                    }
+                }
+            })
+            .to_string());
+        }
+        Some("SaveExternalTools") => {
+            let tools: Vec<external_tools::ExternalTool> =
+                serde_json::from_value(value["c"]["tools"].clone())
+                    .map_err(|e| format!("外置工具数据格式无效：{e}"))?;
+            let cfg = external_tools::save_tools(tools)?;
+            return Ok(serde_json::json!({
+                "t": "CommandResponse",
+                "c": {
+                    "ok": true,
+                    "data": {
+                        "version": cfg.version,
+                        "config_path": external_tools::config_file_path().to_string_lossy(),
+                        "tools": cfg.tools,
+                    }
+                }
+            })
+            .to_string());
+        }
+        Some("DetectPresetTools") => {
+            let presets = external_tools::detect_presets();
+            return Ok(serde_json::json!({
+                "t": "CommandResponse",
+                "c": {"ok": true, "data": presets}
+            })
+            .to_string());
+        }
+        Some("ExtractToolIcon") => {
+            let tool_id = value["c"]["tool_id"].as_str().unwrap_or("tool");
+            let executable_path = value["c"]["executable_path"]
+                .as_str()
+                .ok_or_else(|| "缺少程序路径".to_owned())?;
+            let extracted = external_tools::extract_tool_icon(tool_id, executable_path);
+            return Ok(serde_json::json!({
+                "t": "CommandResponse",
+                "c": {"ok": true, "data": {"path": extracted}}
+            })
+            .to_string());
+        }
+        Some("ImportToolIcon") => {
+            let tool_id = value["c"]["tool_id"].as_str().unwrap_or("tool");
+            let source_path = value["c"]["source_path"]
+                .as_str()
+                .ok_or_else(|| "缺少图标路径".to_owned())?;
+            let cached = external_tools::import_tool_icon(tool_id, source_path)?;
+            return Ok(serde_json::json!({
+                "t": "CommandResponse",
+                "c": {"ok": true, "data": {"path": cached}}
+            })
+            .to_string());
+        }
+        Some("PickToolFile") => {
+            let mode = value["c"]["mode"].as_str().unwrap_or("executable");
+            let picked = external_tools::pick_file(mode)?;
+            return Ok(serde_json::json!({
+                "t": "CommandResponse",
+                "c": {"ok": true, "data": {"path": picked}}
+            })
+            .to_string());
+        }
+        Some("OpenExternalToolsFolder") => {
+            external_tools::open_config_folder()?;
+            return Ok(serde_json::json!({
+                "t": "CommandResponse",
+                "c": {"ok": true}
+            })
+            .to_string());
+        }
+        Some("LaunchExternalTool") => {
+            let peer_device_id = value["c"]["peer_device_id"]
+                .as_i64()
+                .ok_or_else(|| "缺少目标设备 ID".to_owned())?;
+            let tool_id = value["c"]["tool_id"]
+                .as_str()
+                .ok_or_else(|| "缺少外置工具 ID".to_owned())?;
+            let override_port = value["c"]["port"].as_u64().and_then(|p| u16::try_from(p).ok());
+            let rdp_port = value["c"]["rdp_port"]
+                .as_u64()
+                .and_then(|p| u16::try_from(p).ok());
+            let device_name = value["c"]["device_name"].as_str();
+            let launched = external_tools::launch_tool(
+                runtime()?,
+                peer_device_id,
+                tool_id,
+                override_port,
+                rdp_port,
+                device_name,
+            )?;
+            return Ok(serde_json::json!({
+                "t": "CommandResponse",
+                "c": {"ok": true, "data": launched}
+            })
+            .to_string());
+        }
+        Some("OpenSystemSettings") => {
+            #[cfg(target_os = "macos")]
+            {
+                let target = value["c"]["url"]
+                    .as_str()
+                    .unwrap_or("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture");
+                std::process::Command::new("/usr/bin/open")
+                    .arg(target)
+                    .spawn()
+                    .map_err(|e| format!("无法打开系统设置：{e}"))?;
+            }
+            return Ok(serde_json::json!({
+                "t": "CommandResponse",
+                "c": {"ok": true}
             })
             .to_string());
         }
