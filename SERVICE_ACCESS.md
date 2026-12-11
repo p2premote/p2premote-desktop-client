@@ -83,16 +83,17 @@ Focused checks:
 # p2premote-wg-ffi (Windows)
 GOTOOLCHAIN=go1.20.14 go test -tags wgonly ./punchffi
 
-# p2premote-desktop-client
+# p2premote-desktop-client (repository root)
 cargo test -p p2premote-core service_access::tests --lib
-npx playwright test --grep '服务访问规则' --reporter=line
-npm run build
+
+# p2premote-desktop-client/flutter_client
+flutter test test/service_access_contract_test.dart test/parity_forms_service_access_test.dart
 ```
 
 The tests cover inclusive port boundaries, protocol isolation, invalid ranges,
 empty whitelist, live policy tightening, outbound replies, Ping, malformed
 packets/fragments, related ICMP, peer flow cleanup, Linux rule generation,
-the Windows DLL JSON ABI, and UI saves/failure handling. Linux/macOS live
+the Windows DLL JSON ABI, and UI saves and draft retention. Linux/macOS live
 peer traffic still requires validation on those systems before release. Linux
 compilation and IPv4/IPv6 chain installation, mode switching and preservation
 of unrelated rules were also verified inside an isolated WSL network namespace.

@@ -34,15 +34,15 @@ p2pRemote 桌面客户端既能发起连接，也能作为被控端接受连接�
 - Web 管理：可在浏览器中管理客户端，采用首次使用信任（TOFU）机制初始化。支持安全码和来源 IP 白名单。
 - 测速：内置 iperf3 协议实现，代码见 [vendor/riperf3](vendor/riperf3)。
 - 系统集成：支持后台服务、CLI、桌面通知、开机自启和系统托盘。
-- 界面：使用 Vue 3 和 Element Plus，支持简体中文、English 和深色主题。
+- 界面：使用 Flutter 构建，支持简体中文、English 和深色主题。
 
 ## 平台支持
 
 | 平台 | 形态 |
 | --- | --- |
-| Windows 10 / 11（另提供 Win7 兼容包） | NSIS 安装包 |
+| Windows 7 SP1 / 10 / 11（x64） | NSIS 安装包 |
 | macOS（Intel 和 Apple Silicon） | Universal PKG 安装包 |
-| Linux 桌面 | DEB 安装包（x86_64） |
+| Linux 桌面 | DEB / RPM 安装包（x86_64 / arm64） |
 | Linux 无头服务器 | tar.gz / DEB / RPM / Docker 镜像（x86_64 / aarch64） |
 
 ## 端口与网络
@@ -83,44 +83,55 @@ GUI 与后台服务通过 Windows 命名管道或 Unix 域套接字通信，不�
 ## 仓库结构
 
 ```text
-src/            Vue 3 + TypeScript 前端（Element Plus、Pinia、vue-i18n）
-src-tauri/      Tauri 壳、系统托盘与打包配置（NSIS / macOS / 图标）
+flutter_client/ Flutter 桌面客户端（Windows、macOS、Linux、Android）和 Web 管理界面
 core/           Rust 核心库：认证、设备、P2P 隧道、WireGuard、Web 管理
 service/ cli/ notifier/   后台服务、命令行与通知辅助程序
+resources/      各平台共用的运行资源：默认配置、wintun.dll、图标、Web 管理资源
 scripts/        各平台构建脚本（详见 BUILD.md）
-packaging/      Linux 打包（Docker builder、deb 安装脚本）
+packaging/      Linux 与 macOS 打包文件
 vendor/ third_party/      内嵌第三方代码（riperf3、wireguard-tools）
 ```
 
 ## 构建
 
-构建需要 Node.js、Rust 和 Tauri CLI。还需在相邻目录准备两份源码：
+桌面端的版本号取自 `flutter_client/pubspec.yaml`。构建需要 Flutter 3.19.6、Rust 1.77.2、Go 和 Node.js，打 Windows 安装包还需要 NSIS 3。还需在相邻目录准备两份源码：
 
 - `../p2premote-punch-rs`：NAT 穿透库。
 - `../p2premote-wg-ffi`：WireGuard FFI。
 
-构建脚本会从 Release 产物中获取远程桌面组件 RustDeskTiny。Linux 交叉编译、macOS 签名和公证的说明见 [BUILD.md](BUILD.md)。
+远程桌面组件 RustDeskTiny 按需下载，不随安装包分发。Linux 交叉编译、macOS 签名和公证的说明见 [BUILD.md](BUILD.md)。
 
 ```powershell
-# Windows（PowerShell）
-.\scripts\build-windows.ps1 -v 1.12.0
+# Windows（PowerShell）：先出程序目录，再打 NSIS 安装包
+.\flutter_client\build-windows.ps1 -Flutter C:\sdk\flutter\bin\flutter.bat -Mode release
+.\flutter_client\build-installer.ps1
 ```
 
 ```bash
 # macOS（无证书内部测试加 --unsigned）
-./scripts/build-macos.sh -v 1.12.0
+./flutter_client/build-macos.sh --no-sccache --unsigned
 
-# Linux：统一构建 GUI 和 Headless 四种格式，在 Linux / WSL 中执行，本机只需 Docker
-./scripts/build-linux.sh -v 1.12.0
+# Linux 桌面：程序目录、DEB 和 RPM
+FLUTTER=/path/to/flutter/bin/flutter bash flutter_client/build-linux.sh
+bash flutter_client/build-deb.sh
+bash flutter_client/build-rpm.sh
+
+# Linux Headless：tar.gz / DEB / RPM / Docker 镜像，在 Linux / WSL 中执行，本机只需 Docker
+./scripts/build-linux.sh -v 1.14.1
 ```
 
 ## 本地开发
 
 ```bash
-npm install
-npm run tauri dev        # 桌面开发模式（Vite + Tauri）
-npm run build            # 前端类型检查 + 构建
-npx playwright test      # 端到端测试
+# 桌面程序（Windows、macOS 或 Linux）
+cd flutter_client
+flutter pub get
+flutter run -d windows
+flutter analyze
+flutter test
+
+# Web 管理界面（输出到 resources/web），在仓库根目录执行
+npm run build:web-admin
 ```
 
 ## 下载安装

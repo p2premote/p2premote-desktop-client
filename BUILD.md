@@ -1,28 +1,30 @@
 # 桌面客户端编译说明
 
-本文档覆盖桌面客户端的 Windows 交付产物，以及 Linux 的统一四格式交付。所有版本号都使用 `-v` 传入，格式为三段式 SemVer，例如 `1.6.4`。Linux 统一脚本会把当前 Git 短提交号追加到内部构建版本中。
+本文覆盖 Windows、macOS、Linux 桌面安装包，以及 Linux Headless 的四种交付格式。
+
+桌面端的版本号只有一个来源：`flutter_client/pubspec.yaml` 里的三段式 SemVer，例如 `1.14.1`。Linux Headless 用 `-v` 传入同一个版本号，脚本会把 Git 短提交号追加到内部构建版本中。
 
 ## 产物总览
 
 | 产物 | 架构 | 编译入口 |
 | --- | --- | --- |
-| Windows GUI 安装包 | 当前 Windows 主机架构（通常为 x64） | `scripts/build-windows.ps1` |
-| macOS GUI PKG | Universal（x86_64 + arm64） | `scripts/build-macos.sh` |
-| Linux GUI DEB | x86_64 | `scripts/build-linux-gui.sh -v <version>` |
-| Linux Headless 裸压缩包、DEB、RPM、Docker 镜像 tar | x86_64 / aarch64 | `scripts/build-linux.sh` |
+| Windows GUI 安装包（Windows 7 SP1、10、11 通用） | x64 | `flutter_client/build-windows.ps1`、`flutter_client/build-installer.ps1` |
+| macOS GUI PKG | Universal（x86_64、arm64） | `flutter_client/build-macos.sh` |
+| Linux GUI DEB、RPM | x86_64、arm64 | `flutter_client/build-linux.sh`、`build-deb.sh`、`build-rpm.sh` |
+| Linux Headless 裸压缩包、DEB、RPM、Docker 镜像 tar | x86_64、aarch64 | `scripts/build-linux.sh` |
 
-编译缓存统一放在 `target/<构建目标>/`，发布物统一放在 `artifacts/<发布目标>/`。`target` 可随时清理，不再保存需要交付的安装包；`artifacts` 不参与 Cargo 增量编译，也不会被前端 Vite 清理。主要目录如下：
+发布物的位置：
 
 ```text
-target/windows-x64/             artifacts/windows-x64/
-target/windows-win7-x64/        artifacts/windows-win7-x64/
-target/linux-gui-x64/           artifacts/linux-gui-x64/
-target/linux-headless-amd64/    artifacts/linux-headless/
-target/linux-headless-arm64/    artifacts/linux-headless/
-target/linux-docker-amd64/      artifacts/linux-docker/
-target/linux-docker-arm64/      artifacts/linux-docker/
-target/macos-universal/         artifacts/macos-universal/
+flutter_client/build/p2premote-<version>-windows-x64-setup.exe
+flutter_client/build/p2premote-<version>-macos-universal.pkg
+flutter_client/build/p2premote_<version>_<amd64|arm64>.deb
+flutter_client/build/p2premote-<version>-1.<x86_64|aarch64>.rpm
+artifacts/linux-headless/
+artifacts/linux-docker/
 ```
+
+Cargo 缓存的位置：Windows 和 Linux GUI 在 `flutter_client/build/native`，macOS 在 `target/macos-universal`，Headless 在 `RUST_CACHE_ROOT`（默认 `/mnt/n/rust-cache`）下的 `wsl/` 和 `docker-<arch>/`。缓存可以随时清理，发布物不放在缓存目录里。
 
 Linux Headless 图形安装入口明确支持 Deepin/UOS（DDE）和银河麒麟、
 Ubuntu Kylin、openKylin（UKUI）的桌面版本，支持 x86_64
@@ -30,51 +32,56 @@ Ubuntu Kylin、openKylin（UKUI）的桌面版本，支持 x86_64
 通过系统 Polkit 密码窗口完成安装；无桌面服务器仍使用
 `sudo ./install-service.sh`。
 
-## 1. Windows GUI
+## Windows GUI
 
-在 PowerShell 中执行：
+在 PowerShell 中执行。Flutter SDK 不在 PATH 上时，用 `-Flutter` 指定它的 `flutter.bat`：
 
 ```powershell
-.\scripts\build-windows.ps1 -v 1.6.4
+.\flutter_client\build-windows.ps1 -Flutter C:\sdk\flutter\bin\flutter.bat -Mode release
+.\flutter_client\build-installer.ps1
 ```
 
-脚本会更新 Windows 客户端版本信息，然后执行 `npx tauri build`。Win10 与 Win7 的 Cargo 缓存分别位于 `target/windows-x64` 和 `target/windows-win7-x64`，最终 NSIS 安装包位于：
+第一个脚本编译 Flutter 程序、Rust 桥接库和后台服务（service、CLI、notifier），产物在 `flutter_client\build\windows\x64\runner\Release`。第二个脚本用 NSIS 3 编译 `flutter_client/packaging/windows/installer.nsi`，安装包输出到 `flutter_client\build\p2premote-<version>-windows-x64-setup.exe`。脚本依次在 PATH、`NSISDIR` 和 Program Files 里查找 `makensis.exe`，也可以用 `-NsisPath` 指定。
 
-```text
-artifacts\windows-x64\
-```
+构建要求 Flutter 3.19.6、Rust 1.77.2、Go、Node.js 和 MSVC 工具链。相邻目录 `../p2premote-punch-rs` 与 `../p2premote-wg-ffi` 必须存在：Punch 由 Cargo 以源码依赖集成，Go 侧只构建 WireGuard FFI。设置 `P2PREMOTE_WG_FFI_DIR` 指向 wg-ffi 仓库后，core 的构建脚本会生成 `resources/p2premote-wg.dll`。缺少任何必需的工具、源码或资源时，构建直接失败。
 
-Win7 安装包输出到 `artifacts\windows-win7-x64\`。普通 Windows 包保持 `p2pRemote_<version>-<git-sha>_x64-setup.exe` 命名；Win7 包使用 `p2pRemote_<version>-<git-sha>_windows-win7-x64-setup.exe`，不同兼容目标不会互相覆盖。
+Windows 7 SP1、10 和 11 共用这一个安装包，运行时按系统选择远程桌面组件。远程桌面组件 RustDeskTiny 默认按需下载，不随包分发。加 `-BundleDesktopEngine` 才会把引擎安装器打进包里。本地已有 `resources/RustDeskTiny-install.exe` 时直接复用；没有时按 `scripts/rustdesktiny-artifacts.env` 的钉版从 GitHub Release 下载，并校验 SHA-256。也可以用 `-EngineInstaller` 指定其他安装包。`-ReleaseTarget windows-win7-x64` 仍可打出只面向 Win7 的包，内置引擎时使用 RustDeskTinyLegacy 仓库发布的 `RustDeskTinyLegacy-install.exe`。
 
-要求已安装 Node.js、Rust、Tauri CLI、Windows 编译工具链，并且相邻目录 `../p2premote-punch-rs` 与 `../p2premote-wg-ffi` 必须存在；Rust Punch 由 Cargo 以源码依赖集成，脚本只构建独立的 WireGuard FFI。任何必需工具、源码或资源缺失都会直接失败。
+## macOS GUI
 
-RustDeskTiny 引擎安装包使用预编译产物，不进 git：本地 `src-tauri/resources/RustDeskTiny-install.exe` 已存在时直接复用，缺失时（如 CI）按 `scripts/rustdesktiny-artifacts.env` 钉版从 GitHub Release 自动下载并校验 SHA-256；也可用 `-RustDeskTinyInstaller` 或环境变量 `RUSTDESK_TINY_INSTALLER` 指定其他安装包。Win7 包使用的 `RustDeskTinyLegacy-install.exe` 来自独立的 RustDeskTinyLegacy 仓库 Release，遵循同样的"本地优先、缺失自动下载"策略。
-
-## 2. macOS GUI
-
-正式发布必须在 macOS 主机配置 Developer ID Application 证书与 Apple 公证凭据后执行：
+正式发布必须在 macOS 主机配置 Developer ID Application 证书和 Apple 公证凭据后执行：
 
 ```bash
 export APPLE_SIGNING_IDENTITY='Developer ID Application: ...'
 export APPLE_NOTARY_KEYCHAIN_PROFILE='p2premote-notary'
-./scripts/build-macos.sh -v 1.11.2
+./flutter_client/build-macos.sh --no-sccache
 ```
 
-脚本会构建 x86_64 与 arm64 的 service、CLI、WireGuard 数据面动态库（`libp2premote-wg.dylib`）及 Tauri GUI，合并为 Universal App，随后签名、公证并打包生成 `artifacts/macos-universal/p2pRemote_<version>_macos-universal.pkg`。编译缓存位于 `target/macos-universal`。没有发布证书的内部测试机可使用 `--unsigned` 生成 ad-hoc 签名、未经公证的 PKG；该产物只用于测试，不应对外分发：
+脚本构建 x86_64 和 arm64 两种架构的 service、CLI、WireGuard 数据面动态库（`libp2premote-wg.dylib`）、Rust 桥接库和 Flutter GUI，合并成 Universal App，再签名、公证，最后生成 `flutter_client/build/p2premote-<version>-macos-universal.pkg`。构建需要完整 Xcode，用 `FLUTTER` 环境变量指定 Flutter SDK。没有发布证书时可以加 `--unsigned`，生成 ad-hoc 签名、未经公证的 PKG。这种包只用于测试，不要对外分发：
 
 ```bash
-./scripts/build-macos.sh -v 1.11.2 --no-sccache --unsigned
+./flutter_client/build-macos.sh --no-sccache --unsigned
 ```
 
-与 Windows/Linux 一致，Punch/Exchange 由 `../p2premote-punch-rs` 以 Cargo 源码依赖集成，Go 侧只从 `../p2premote-wg-ffi` 构建 wgonly 的 userspace WireGuard 数据面（产物 `libp2premote-wg.dylib`，与 Windows 的 `p2premote-wg.dll` 同源同参数）；相邻目录这两个仓库必须存在，不再依赖 Go 版 `p2premote-punch` 老库。
+与 Windows/Linux 一致，Punch/Exchange 由 `../p2premote-punch-rs` 以 Cargo 源码依赖集成，Go 侧只从 `../p2premote-wg-ffi` 构建 wgonly 的 userspace WireGuard 数据面（产物 `libp2premote-wg.dylib`，与 Windows 的 `p2premote-wg.dll` 同源同参数）；相邻目录这两个仓库必须存在。
 
-macOS 包内嵌 Universal `RustDeskTiny.app`。首次远程控制前，用户需要在“系统设置 → 隐私与安全性”中为 RustDeskTiny 授予屏幕录制、辅助功能和输入监控权限。
+RustDeskTiny 默认按需下载。设置 `RUSTDESK_TINY_APP` 指向一个已合成的 Universal `RustDeskTiny.app`，才会把它打进包里。首次远程控制前，用户需要在“系统设置 → 隐私与安全性”里为 RustDeskTiny 授予屏幕录制、辅助功能和输入监控权限。
 
-RustDeskTiny 不在本机编译：与 Windows 的 `RustDeskTiny-install.exe`、Linux 的 `RustDeskTiny.deb` 一样使用预编译产物。两个单架构压缩包在 `src-tauri/resources/` 已存在时直接复用，缺失时（如 CI）按 `scripts/rustdesktiny-artifacts.env` 钉版从 GitHub Release 自动下载并校验 SHA-256；构建脚本随后自动解包并用 lipo 合成 Universal app。这些产物不进 git。
+## Linux GUI
 
-需要复用已合成的 app 时，可通过 `RUSTDESK_TINY_APP` 指向该 `RustDeskTiny.app` 跳过合并。由于不再编译 RustDeskTiny，macOS 构建机不需要完整 Xcode、Flutter 与 vcpkg，只需 Rust、Go 1.20+、Node.js 与 Command Line Tools。
+在 Linux 主机上执行。x64 和 ARM64 必须在对应架构的主机上构建，Flutter 3.19.6 不支持交叉编译 Linux ARM64：
 
-## 3. Linux Headless 四格式统一构建
+```bash
+FLUTTER=/path/to/flutter/bin/flutter bash flutter_client/build-linux.sh
+bash flutter_client/build-deb.sh
+bash flutter_client/build-rpm.sh
+```
+
+`build-linux.sh` 生成 `flutter_client/build/linux/<arch>/release/bundle`，`build-deb.sh` 和 `build-rpm.sh` 生成同架构的 DEB 与 RPM。构建需要 GTK 3、Ayatana AppIndicator、Rust 1.77.2、Go、Node.js 20 和 musl 编译器。CI 在 Debian 10 / glibc 2.28 的编译容器里构建，产物兼容 Debian 10、Ubuntu 20.04、Kylin V10 和 UOS V20 及更新的版本。
+
+RustDeskTiny 不随包分发。DEB（amd64）在设置页按需下载；RPM 版和 Linux ARM64 的官方 RustDeskTiny 产物还没发布，这两个平台暂时需要在外置工具里自行配置远程桌面。
+
+## Linux Headless 四格式统一构建
 
 Linux GUI 与 Headless 共用唯一一套 Debian 10 / glibc 2.28 编译镜像。可预先创建镜像：
 
@@ -83,21 +90,8 @@ Linux GUI 与 Headless 共用唯一一套 Debian 10 / glibc 2.28 编译镜像。
 ```
 
 正常编译脚本会先检查镜像；镜像不存在时会自动调用该脚本创建，不需要手工执行。
-GUI 与 Headless 不再分别维护 Ubuntu 18 和 Debian 10 镜像。
 当前 x64 编译镜像为 `p2premote-linux-compile:debian10-rust1.77-v1-amd64`，
 arm64 使用同一标签前缀的 `-arm64` 镜像。镜像创建入口统一为 `make_compile_image.sh`。
-GUI 构建入口为 `build-linux-gui.sh`，由上述 Debian 10 镜像执行。
-
-GUI 构建不会编译 RustDeskTiny：`build-linux-gui.sh` 启动容器前检查 `src-tauri/resources/RustDeskTiny.deb`，本地已有直接复用，缺失时按 `scripts/rustdesktiny-artifacts.env` 钉版自动下载并校验 SHA-256（该产物不进 git），然后执行：
-
-```bash
-./scripts/build-linux-gui.sh -v 1.12.1
-```
-
-GUI 编译完成后，打包脚本会解开 RustDeskTiny deb，将它的数据文件、运行依赖与服务安装逻辑合并进
-`artifacts/linux-gui-x64/p2premote_<version>-<commit-id>_amd64.deb`，AppImage 使用相同的版本与 commit id 后缀。GUI 与 Headless 仍输出到不同目录；
-Headless 包不包含 RustDeskTiny。需要临时使用其他文件名时，可通过 `RUSTDESK_TINY_DEB` 指定。
-GUI 的设备详情上报 `<version>-<commit-id>`；deb 的包版本仍为 `<version>`。
 
 必须在目标架构的 Linux 或 WSL shell 中执行，不能从 Windows PowerShell 直接调用 Linux 脚本：
 
@@ -105,7 +99,7 @@ GUI 的设备详情上报 `<version>-<commit-id>`；deb 的包版本仍为 `<ver
 ./scripts/build-linux.sh -v 1.6.4
 ```
 
-本机只需要 Docker：脚本会自动在 Debian 10 builder 容器内构建。裸机 headless 与 Docker 使用不同的 `P2PREMOTE_RELEASE_TARGET` 独立编译 service/CLI；Docker 不再复用 headless tar。两种构建共享依赖下载缓存，连续构建时复用已经生成的前端。首次运行会自动构建 builder 镜像，工具链下载较慢时可通过 `--proxy http://127.0.0.1:<port>` 指定代理，脚本会自动把 WSL localhost 映射到 Docker 宿主机。也可以使用 `P2PREMOTE_BUILDER_PROXY` 或标准的 `HTTPS_PROXY`、`HTTP_PROXY` 环境变量。
+本机只需要 Docker：脚本会自动在 Debian 10 builder 容器内构建。裸机 headless 与 Docker 使用不同的 `P2PREMOTE_RELEASE_TARGET` 独立编译 service/CLI；Docker 不再复用 headless tar。两种构建共享依赖下载缓存，连续构建时复用已经生成的 Web 管理界面。首次运行会自动构建 builder 镜像，工具链下载较慢时可通过 `--proxy http://127.0.0.1:<port>` 指定代理，脚本会自动把 WSL localhost 映射到 Docker 宿主机。也可以使用 `P2PREMOTE_BUILDER_PROXY` 或标准的 `HTTPS_PROXY`、`HTTP_PROXY` 环境变量。
 
 如果官方 Go 或 Node.js 下载站点连接不稳定，也可以分别设置 `P2PREMOTE_GO_DOWNLOAD_BASE` 和 `P2PREMOTE_NODE_DOWNLOAD_BASE` 覆盖下载根地址。下载命令默认强制 HTTP/1.1，并启用重试、断点续传和低速超时，避免 HTTP/2 中断后长时间卡住。
 
@@ -147,7 +141,7 @@ tar.gz、deb 和 rpm 都把程序、配置、日志及运行数据集中在 `/op
 
 脚本自动完成容器编排：宿主机缺少镜像时先自动 `docker build`（可用 `P2PREMOTE_BUILDER_PROXY=http://<proxy>` 加速工具链下载），然后把整个 p2premote-all 挂载到 `/workspace`，并用命名卷缓存 cargo target/registry、npm 与 Go 模块和构建缓存，重复构建只做增量编译。挂载仓库的属主与容器 root 不同时 git 会拒绝操作，脚本已在容器内自动执行 `git config --global --add safe.directory '*'` 放行。
 
-`P2PREMOTE_SKIP_WEB_BUILD=1 ./scripts/_build-linux-headless.sh -v 1.6.4` 仍可用于复用已构建好的前端 `dist`（在容器内同样生效）：它只跳过前端编译，仍会重新编译 punch、wireguard、Rust service/CLI，并把已有的前端 `dist` 打入包中；最终发布物仍写入 `artifacts/linux-headless`。
+`P2PREMOTE_SKIP_WEB_BUILD=1 ./scripts/_build-linux-headless.sh -v 1.6.4` 可用于复用已构建好的 Web 管理界面（`resources/web`，在容器内同样生效）：它只跳过 Web 管理界面的编译，仍会重新编译 punch、wireguard、Rust service/CLI，并把已有的 Web 资源打入包中；最终发布物仍写入 `artifacts/linux-headless`。
 
 ## 常用检查
 

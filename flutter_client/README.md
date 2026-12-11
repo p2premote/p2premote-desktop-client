@@ -10,7 +10,7 @@ Web 管理复用同一套 Flutter 业务页面，通过 HTTP 和 WebSocket 连�
 
 Windows 7 SP1 x64 发行目标使用 Flutter 3.19.6、Dart 3.3.4 和 Rust 1.77.2。Android JNI 使用 Rust 1.94.1 和 Android NDK 27.0.12077973。Android 最低系统版本为 Android 10，支持 arm64-v8a 和 x86_64。
 
-按桌面仓库的布局，在相邻目录准备 `p2premote-punch-rs` 和 `p2premote-wg-ffi`。Windows 构建还需要 `src-tauri/resources/p2premote-wg.dll`。Android 需要从 WireGuard 仓库的 `build-android-aar.sh` 生成 `libwgmobile.aar`。
+按桌面仓库的布局，在相邻目录准备 `p2premote-punch-rs` 和 `p2premote-wg-ffi`。Windows 构建需要 `resources/p2premote-wg.dll`，设置 `P2PREMOTE_WG_FFI_DIR` 指向 wg-ffi 仓库时由 core 的构建脚本生成。Android 需要从 WireGuard 仓库的 `build-android-aar.sh` 生成 `libwgmobile.aar`。
 
 ## 构建
 
@@ -22,13 +22,13 @@ Windows 7 SP1 x64 发行目标使用 Flutter 3.19.6、Dart 3.3.4 和 Rust 1.77.2
 
 脚本编译 Flutter 程序、Rust 桥接库和后台服务，再复制运行依赖。产物位于 `build/windows/x64/runner/Release`。Flutter 通过本机 IPC 访问服务，设置页可以启用后台服务。
 
-构建脚本会检查 Flutter 和 Rust 的版本。安装包使用 NSIS，包含远程桌面组件、WireGuard 组件和应用所需运行库。默认 `windows-win7-x64` 目标使用 RustDeskTinyLegacy；`-ReleaseTarget windows-x64` 使用普通 Windows 版本的 RustDeskTiny。两个目标目前共用 Flutter 3.19.6 和 Rust 1.77.2 构建基线。
+构建脚本会检查 Flutter 和 Rust 的版本。安装包使用 NSIS，包含后台服务、通知程序、WireGuard 组件和 Web 管理资源。Windows 7 SP1、10 和 11 共用一个 `windows-x64` 包，运行时按系统选择远程桌面组件。Flutter 3.19.6 和 Rust 1.77.2 是桌面端的构建基线。
 
 ```powershell
 .\build-installer.ps1
 ```
 
-安装包位于 `build/p2premote-1.14.1-windows-win7-x64-setup.exe`，普通 Windows 目标为 `build/p2premote-1.14.1-windows-x64-setup.exe`。打包脚本读取构建目录中的目标记录；显式传入的 `-ReleaseTarget` 必须与构建目标一致。脚本使用仓库原有 Tauri CLI 和 `src-tauri/installer-v1.nsi` 模板，将已编译的 Flutter 程序及依赖交给原打包器，沿用安装向导、升级、快捷方式和卸载数据选项。打包前需安装仓库的 npm 依赖。Windows 窗口关闭后保留托盘入口；收到连接请求时显示通知，点击通知可打开审批位置。已建立的连接可启动 RustDeskTiny，Windows 对端上报 RDP 服务时还可打开系统远程桌面配置。
+安装包位于 `build/p2premote-<版本>-<目标>-setup.exe`。打包脚本读取构建目录中的目标记录，显式传入的 `-ReleaseTarget` 必须与构建目标一致。脚本用 NSIS 3 直接编译 `packaging/windows/installer.nsi`，`makensis.exe` 依次从 PATH、`NSISDIR` 和 Program Files 查找，也可以用 `-NsisPath` 指定。安装向导、升级、快捷方式和卸载数据选项与旧安装包一致，覆盖升级时会移除旧的 `p2premoteRemote.exe` 和它的快捷方式。远程桌面组件默认按需下载，加 `-BundleDesktopEngine` 才随包内置。Windows 窗口关闭后保留托盘入口；收到连接请求时显示通知，点击通知可打开审批位置。已建立的连接可启动 RustDeskTiny，Windows 对端上报 RDP 服务时还可打开系统远程桌面配置。
 
 Windows 图形入口为 `p2premote.exe`。服务、CLI、网络组件和 Web 管理资源位于 `resources/`，机器数据继续使用安装目录中的 `data/`。桌面登录页可保存账号会话并启用自动登录；恢复会话通过后台持有的 refresh token 完成，界面不保存密码。设置页的自启动开关同步更新用户启动项和后台服务的启动方式。
 
@@ -59,13 +59,13 @@ git clone --depth 1 --branch 3.19.6 https://github.com/flutter/flutter.git /path
 FLUTTER=/path/to/flutter/bin/flutter P2PREMOTE_WG_CC=musl-gcc bash build-linux.sh
 ```
 
-在同一 Linux 构建环境执行 `bash build-deb.sh`，生成 `build/p2premote_1.14.1_amd64.deb` 或 `build/p2premote_1.14.1_arm64.deb`，还需安装 `dpkg-dev`。脚本校验程序与 RustDeskTiny 的架构，按实际 ELF 依赖生成运行库要求，并解包合入三方组件。使用 `sudo apt install ./build/p2premote_1.14.1_amd64.deb` 安装；ARM64 使用对应的 `arm64.deb`。
+在同一 Linux 构建环境执行 `bash build-deb.sh`，生成 `build/p2premote_<版本>_amd64.deb` 或 `build/p2premote_<版本>_arm64.deb`，还需安装 `dpkg-dev`；`bash build-rpm.sh` 生成同架构的 RPM。脚本校验程序架构，并按实际 ELF 依赖生成运行库要求。使用 `sudo apt install ./build/p2premote_1.14.1_amd64.deb` 安装；ARM64 使用对应的 `arm64.deb`。
 
-ARM64 的 RustDeskTiny 预编译 DEB 放在 `src-tauri/resources/RustDeskTiny-arm64.deb`，也可通过 `RUSTDESK_TINY_DEB=/path/to/arm64.deb bash build-deb.sh` 指定。自动下载使用 `scripts/rustdesktiny-artifacts.env` 中的 `RUSTDESK_TINY_LINUX_ARM64_VERSION`、`RUSTDESK_TINY_LINUX_ARM64_ASSET` 和 `RUSTDESK_TINY_LINUX_ARM64_SHA256`。正式产物发布后填写这些钉版信息。版本策略服务需同步支持 `linux-gui-aarch64` 目标，并配置对应的 ARM64 下载地址。
+RustDeskTiny 不随包分发。DEB（amd64）在设置页按需下载；RPM 版和 Linux ARM64 的官方 RustDeskTiny 产物还没发布，这两个平台暂时需要在外置工具里自行配置。版本策略服务需同步支持 `linux-gui-aarch64` 目标，并配置对应的 ARM64 下载地址。
 
 树莓派 Debian 13 ARM64 已完成含本地 RustDeskTiny 的调试 DEB 构建、首次安装、覆盖安装、服务和图形验证。调试包默认通过 XWayland 运行，正式三方产物配置保持独立。构建环境、产物和图形限制见 [Linux ARM64 验证记录](../docs/flutter-linux-arm64-validation.md)。
 
-Linux 安装包已在 Ubuntu 20.04.6 x64 编译并验证首次安装、覆盖安装、服务、自启动、GUI 和 Web 资源访问，详见 [Ubuntu 20.04 验证记录](../docs/flutter-ubuntu20-validation.md)。内置 RustDeskTiny 使用 1.5.2 Release 下的 `RustDeskTiny-1.5.1.deb`，由构建脚本解包合入安装包。该三方产物要求 GLIBC 2.28，Ubuntu 18.04 的 glibc 2.27 无法满足。
+Linux 安装包已在 Ubuntu 20.04.6 x64 编译并验证首次安装、覆盖安装、服务、自启动、GUI 和 Web 资源访问，详见 [Ubuntu 20.04 验证记录](../docs/flutter-ubuntu20-validation.md)。按需下载的 RustDeskTiny 1.5.1 要求 GLIBC 2.28，Ubuntu 18.04 的 glibc 2.27 无法满足。
 
 Linux 安装目录为 `/opt/p2premote`：Flutter 程序和资源在 `gui/`，服务、CLI、WireGuard 和 Web 资源在 `resources/`，机器状态仍在 `data/`。`p2premote` 和 `p2premote-cli` 为启动入口，`/opt/p2premote/p2premote` 保持为用户自启动项可调用的固定路径。覆盖安装保留机器状态和服务自启动设置。普通卸载保留机器数据，purge 删除机器数据。
 
@@ -73,7 +73,7 @@ Linux 的应用 ID 为 `top.p2premote.client`，桌面入口为 `top.p2premote.c
 
 macOS 在 Mac 主机执行 `FLUTTER=/path/to/flutter/bin/flutter bash build-macos.sh --no-sccache --unsigned`，生成 `build/p2premote-1.14.1-macos-universal.pkg`。构建需要 Xcode、Rust、Go 和 Node.js，并编译 x86_64、arm64 两种架构的 Rust 桥接库、服务及 WireGuard 库。脚本复用仓库的 macOS 安装流程，应用安装为 `/Applications/p2pRemote.app`，机器数据仍位于 `/Library/Application Support/p2pRemote`。
 
-`--unsigned` 用于测试包。正式构建去掉该参数，并配置 `APPLE_SIGNING_IDENTITY` 和 `APPLE_NOTARY_KEYCHAIN_PROFILE`，完成应用签名和公证。RustDeskTiny 使用仓库固定版本的两个架构产物，合并后随安装包部署。
+`--unsigned` 用于测试包。正式构建去掉该参数，并配置 `APPLE_SIGNING_IDENTITY` 和 `APPLE_NOTARY_KEYCHAIN_PROFILE`，完成应用签名和公证。RustDeskTiny 默认按需下载；设置 `RUSTDESK_TINY_APP` 指向已合成的 Universal `RustDeskTiny.app` 时，才随安装包部署。
 
 ## Web 管理构建
 
@@ -84,7 +84,7 @@ $env:FLUTTER = 'C:\sdk\flutter\bin\flutter.bat'
 npm run build:web-admin
 ```
 
-脚本使用 HTML 渲染器，生成 `flutter_client/build/web`，并整理到 `src-tauri/resources/web`。安装包从此目录复制 Web 资源。Windows、Linux、macOS 和无界面 Linux / Docker 的构建入口均已接入；已有产物可通过 `P2PREMOTE_SKIP_WEB_BUILD=1` 复用。
+脚本使用 HTML 渲染器，生成 `flutter_client/build/web`，并整理到 `resources/web`。安装包从此目录复制 Web 资源。Windows、Linux、macOS 和无界面 Linux / Docker 的构建入口均已接入；已有产物可通过 `P2PREMOTE_SKIP_WEB_BUILD=1` 复用。
 
 关闭桌面界面后，Rust 服务仍提供 `http://127.0.0.1:48083`。浏览器管理的是服务所在主机，原生窗口、托盘和远程桌面程序启动由桌面客户端提供。
 

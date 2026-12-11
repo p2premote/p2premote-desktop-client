@@ -67,7 +67,7 @@ Linux 和 macOS：
 FLUTTER=/path/to/flutter/bin/flutter node scripts/build-flutter-web.mjs
 ```
 
-构建产物位于 `flutter_client/build/web`，脚本将资源整理到 `src-tauri/resources/web`。Flutter Windows、Linux、macOS，以及原有无界面 Linux / Docker 打包流程均从此目录复制 Web 资源。`P2PREMOTE_SKIP_WEB_BUILD=1` 复用已经构建的 Flutter Web 产物。
+构建产物位于 `flutter_client/build/web`，脚本将资源整理到 `resources/web`。Flutter Windows、Linux、macOS，以及无界面 Linux / Docker 打包流程均从此目录复制 Web 资源。`P2PREMOTE_SKIP_WEB_BUILD=1` 复用已经构建的 Flutter Web 产物。
 
 升级时同时部署 Rust 服务和 Web 资源，新界面需要服务支持 `flutter_command`。静态资源目录解析和 `P2PREMOTE_WEB_UI_DIR` 保持原有约定。
 

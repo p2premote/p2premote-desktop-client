@@ -16,7 +16,7 @@
 
 Win7 包固定使用 Flutter 3.19.6 和随附的 Dart 3.3.4。Flutter 团队将 3.19 定为最后支持 Windows 7 的稳定系列。构建在现代 Windows x64 主机上执行，部署目标为 Windows 7 SP1 x64。Win7 单独固定 SDK、Windows runner 和插件版本；共享页面使用 Dart 3.3 可编译的语法和 Flutter 3.19 已提供的接口。其他平台可按各自的发布工具链升级。[Flutter 平台支持决议](https://github.com/flutter/flutter/issues/140830) · [官方 SDK 版本清单](https://storage.googleapis.com/flutter_infra_release/releases/releases_windows.json)
 
-Rust 桥接 DLL 和服务沿用项目 Win7 构建脚本的 Rust 1.77.2。安装包包含 Flutter 引擎、应用资源、桥接 DLL、后台服务及其网络组件，远程桌面沿用 RustDeskTinyLegacy。Flutter 主窗口由引擎直接绘制。构建时分别收集 Flutter 和后台的运行依赖。[现有 Win7 打包脚本](../scripts/build-windows-win7.ps1)
+Rust 桥接 DLL 和服务使用 Rust 1.77.2。Windows 7 SP1、10 和 11 共用一个安装包，其中包含 Flutter 引擎、应用资源、桥接 DLL、后台服务及其网络组件。远程桌面组件按系统选择：Win7 使用 RustDeskTinyLegacy，其他版本使用 RustDeskTiny，都按需下载。Flutter 主窗口由引擎直接绘制。构建时分别收集 Flutter 和后台的运行依赖。[Windows 打包脚本](../flutter_client/build-windows.ps1)
 
 Windows runner 使用 Visual Studio 2022 的 v143 工具链，当前构建收集的 C++ 运行库版本为 14.42。Win7 构建保留 Visual Studio 2022 工具链。微软从 Visual Studio 2026 起移除了 Win7 目标。[Microsoft C++ 目标平台说明](https://learn.microsoft.com/en-us/cpp/overview/supported-platforms-visual-cpp?view=msvc-170)
 
@@ -34,7 +34,7 @@ Windows runner 使用 Visual Studio 2022 的 v143 工具链，当前构建收集
 | `flutter_client/android/` | Flutter 插件连接 Activity、账号存储、在线服务和 VPN 服务。Gradle 打包打洞 JNI、WireGuard AAR 和测速库 |
 | 各桌面 runner | 接管窗口、托盘、系统通知和外部程序启动。安装程序负责安装后台服务及平台所需的网络组件 |
 
-桌面适配以 [控制协议](../core/src/control.rs) 和 [Tauri 命令](../src-tauri/src/commands/) 为依据。账号和设备命令通过 Windows 命名管道或 Unix 域套接字交给服务。邀请信息解析等本地操作复用 Rust 核心。RustDeskTiny 继续作为独立程序，通过已建立的隧道连接对端。Windows 的 RDP 入口继续调用系统客户端。
+桌面适配以 [控制协议](../core/src/control.rs) 为依据。账号和设备命令通过 Windows 命名管道或 Unix 域套接字交给服务。邀请信息解析等本地操作复用 Rust 核心。RustDeskTiny 继续作为独立程序，通过已建立的隧道连接对端。Windows 的 RDP 入口继续调用系统客户端。
 
 Android 适配以原仓库的 `MainActivity.java`、`WgvpnService.java`、`PresenceService.java` 和 `SessionStore.java` 为依据。将 Activity 中的授权回调和操作调度移入插件，保留后台服务对打洞、套接字 protect、WireGuard 和路由的所有权。Flutter 用 MethodChannel 下达命令，用 EventChannel 接收状态。锁屏、切换应用和重建 Activity 都按服务实际状态恢复界面。
 

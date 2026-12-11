@@ -34,15 +34,15 @@ For product documentation, see [docs/client-product-spec.md](docs/client-product
 - Web administration: manage the client in a browser. Initialization uses trust on first use (TOFU), with support for security codes and source IP allowlists.
 - Speed tests: use the built-in iperf3 protocol implementation. See [vendor/riperf3](vendor/riperf3) for the code.
 - System integration: background service, CLI, desktop notifications, startup at boot, and system tray.
-- Interface: built with Vue 3 and Element Plus, with Simplified Chinese and English support and a dark theme.
+- Interface: built with Flutter, with Simplified Chinese and English support and a dark theme.
 
 ## Supported Platforms
 
 | Platform | Package |
 | --- | --- |
-| Windows 10 / 11 (a Win7-compatible package is also available) | NSIS installer |
+| Windows 7 SP1 / 10 / 11 (x64) | NSIS installer |
 | macOS (Intel and Apple Silicon) | Universal PKG installer |
-| Linux desktop | DEB package (x86_64) |
+| Linux desktop | DEB / RPM package (x86_64 / arm64) |
 | Headless Linux server | tar.gz / DEB / RPM / Docker image (x86_64 / aarch64) |
 
 ## Ports and Networking
@@ -91,44 +91,55 @@ All of this traffic travels directly through the P2P tunnel without passing thro
 ## Repository Structure
 
 ```text
-src/            Vue 3 + TypeScript frontend (Element Plus, Pinia, vue-i18n)
-src-tauri/      Tauri shell, system tray, and packaging configuration (NSIS / macOS / icons)
+flutter_client/ Flutter desktop client (Windows, macOS, Linux, Android) and Web management UI
 core/           Rust core library: authentication, devices, P2P tunnels, WireGuard, web administration
 service/ cli/ notifier/   Background service, CLI, and notification helper
+resources/      Shared runtime resources: default configuration, wintun.dll, icons, Web management assets
 scripts/        Platform build scripts (see BUILD.md)
-packaging/      Linux packaging (Docker builder, deb installation scripts)
+packaging/      Linux and macOS packaging files
 vendor/ third_party/      Bundled third-party code (riperf3, wireguard-tools)
 ```
 
 ## Building
 
-Building requires Node.js, Rust, and the Tauri CLI. Place these two source dependencies in sibling directories:
+The desktop version comes from `flutter_client/pubspec.yaml`. Building requires Flutter 3.19.6, Rust 1.77.2, Go, Node.js, and NSIS 3 for the Windows installer. Place these two source dependencies in sibling directories:
 
 - `../p2premote-punch-rs`: NAT traversal library.
 - `../p2premote-wg-ffi`: WireGuard FFI.
 
-The build scripts fetch the RustDeskTiny remote desktop component from release artifacts. See [BUILD.md](BUILD.md) for Linux cross-compilation and macOS signing and notarization instructions.
+The remote desktop component RustDeskTiny is downloaded on demand and is not part of the packages. See [BUILD.md](BUILD.md) for Linux cross-compilation and macOS signing and notarization instructions.
 
 ```powershell
-# Windows (PowerShell)
-.\scripts\build-windows.ps1 -v 1.12.0
+# Windows (PowerShell): bundle, then NSIS installer
+.\flutter_client\build-windows.ps1 -Flutter C:\sdk\flutter\bin\flutter.bat -Mode release
+.\flutter_client\build-installer.ps1
 ```
 
 ```bash
 # macOS (add --unsigned for internal testing without a certificate)
-./scripts/build-macos.sh -v 1.12.0
+./flutter_client/build-macos.sh --no-sccache --unsigned
 
-# Linux: unified GUI and Headless build in four formats; run on Linux / WSL with only Docker required locally
-./scripts/build-linux.sh -v 1.12.0
+# Linux desktop: bundle, DEB and RPM
+FLUTTER=/path/to/flutter/bin/flutter bash flutter_client/build-linux.sh
+bash flutter_client/build-deb.sh
+bash flutter_client/build-rpm.sh
+
+# Linux Headless: tar.gz / DEB / RPM / Docker image; run on Linux / WSL, only Docker is required locally
+./scripts/build-linux.sh -v 1.14.1
 ```
 
 ## Local Development
 
 ```bash
-npm install
-npm run tauri dev        # Desktop development mode (Vite + Tauri)
-npm run build            # Frontend type checking and build
-npx playwright test      # End-to-end tests
+# Desktop app (Windows, macOS or Linux)
+cd flutter_client
+flutter pub get
+flutter run -d windows
+flutter analyze
+flutter test
+
+# Web management UI (outputs resources/web); run from the repository root
+npm run build:web-admin
 ```
 
 ## Download and Install

@@ -87,7 +87,7 @@ sudo env P2PREMOTE_INSTALL_ROOT=/opt/p2premote python3 \
 
 ## GNOME 托盘图标
 
-Linux 托盘使用原客户端的 `src-tauri/icons/32x32.png`。构建时将图标放入 bundle 的 `data/tray_icon.png`，DEB 安装为 `/opt/p2premote/gui/data/tray_icon.png`。AppIndicator 从程序目录定位该文件。
+Linux 托盘使用 `resources/icons/32x32.png`。构建时将图标放入 bundle 的 `data/tray_icon.png`，DEB 安装为 `/opt/p2premote/gui/data/tray_icon.png`。AppIndicator 从程序目录定位该文件。
 
 在实际 GNOME 桌面确认托盘显示 p2pRemote 橙色图标。StatusNotifier 的 `IconName` 为上述安装路径。DEB 中的图标与原版资源逐字节一致，安装后的图形程序与 DEB 内容一致。
 
