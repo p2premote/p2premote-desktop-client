@@ -2,7 +2,10 @@
 set -e
 
 case "$1" in
-  remove|purge)
+  remove)
+    rm -f /etc/systemd/system/p2premote-service.service
+    ;;
+  purge)
     rm -f /etc/systemd/system/p2premote-service.service
     rm -rf /opt/p2premote
     ;;

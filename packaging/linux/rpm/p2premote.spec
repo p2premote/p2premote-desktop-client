@@ -47,7 +47,6 @@ fi
 %postun
 if [ "$1" -eq 0 ]; then
   rm -f /etc/systemd/system/p2premote-service.service
-  rm -rf /opt/p2premote
 fi
 if command -v systemctl >/dev/null 2>&1; then
   systemctl daemon-reload >/dev/null 2>&1 || true

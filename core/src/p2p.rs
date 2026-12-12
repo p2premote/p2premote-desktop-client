@@ -728,7 +728,20 @@ async fn notify_remote_tunnel_stop(source_device_id: i64, health_addr: &str) -> 
     })
     .await
     .context("failed to send remote stop")?;
-    Ok(())
+    // The userspace data plane must remain alive until the peer consumes Stop.
+    // A flushed TCP write only queues bytes locally; the health server closes
+    // this dedicated connection after handling the message.
+    conn.close()
+        .await
+        .context("failed to close remote stop write side")?;
+    match tokio::time::timeout(std::time::Duration::from_secs(3), conn.next())
+        .await
+        .context("remote stop confirmation timeout")?
+        .context("failed to read remote stop confirmation")?
+    {
+        None => Ok(()),
+        Some(other) => Err(anyhow!("unexpected remote stop response: {:?}", other)),
+    }
 }
 
 async fn notify_p2p_end(config: &MachineConfig, request: NotifyP2PEndRequest) -> Result<()> {
@@ -1230,11 +1243,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn notify_remote_tunnel_stop_sends_stop_message() {
+    async fn notify_remote_tunnel_stop_waits_for_peer_to_close() {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind fake health server");
         let addr = listener.local_addr().expect("health addr");
+        let (received_tx, received_rx) = tokio::sync::oneshot::channel();
+        let (close_tx, close_rx) = tokio::sync::oneshot::channel();
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.expect("accept health client");
             let mut conn = TunnelControlConnection::new(stream);
@@ -1258,10 +1273,24 @@ mod tests {
                     reason: "remote_manual_disconnect".to_string(),
                 })
             );
+            received_tx.send(()).expect("report stop received");
+            close_rx.await.expect("wait before closing connection");
+            conn.close().await.expect("confirm stop by closing");
         });
 
-        notify_remote_tunnel_stop(77, &addr.to_string())
+        let mut notify =
+            tokio::spawn(async move { notify_remote_tunnel_stop(77, &addr.to_string()).await });
+        received_rx.await.expect("peer received stop");
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), &mut notify)
+                .await
+                .is_err(),
+            "keep the data plane until peer confirmation"
+        );
+        close_tx.send(()).expect("allow peer confirmation");
+        notify
             .await
+            .expect("notify task")
             .expect("notify remote stop");
         server.await.expect("server task");
     }

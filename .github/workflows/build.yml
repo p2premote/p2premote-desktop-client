@@ -182,6 +182,9 @@ jobs:
       - name: Checkout p2premote-desktop-client
         uses: actions/checkout@v4
 
+      - name: Verify DEB replacement and data retention
+        run: sudo python3 flutter_client/integration_test/linux_package_replacement_test.py
+
       - name: Checkout p2premote-punch-rs
         uses: actions/checkout@v4
         with:
@@ -266,6 +269,7 @@ jobs:
                 dpkg-dev binutils unzip python3
               trap '\''chown -R "$HOST_UID:$HOST_GID" flutter_client/build flutter_client/.dart_tool resources "$PUB_CACHE" || true'\'' EXIT
               (cd flutter_client && "$FLUTTER" pub get)
+              cargo +1.77.2 test -p p2premote-core --lib p2p::tests --target-dir flutter_client/build/native/linux
               cargo +1.77.2 test -p p2premote-flutter --lib --target-dir flutter_client/build/native/linux
               bash flutter_client/build-linux.sh
               bash flutter_client/build-deb.sh

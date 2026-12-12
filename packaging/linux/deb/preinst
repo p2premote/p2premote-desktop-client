@@ -1,6 +1,12 @@
 #!/bin/sh
 set -e
 
+# The installed Headless postrm runs after replacement files are unpacked.
+# Restrict the released remove|purge cleanup to purge before switching editions.
+if [ "$1" = "install" ] && [ -f /var/lib/dpkg/info/p2premote-headless.postrm ]; then
+  sed -i 's/^  remove|purge)$/  purge)/' /var/lib/dpkg/info/p2premote-headless.postrm
+fi
+
 if [ "$1" = "upgrade" ] || [ "$1" = "install" ]; then
   if command -v systemctl >/dev/null 2>&1; then
     systemctl stop p2premote-service.service >/dev/null 2>&1 || true
