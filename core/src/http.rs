@@ -41,6 +41,12 @@ pub fn build_client() -> Client {
         .timeout(Duration::from_secs(10))
         .pool_idle_timeout(Duration::from_secs(90))
         .tcp_keepalive(Duration::from_secs(30));
+    for certificate in crate::tls::additional_roots().expect("failed to load P2PREMOTE_CA_CERT") {
+        builder = builder.add_root_certificate(
+            reqwest::Certificate::from_der(certificate.as_ref())
+                .expect("invalid additional CA certificate"),
+        );
+    }
     if insecure_tls_enabled() {
         builder = builder.danger_accept_invalid_certs(true);
     }

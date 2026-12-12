@@ -9,7 +9,7 @@ use std::sync::{
 use tokio::sync::{mpsc, oneshot, Mutex as TokioMutex};
 use tokio::time::{interval, Duration, Instant};
 use tokio_tungstenite::{
-    client_async_tls_with_config, connect_async,
+    client_async_tls_with_config, connect_async_tls_with_config,
     tungstenite::{client::IntoClientRequest, Message},
     MaybeTlsStream, WebSocketStream,
 };
@@ -216,7 +216,7 @@ async fn connect_ws_stream(
             }
         }
     }
-    connect_async(request).await
+    connect_async_tls_with_config(request, None, false, crate::tls::websocket_connector()?).await
 }
 
 fn extract_non_loopback_host_port(
@@ -257,6 +257,7 @@ async fn try_connect_ws_bypass(
     const RESOLUTION_DELAY: Duration = Duration::from_millis(50);
     const STAGGER_DELAY: Duration = Duration::from_millis(250);
     let deadline = Instant::now() + TOTAL_BUDGET;
+    let connector = crate::tls::websocket_connector().map_err(|error| error.to_string())?;
 
     // A 与 AAAA 各自独立受 DNS 子预算约束并流式交付结果：
     // 任一地址族先返回即启动拨号（仅给另一族 50ms 合并窗口），一族超时绝不丢弃另一族已解析地址。
@@ -343,12 +344,13 @@ async fn try_connect_ws_bypass(
             let rem = deadline.saturating_duration_since(Instant::now());
             if !rem.is_zero() {
                 let req = request.clone();
+                let connector = connector.clone();
                 set.spawn(async move {
                     tokio::time::timeout(rem, async {
                         let tcp_stream = p2premote_punch::api::connect_tcp_bypass(target)
                             .await
                             .map_err(|e| format!("tcp connect ({}): {}", target, e))?;
-                        client_async_tls_with_config(req, tcp_stream, None, None)
+                        client_async_tls_with_config(req, tcp_stream, None, connector)
                             .await
                             .map_err(|e| format!("ws/tls handshake ({}): {}", target, e))
                     })
