@@ -139,6 +139,7 @@ pub enum WsEvent {
 const WS_PING_INTERVAL_SECS: u64 = 20;
 const WS_PONG_TIMEOUT_SECS: u64 = 10;
 const WS_MAX_CONSECUTIVE_FAILURES: u8 = 3;
+const WS_TUNNEL_SIGNAL_RETRY_WAKE_SECS: u64 = 3;
 
 #[derive(Debug, Default)]
 struct HeartbeatTracker {
@@ -186,6 +187,27 @@ impl HeartbeatTracker {
         self.pong_deadline = None;
         self.consecutive_failures = self.consecutive_failures.saturating_add(1);
         Some(self.consecutive_failures)
+    }
+
+    /// 检查隧道探活超时或常规心跳超时；若探活复用的在途 ping 已先超时，则立即触发重连。
+    fn check_reconnect_reason(&mut self, now: Instant) -> Option<&'static str> {
+        if self.probe_deadline.is_some_and(|deadline| now >= deadline) {
+            return Some("tunnel probe timed out");
+        }
+        if let Some(missed) = self.check_timeout(now) {
+            warn!(
+                "[ServiceWS] protocol pong missed: {}/{}",
+                missed,
+                WS_MAX_CONSECUTIVE_FAILURES
+            );
+            if self.probe_deadline.is_some() {
+                return Some("in-flight ping timed out during tunnel probe");
+            }
+            if missed >= WS_MAX_CONSECUTIVE_FAILURES {
+                return Some("heartbeat failed 3 consecutive times");
+            }
+        }
+        None
     }
 }
 
@@ -696,20 +718,9 @@ impl ServiceWsClient {
                         }
                     }
                     _ = timeout_ticker.tick() => {
-                        if heartbeat.probe_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-                            warn!("[ServiceWS] tunnel probe timed out, reconnecting");
+                        if let Some(reason) = heartbeat.check_reconnect_reason(Instant::now()) {
+                            warn!("[ServiceWS] {}, reconnecting", reason);
                             break;
-                        }
-                        if let Some(missed) = heartbeat.check_timeout(Instant::now()) {
-                            warn!(
-                                "[ServiceWS] protocol pong missed: {}/{}",
-                                missed,
-                                WS_MAX_CONSECUTIVE_FAILURES
-                            );
-                            if missed >= WS_MAX_CONSECUTIVE_FAILURES {
-                                warn!("[ServiceWS] heartbeat failed 3 consecutive times, reconnecting");
-                                break;
-                            }
                         }
                     }
                 }
@@ -764,20 +775,35 @@ impl ServiceWsClient {
         if !queued {
             wake.notify_one();
         }
+        let mut retry_wake = interval(Duration::from_secs(WS_TUNNEL_SIGNAL_RETRY_WAKE_SECS));
+        retry_wake.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        retry_wake.tick().await;
         let ready = tokio::time::timeout(Duration::from_secs(15), async {
-            while pongs.changed().await.is_ok() {
-                let generation = *pongs.borrow_and_update();
-                if self
-                    .send_channel
-                    .lock()
-                    .await
-                    .as_ref()
-                    .is_some_and(|(current, _)| *current == generation)
-                {
-                    return true;
+            loop {
+                tokio::select! {
+                    changed = pongs.changed() => {
+                        if changed.is_err() {
+                            return false;
+                        }
+                        let generation = *pongs.borrow_and_update();
+                        if self
+                            .send_channel
+                            .lock()
+                            .await
+                            .as_ref()
+                            .is_some_and(|(current, _)| *current == generation)
+                        {
+                            return true;
+                        }
+                    }
+                    _ = retry_wake.tick() => {
+                        // 网络恢复初期首次 bootstrap 可能快速失败，断连期间按短周期再次唤醒重试。
+                        if self.send_channel.lock().await.is_none() {
+                            wake.notify_one();
+                        }
+                    }
                 }
             }
-            false
         })
         .await;
         if matches!(ready, Ok(true)) {
@@ -1125,6 +1151,37 @@ mod tests {
             _ = client.wait_for_tunnel_signal(&wake) => panic!("no socket"),
             _ = wake.notified() => {}
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tunnel_probe_retries_bootstrap_wake_while_disconnected() {
+        let client = ServiceWsClient::new();
+        let wake = tokio::sync::Notify::new();
+        let wait = client.wait_for_tunnel_signal(&wake);
+        tokio::pin!(wait);
+        tokio::select! {
+            _ = &mut wait => panic!("no socket"),
+            _ = wake.notified() => {}
+        }
+        tokio::select! {
+            _ = &mut wait => panic!("should retry wake before timing out"),
+            _ = wake.notified() => {}
+        }
+    }
+
+    #[test]
+    fn heartbeat_probe_reconnects_immediately_when_inflight_ping_times_out() {
+        let start = Instant::now();
+        let mut heartbeat = HeartbeatTracker::default();
+        assert_eq!(heartbeat.begin_ping(start), Some(1));
+        let probe_at = start + Duration::from_secs(WS_PONG_TIMEOUT_SECS - 1);
+        heartbeat
+            .probe_deadline
+            .get_or_insert(probe_at + Duration::from_secs(3));
+        assert_eq!(heartbeat.begin_ping(probe_at), None);
+
+        let inflight_timeout = start + Duration::from_secs(WS_PONG_TIMEOUT_SECS);
+        assert!(heartbeat.check_reconnect_reason(inflight_timeout).is_some());
     }
 
     fn pending_ack(generation: u64) -> (PendingNotifyAck, oneshot::Receiver<Result<(), AppError>>) {

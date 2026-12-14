@@ -262,10 +262,11 @@ class _AssistanceFormState extends State<AssistanceForm> {
             'cancelled' => '自动建立已取消',
             _ => '对方设备已验证',
           };
-    final prefix = running
+    final attempt = job?['attempt'];
+    final prefix = running && attempt is num && attempt > 0
         ? context
             .tr('第 {attempt}/{max} 次，')
-            .replaceAll('{attempt}', '${job?['attempt'] ?? 0}')
+            .replaceAll('{attempt}', '$attempt')
             .replaceAll('{max}', '${job?['max_attempts'] ?? 0}')
         : '';
     final description = verifiedDevice == null

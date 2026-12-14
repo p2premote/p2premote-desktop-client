@@ -3,6 +3,9 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'widget_backend.dart';
+import 'package:p2premote_client/client_style.dart';
+import 'package:p2premote_client/desktop_device_panel.dart';
+import 'package:p2premote_client/desktop_tunnel_panel.dart';
 import 'package:p2premote_client/main.dart';
 
 class JobBackend extends WidgetBackend {
@@ -191,6 +194,134 @@ void main() {
     await tester.pump();
     expect(find.text('Retry'), findsNothing);
     expect(find.text('Cancel'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('Signal probe attempt 0 omits attempt counter in device and tunnel panels',
+      (tester) async {
+    await tester.pumpWidget(MaterialApp(
+        theme: clientTheme(Brightness.light, mobile: false),
+        home: Scaffold(
+            body: DesktopDevicePanel(
+          device: const {
+            'device_id': 2,
+            'device_uuid': 'test-peer',
+            'device_name': 'Peer',
+            'device_type': 'linux-gui',
+            'status': 'online',
+          },
+          local: false,
+          job: const {
+            'peer_device_id': 2,
+            'state': 'running',
+            'attempt': 0,
+            'max_attempts': 30,
+            'message': 'Checking signaling connection',
+          },
+          busy: false,
+          waking: false,
+          pro: true,
+          onRename: () {},
+          onDelete: () {},
+          onConnect: () {},
+          onDisconnect: () {},
+          onCancel: () {},
+          onWake: () {},
+          onRebuild: () {},
+          onKeep: (_) {},
+          onMembership: () {},
+          onDisableTcpRetry: () {},
+          onNetworkHelp: () {},
+          onRdp: () {},
+          onRemote: () {},
+          onSpeed: () {},
+          onCopy: (_) {},
+        ))));
+    await tester.pump();
+    expect(find.text('Checking signaling connection'), findsOneWidget);
+    expect(find.textContaining('0/30'), findsNothing);
+
+    await tester.pumpWidget(MaterialApp(
+        theme: clientTheme(Brightness.light, mobile: false),
+        home: Scaffold(
+            body: DesktopTunnelPanel(
+          status: const {
+            'wgvpn_sessions': [],
+            'tunnel_lifecycles': [
+              {
+                'peer_device_id': 2,
+                'role': 'active',
+                'state': 'connecting',
+                'attempt': 0,
+                'max_attempts': 30,
+                'message': 'Checking signaling connection',
+              }
+            ],
+          },
+          devices: const [
+            {
+              'device_id': 2,
+              'device_name': 'Peer',
+              'device_type': 'linux-gui',
+            }
+          ],
+          busy: false,
+          onRefresh: () {},
+          onDisconnect: (_) {},
+          onRetry: (_) {},
+          onCopy: (_) {},
+          onCancel: (_) {},
+        ))));
+    await tester.pumpAndSettle();
+    expect(find.text('Connecting'), findsOneWidget);
+    expect(find.textContaining('0/30'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('Confirming session does not style disconnect tile as primary',
+      (tester) async {
+    await tester.pumpWidget(MaterialApp(
+        theme: clientTheme(Brightness.light, mobile: false),
+        home: Scaffold(
+            body: DesktopDevicePanel(
+          device: const {
+            'device_id': 2,
+            'device_uuid': 'test-peer',
+            'device_name': 'Peer',
+            'device_type': 'linux-gui',
+            'status': 'online',
+          },
+          local: false,
+          session: const {
+            'peer_device_id': 2,
+            'is_active': true,
+            'health_state': 'connected',
+            'latency_ms': null,
+            'peer_virtual_ip': '100.99.71.2',
+          },
+          busy: false,
+          waking: false,
+          pro: true,
+          onRename: () {},
+          onDelete: () {},
+          onConnect: () {},
+          onDisconnect: () {},
+          onCancel: () {},
+          onWake: () {},
+          onRebuild: () {},
+          onKeep: (_) {},
+          onMembership: () {},
+          onDisableTcpRetry: () {},
+          onNetworkHelp: () {},
+          onRdp: () {},
+          onRemote: () {},
+          onSpeed: () {},
+          onCopy: (_) {},
+        ))));
+    await tester.pumpAndSettle();
+    final tile = tester.widget<ActionTile>(
+        find.widgetWithText(ActionTile, 'Disconnect tunnel'));
+    expect(tile.primary, isFalse);
     await tester.pumpWidget(const SizedBox());
   });
 }

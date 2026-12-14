@@ -195,12 +195,15 @@ class _DesktopTunnelPanelState extends State<DesktopTunnelPanel> {
   String badgeLabel(BuildContext context, Map session, bool ready) {
     final state = session['lifecycle_state']?.toString();
     if (state == 'connecting') {
-      final attempt = session['attempt'] ?? 1;
+      final attempt = session['attempt'];
       final max = session['max_attempts'] ?? 30;
-      return context
-          .tr('建立中 {attempt}/{max}')
-          .replaceAll('{attempt}', '$attempt')
-          .replaceAll('{max}', '$max');
+      if (attempt is num && attempt > 0) {
+        return context
+            .tr('建立中 {attempt}/{max}')
+            .replaceAll('{attempt}', '$attempt')
+            .replaceAll('{max}', '$max');
+      }
+      return context.tr('正在连接');
     }
     if (state == 'awaiting_approval' || session['approval_pending'] == true) {
       return context.tr('等待对方同意');

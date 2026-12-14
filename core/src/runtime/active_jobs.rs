@@ -244,6 +244,55 @@ pub(super) fn spawn_active_tunnel_job_task(
                 .get(&peer_device_id)
                 .cloned(),
         };
+        let (login_enabled, registration_abandoned, wake) = {
+            let guard = shared_for_task.lock();
+            (
+                guard.login_session_enabled,
+                guard.device_registration_abandoned,
+                guard.bootstrap_wake.clone(),
+            )
+        };
+        if !login_enabled {
+            publish_active_tunnel_job_failed(
+                &shared_for_task,
+                peer_device_id,
+                target_uuid_for_task,
+                0,
+                AppError::new(
+                    ErrorCode::ConnectionAuthorizeUnauthenticated,
+                    "not logged in",
+                )
+                .into(),
+            );
+            return;
+        }
+        let initial_config = match load_machine_config() {
+            Ok(config) => config,
+            Err(err) => {
+                publish_active_tunnel_job_failed(
+                    &shared_for_task,
+                    peer_device_id,
+                    target_uuid_for_task,
+                    0,
+                    err.into(),
+                );
+                return;
+            }
+        };
+        if let Err(err) = validate_active_tunnel_preconditions(
+            login_enabled,
+            registration_abandoned,
+            &initial_config,
+        ) {
+            publish_active_tunnel_job_failed(
+                &shared_for_task,
+                peer_device_id,
+                target_uuid_for_task,
+                0,
+                err.into(),
+            );
+            return;
+        }
         publish_connecting(
             &shared_for_task,
             peer_device_id,
@@ -251,7 +300,6 @@ pub(super) fn spawn_active_tunnel_job_task(
             0,
             false,
         );
-        let wake = shared_for_task.lock().bootstrap_wake.clone();
         tokio::select! {
             biased;
             _ = cancel_rx.changed() => {
@@ -338,6 +386,28 @@ pub(super) fn spawn_active_tunnel_job_task(
         )
         .await;
     });
+}
+
+fn validate_active_tunnel_preconditions(
+    login_session_enabled: bool,
+    registration_abandoned: bool,
+    config: &MachineConfig,
+) -> Result<(), AppError> {
+    // 未登录或缺少访问令牌时，bootstrap 不会建立信令连接，应直接返回鉴权错误。
+    if !login_session_enabled || config.auth_token.is_none() {
+        return Err(AppError::new(
+            ErrorCode::ConnectionAuthorizeUnauthenticated,
+            "not logged in",
+        ));
+    }
+    // 设备注册已被明确放弃时，bootstrap 也不会自动注册并重连信令，应立即暴露未注册错误。
+    if registration_abandoned && (config.device_id.is_none() || config.device_uuid.is_none()) {
+        return Err(AppError::new(
+            ErrorCode::RuntimeDeviceNotRegistered,
+            "device not registered",
+        ));
+    }
+    Ok(())
 }
 
 fn publish_connecting(
@@ -1214,6 +1284,67 @@ mod lifecycle_tests {
         let _ = stop.await;
         drop(slot);
         assert!(!shared.lock().active_tunnel_job_cancels.contains_key(&42));
+    }
+
+    #[test]
+    fn validate_preconditions_rejects_unauthenticated_and_abandoned_registration() {
+        let mut config = MachineConfig::default();
+        assert_eq!(
+            validate_active_tunnel_preconditions(false, false, &config)
+                .unwrap_err()
+                .code(),
+            ErrorCode::ConnectionAuthorizeUnauthenticated
+        );
+        assert_eq!(
+            validate_active_tunnel_preconditions(true, false, &config)
+                .unwrap_err()
+                .code(),
+            ErrorCode::ConnectionAuthorizeUnauthenticated
+        );
+        config.auth_token = Some("token".into());
+        // 尚未放弃注册时允许进入信令等待，由 bootstrap 完成注册并建连。
+        assert!(validate_active_tunnel_preconditions(true, false, &config).is_ok());
+        assert_eq!(
+            validate_active_tunnel_preconditions(true, true, &config)
+                .unwrap_err()
+                .code(),
+            ErrorCode::RuntimeDeviceNotRegistered
+        );
+        config.device_id = Some(1);
+        config.device_uuid = Some("uuid".into());
+        assert!(validate_active_tunnel_preconditions(true, true, &config).is_ok());
+    }
+
+    #[tokio::test]
+    async fn spawn_active_tunnel_job_fails_immediately_when_not_logged_in() {
+        let shared = Arc::new(Mutex::new(SharedRuntimeState::default()));
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        shared.lock().active_tunnel_job_cancels.insert(42, cancel_tx.clone());
+        spawn_active_tunnel_job_task(
+            shared.clone(),
+            ServiceWsClient::new(),
+            cancel_rx,
+            42,
+            "peer-uuid".into(),
+            None,
+            None,
+            Vec::new(),
+        );
+        tokio::time::timeout(Duration::from_secs(1), cancel_tx.closed())
+            .await
+            .expect("unauthenticated job should fail immediately without waiting for WS probe");
+        let state = shared.lock();
+        let job = state
+            .status
+            .active_tunnel_jobs
+            .iter()
+            .find(|item| item.peer_device_id == 42)
+            .expect("failed job status recorded");
+        assert_eq!(job.state, TunnelJobState::Failed);
+        assert_eq!(
+            job.error_code,
+            ErrorCode::ConnectionAuthorizeUnauthenticated.as_str()
+        );
     }
 }
 

@@ -205,7 +205,7 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
       final maxAttempts = lifecycle?['max_attempts'] ?? job?['max_attempts'];
       final rawMsg =
           (lifecycle?['message'] ?? job?['message'])?.toString().trim() ?? '';
-      if (attempt != null && maxAttempts != null) {
+      if (attempt is num && attempt > 0 && maxAttempts != null) {
         final suffix = rawMsg.isNotEmpty ? ' · $rawMsg' : '';
         statusDescription = context
             .tr('第 {attempt}/{max} 次尝试{suffix}')
@@ -457,6 +457,7 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
                   label: tunnelButtonLabel,
                   icon: 'Link',
                   primary: tunnelButtonAction != null &&
+                      session == null &&
                       !connecting &&
                       !awaitingApproval &&
                       !recovering,

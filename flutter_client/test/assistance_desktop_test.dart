@@ -153,4 +153,22 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.binding.setSurfaceSize(null);
   });
+
+  testWidgets('Assistance hides attempt prefix while checking signaling connection',
+      (tester) async {
+    final backend = DesktopAssistanceBackend();
+    await render(tester, backend, null);
+    await connect(tester);
+    await render(tester, backend, {
+      'peer_device_id': 2,
+      'state': 'running',
+      'attempt': 0,
+      'max_attempts': 30,
+      'message': 'Checking signaling connection',
+    });
+    expect(find.text('Checking signaling connection'), findsOneWidget);
+    expect(find.textContaining('0/30'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    await tester.binding.setSurfaceSize(null);
+  });
 }
