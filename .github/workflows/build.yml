@@ -59,7 +59,7 @@ concurrency:
 
 env:
   CHECKOUT_TOKEN: ${{ secrets.CROSS_REPO_TOKEN || github.token }}
-  PUNCH_RS_REF: 83edc3c13867176611f1c8a53870fea0912ceb9d
+  PUNCH_RS_REF: fb1160f9735ca65571acecbbcebacd47c16bd709
   WG_FFI_REF: 9c5b8ae6ed15f111629abf46118aa8a415411d11
   FLUTTER_VERSION: '3.19.6'
 
