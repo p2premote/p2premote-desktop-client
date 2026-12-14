@@ -21,11 +21,12 @@
 # （runner 的 workspace 本身就是 /.../work/<repo>/<repo>，目录名必须保持
 # p2premote-desktop-client，_build-linux-headless.sh 会校验）。
 #
-# 触发方式（版本号唯一来源是 flutter_client/pubspec.yaml）：
+# 触发方式（默认版本号来源是 flutter_client/pubspec.yaml）：
 #   1. push 到 main：构建全部平台，不上传 Release；
 #   2. push tag（如 v1.14.1）：tag 必须等于 pubspec.yaml 的版本，全部平台通过后
 #      发布 GitHub Release（Android debug APK 只作为 Actions 产物）；
-#   3. Actions 页面手动触发（workflow_dispatch）。
+#   3. Actions 页面手动触发（workflow_dispatch），可输入三段式版本号覆盖构建版本，
+#      留空则使用 flutter_client/pubspec.yaml 中的版本。
 #
 # 私有仓库注意：github.token 只能读当前仓库。上述仓库中任何一个为私有时，
 # 需要在 Settings -> Secrets and variables -> Actions 配置 CROSS_REPO_TOKEN
@@ -47,6 +48,11 @@ on:
     branches: [main]
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号（三段式 SemVer，例如 1.14.1；留空则使用 flutter_client/pubspec.yaml）'
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -65,23 +71,47 @@ env:
 
 jobs:
   version:
-    name: Validate version
+    name: Resolve and validate version
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+      pubspec_version: ${{ steps.resolve.outputs.pubspec_version }}
+      override: ${{ steps.resolve.outputs.override }}
     steps:
       - name: Checkout p2premote-desktop-client
         uses: actions/checkout@v4
 
-      - name: Validate pubspec version and release tag
+      - name: Resolve and validate version
+        id: resolve
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          version="$(awk '/^version:/ {split($2, parts, "+"); print parts[1]}' flutter_client/pubspec.yaml)"
-          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::flutter_client/pubspec.yaml version must be X.Y.Z, found '$version'"
+          pubspec_version="$(awk '/^version:/ {split($2, parts, "+"); print parts[1]}' flutter_client/pubspec.yaml)"
+          if [[ ! "$pubspec_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::flutter_client/pubspec.yaml version must be X.Y.Z, found '$pubspec_version'"
             exit 1
           fi
-          if [[ "$GITHUB_REF" == refs/tags/* && "${GITHUB_REF_NAME#v}" != "$version" ]]; then
-            echo "::error::tag $GITHUB_REF_NAME does not match flutter_client/pubspec.yaml version $version"
-            exit 1
+          override=false
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && -n "${INPUT_VERSION//[[:space:]]/}" ]]; then
+            raw="$(printf '%s' "$INPUT_VERSION" | tr -d '[:space:]')"
+            version="${raw#v}"
+            if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::版本号必须是三段式 SemVer（如 1.14.1），当前为 '$raw'"
+              exit 1
+            fi
+            override=true
+          else
+            version="$pubspec_version"
+            if [[ "$GITHUB_REF" == refs/tags/* && "${GITHUB_REF_NAME#v}" != "$version" ]]; then
+              echo "::error::tag $GITHUB_REF_NAME does not match flutter_client/pubspec.yaml version $version"
+              exit 1
+            fi
           fi
+          IFS='.' read -r major minor patch <<< "$version"
+          build_number=$(( 10#$major * 1000000 + 10#$minor * 1000 + 10#$patch ))
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "pubspec_version=${version}+${build_number}" >> "$GITHUB_OUTPUT"
+          echo "override=$override" >> "$GITHUB_OUTPUT"
 
   windows:
     name: Windows x64 NSIS 安装包（Windows 7 SP1 / 10 / 11 通用）
@@ -91,6 +121,16 @@ jobs:
     steps:
       - name: Checkout p2premote-desktop-client
         uses: actions/checkout@v4
+
+      - name: Apply workflow version
+        if: needs.version.outputs.override == 'true'
+        shell: bash
+        env:
+          TARGET_PUBSPEC_VERSION: ${{ needs.version.outputs.pubspec_version }}
+        run: |
+          awk -v v="$TARGET_PUBSPEC_VERSION" 'BEGIN{done=0} /^version:/ && !done {print "version: " v; done=1; next} {print} END{if(!done) exit 1}' flutter_client/pubspec.yaml > flutter_client/pubspec.yaml.tmp
+          mv flutter_client/pubspec.yaml.tmp flutter_client/pubspec.yaml
+          grep -E '^version:' flutter_client/pubspec.yaml
 
       - name: Checkout p2premote-punch-rs
         uses: actions/checkout@v4
@@ -181,6 +221,16 @@ jobs:
     steps:
       - name: Checkout p2premote-desktop-client
         uses: actions/checkout@v4
+
+      - name: Apply workflow version
+        if: needs.version.outputs.override == 'true'
+        shell: bash
+        env:
+          TARGET_PUBSPEC_VERSION: ${{ needs.version.outputs.pubspec_version }}
+        run: |
+          awk -v v="$TARGET_PUBSPEC_VERSION" 'BEGIN{done=0} /^version:/ && !done {print "version: " v; done=1; next} {print} END{if(!done) exit 1}' flutter_client/pubspec.yaml > flutter_client/pubspec.yaml.tmp
+          mv flutter_client/pubspec.yaml.tmp flutter_client/pubspec.yaml
+          grep -E '^version:' flutter_client/pubspec.yaml
 
       - name: Verify DEB replacement and data retention
         run: sudo python3 flutter_client/integration_test/linux_package_replacement_test.py
@@ -336,6 +386,16 @@ jobs:
       - name: Checkout p2premote-desktop-client
         uses: actions/checkout@v4
 
+      - name: Apply workflow version
+        if: needs.version.outputs.override == 'true'
+        shell: bash
+        env:
+          TARGET_PUBSPEC_VERSION: ${{ needs.version.outputs.pubspec_version }}
+        run: |
+          awk -v v="$TARGET_PUBSPEC_VERSION" 'BEGIN{done=0} /^version:/ && !done {print "version: " v; done=1; next} {print} END{if(!done) exit 1}' flutter_client/pubspec.yaml > flutter_client/pubspec.yaml.tmp
+          mv flutter_client/pubspec.yaml.tmp flutter_client/pubspec.yaml
+          grep -E '^version:' flutter_client/pubspec.yaml
+
       - name: Checkout p2premote-punch-rs
         uses: actions/checkout@v4
         with:
@@ -483,6 +543,16 @@ jobs:
       - name: Checkout p2premote-desktop-client
         uses: actions/checkout@v4
 
+      - name: Apply workflow version
+        if: needs.version.outputs.override == 'true'
+        shell: bash
+        env:
+          TARGET_PUBSPEC_VERSION: ${{ needs.version.outputs.pubspec_version }}
+        run: |
+          awk -v v="$TARGET_PUBSPEC_VERSION" 'BEGIN{done=0} /^version:/ && !done {print "version: " v; done=1; next} {print} END{if(!done) exit 1}' flutter_client/pubspec.yaml > flutter_client/pubspec.yaml.tmp
+          mv flutter_client/pubspec.yaml.tmp flutter_client/pubspec.yaml
+          grep -E '^version:' flutter_client/pubspec.yaml
+
       - name: Checkout p2premote-punch-rs
         uses: actions/checkout@v4
         with:
@@ -530,8 +600,7 @@ jobs:
           RUST_CACHE_ROOT: ${{ runner.temp }}/rust-cache
         run: |
           flutter config --no-analytics
-          version="$(awk '/^version:/ {split($2, parts, "+"); print parts[1]}' flutter_client/pubspec.yaml)"
-          ./scripts/build-linux.sh -v "$version"
+          ./scripts/build-linux.sh -v "${{ needs.version.outputs.version }}"
 
       - name: Save compile image for next run
         if: steps.compile-image.outputs.cache-hit != 'true'
@@ -571,6 +640,16 @@ jobs:
 
       - name: Checkout p2premote-desktop-client
         uses: actions/checkout@v4
+
+      - name: Apply workflow version
+        if: needs.version.outputs.override == 'true'
+        shell: bash
+        env:
+          TARGET_PUBSPEC_VERSION: ${{ needs.version.outputs.pubspec_version }}
+        run: |
+          awk -v v="$TARGET_PUBSPEC_VERSION" 'BEGIN{done=0} /^version:/ && !done {print "version: " v; done=1; next} {print} END{if(!done) exit 1}' flutter_client/pubspec.yaml > flutter_client/pubspec.yaml.tmp
+          mv flutter_client/pubspec.yaml.tmp flutter_client/pubspec.yaml
+          grep -E '^version:' flutter_client/pubspec.yaml
 
       - name: Checkout p2premote-punch-rs
         uses: actions/checkout@v4
@@ -628,9 +707,8 @@ jobs:
         env:
           RUST_CACHE_ROOT: ${{ runner.temp }}/rust-cache-arm64
         run: |
-          version="$(awk '/^version:/ {split($2, parts, "+"); print parts[1]}' flutter_client/pubspec.yaml)"
-          echo "VERSION=$version" >> "$GITHUB_ENV"
-          ./scripts/build-linux.sh -v "$version" --arch aarch64
+          echo "VERSION=${{ needs.version.outputs.version }}" >> "$GITHUB_ENV"
+          ./scripts/build-linux.sh -v "${{ needs.version.outputs.version }}" --arch aarch64
 
       - name: Save ARM64 compile image for next run
         if: steps.compile-image.outputs.cache-hit != 'true'
@@ -704,6 +782,16 @@ jobs:
     steps:
       - name: Checkout p2premote-desktop-client
         uses: actions/checkout@v4
+
+      - name: Apply workflow version
+        if: needs.version.outputs.override == 'true'
+        shell: bash
+        env:
+          TARGET_PUBSPEC_VERSION: ${{ needs.version.outputs.pubspec_version }}
+        run: |
+          awk -v v="$TARGET_PUBSPEC_VERSION" 'BEGIN{done=0} /^version:/ && !done {print "version: " v; done=1; next} {print} END{if(!done) exit 1}' flutter_client/pubspec.yaml > flutter_client/pubspec.yaml.tmp
+          mv flutter_client/pubspec.yaml.tmp flutter_client/pubspec.yaml
+          grep -E '^version:' flutter_client/pubspec.yaml
 
       - name: Checkout p2premote-punch-rs
         uses: actions/checkout@v4
@@ -786,6 +874,16 @@ jobs:
     steps:
       - name: Checkout p2premote-desktop-client
         uses: actions/checkout@v4
+
+      - name: Apply workflow version
+        if: needs.version.outputs.override == 'true'
+        shell: bash
+        env:
+          TARGET_PUBSPEC_VERSION: ${{ needs.version.outputs.pubspec_version }}
+        run: |
+          awk -v v="$TARGET_PUBSPEC_VERSION" 'BEGIN{done=0} /^version:/ && !done {print "version: " v; done=1; next} {print} END{if(!done) exit 1}' flutter_client/pubspec.yaml > flutter_client/pubspec.yaml.tmp
+          mv flutter_client/pubspec.yaml.tmp flutter_client/pubspec.yaml
+          grep -E '^version:' flutter_client/pubspec.yaml
 
       - name: Checkout p2premote-punch-rs
         uses: actions/checkout@v4
