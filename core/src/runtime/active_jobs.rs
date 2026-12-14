@@ -223,7 +223,7 @@ fn launch_active_tunnel_job(
 pub(super) fn spawn_active_tunnel_job_task(
     shared: Arc<Mutex<SharedRuntimeState>>,
     ws_client: ServiceWsClient,
-    cancel_rx: watch::Receiver<bool>,
+    mut cancel_rx: watch::Receiver<bool>,
     peer_device_id: i64,
     peer_device_uuid: String,
     connect_code: Option<String>,
@@ -244,6 +244,27 @@ pub(super) fn spawn_active_tunnel_job_task(
                 .get(&peer_device_id)
                 .cloned(),
         };
+        publish_connecting(
+            &shared_for_task,
+            peer_device_id,
+            &target_uuid_for_task,
+            0,
+            false,
+        );
+        let wake = shared_for_task.lock().bootstrap_wake.clone();
+        tokio::select! {
+            biased;
+            _ = cancel_rx.changed() => {
+                publish_active_tunnel_job_cancelled(&shared_for_task, peer_device_id, target_uuid_for_task);
+                return;
+            }
+            result = ws_client.wait_for_tunnel_signal(&wake) => {
+                if let Err(err) = result {
+                    publish_active_tunnel_job_failed(&shared_for_task, peer_device_id, target_uuid_for_task, 0, err.into());
+                    return;
+                }
+            }
+        }
         let mut config = match load_machine_config() {
             Ok(config) => config,
             Err(err) => {
@@ -319,6 +340,35 @@ pub(super) fn spawn_active_tunnel_job_task(
     });
 }
 
+fn publish_connecting(
+    shared: &Arc<Mutex<SharedRuntimeState>>,
+    peer_device_id: i64,
+    peer_device_uuid: &str,
+    attempt: u8,
+    network_help_available: bool,
+) {
+    let locale = current_locale(shared);
+    update_active_tunnel_job_status(
+        shared,
+        TunnelJobStatus {
+            error_code: String::new(),
+            is_active: true,
+            tcp_retry_recommended: false,
+            symmetric_nat_help_recommended: false,
+            network_help_available,
+            port_collision: false,
+            peer_device_id,
+            peer_device_uuid: peer_device_uuid.to_owned(),
+            state: TunnelJobState::Running,
+            attempt,
+            max_attempts: ACTIVE_TUNNEL_JOB_MAX_ATTEMPTS,
+            message: status::active_connecting_message(locale.as_deref(), attempt),
+            result: None,
+            updated_at: now_ts(),
+        },
+    );
+}
+
 async fn run_active_job(
     shared_for_task: Arc<Mutex<SharedRuntimeState>>,
     mut cancel_rx: watch::Receiver<bool>,
@@ -362,28 +412,12 @@ async fn run_active_job(
             return;
         }
 
-        update_active_tunnel_job_status(
+        publish_connecting(
             &shared_for_task,
-            TunnelJobStatus {
-                error_code: String::new(),
-                is_active: true,
-                tcp_retry_recommended: false,
-                symmetric_nat_help_recommended: false,
-                network_help_available,
-                port_collision: false,
-                peer_device_id,
-                peer_device_uuid: target_uuid_for_task.clone(),
-                state: TunnelJobState::Running,
-                attempt,
-                max_attempts: ACTIVE_TUNNEL_JOB_MAX_ATTEMPTS,
-                message: localized_message(
-                    current_locale(&shared_for_task).as_deref(),
-                    "tunnel.job.attempt_total_secs",
-                    &[("secs", &ACTIVE_TUNNEL_JOB_ATTEMPT_TOTAL_SECS.to_string())],
-                ),
-                result: None,
-                updated_at: now_ts(),
-            },
+            peer_device_id,
+            &target_uuid_for_task,
+            attempt,
+            network_help_available,
         );
 
         let attempt_id = build_punch_token(&format!(

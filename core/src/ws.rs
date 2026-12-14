@@ -17,6 +17,7 @@ use tracing::{debug, error, info, warn};
 
 #[derive(Debug, Clone)]
 pub enum WsSendType {
+    Probe,
     P2PReady {
         punch_token: String,
         public_ip: String,
@@ -141,6 +142,7 @@ const WS_MAX_CONSECUTIVE_FAILURES: u8 = 3;
 
 #[derive(Debug, Default)]
 struct HeartbeatTracker {
+    probe_deadline: Option<Instant>,
     next_sequence: u64,
     waiting_sequence: Option<u64>,
     pong_deadline: Option<Instant>,
@@ -169,6 +171,7 @@ impl HeartbeatTracker {
         }
         self.waiting_sequence = None;
         self.pong_deadline = None;
+        self.probe_deadline = None;
         self.consecutive_failures = 0;
         let first_confirmation = !self.confirmed;
         self.confirmed = true;
@@ -422,6 +425,7 @@ async fn try_connect_ws_bypass(
 
 #[derive(Clone)]
 pub struct ServiceWsClient {
+    pong_generation: tokio::sync::watch::Sender<u64>,
     connected: Arc<TokioMutex<bool>>,
     connection_generation: Arc<AtomicU64>,
     task_handle: Arc<TokioMutex<Option<tokio::task::JoinHandle<()>>>>,
@@ -437,6 +441,7 @@ struct PendingNotifyAck {
 impl ServiceWsClient {
     pub fn new() -> Self {
         Self {
+            pong_generation: tokio::sync::watch::channel(0).0,
             connected: Arc::new(TokioMutex::new(false)),
             connection_generation: Arc::new(AtomicU64::new(0)),
             task_handle: Arc::new(TokioMutex::new(None)),
@@ -486,6 +491,7 @@ impl ServiceWsClient {
         let connection_generation = self.connection_generation.clone();
         let send_channel = self.send_channel.clone();
         let p2p_notify_acks = self.p2p_notify_acks.clone();
+        let pong_generation = self.pong_generation.clone();
         let task = tokio::spawn(async move {
             let mut ping_ticker = interval(Duration::from_secs(WS_PING_INTERVAL_SECS));
             let mut timeout_ticker = interval(Duration::from_secs(1));
@@ -506,6 +512,16 @@ impl ServiceWsClient {
                     }
                     Some(send_msg) = send_rx.recv() => {
                         match send_msg {
+                            WsSendType::Probe => {
+                                let now = Instant::now();
+                                heartbeat.probe_deadline.get_or_insert(now + Duration::from_secs(3));
+                                if let Some(sequence) = heartbeat.begin_ping(now) {
+                                    if let Err(err) = write.send(Message::Ping(sequence.to_be_bytes().to_vec().into())).await {
+                                        warn!("[ServiceWS] tunnel probe failed: {}", err);
+                                        break;
+                                    }
+                                }
+                            }
                             WsSendType::P2PReady { punch_token, public_ip, public_port, target_device_id } => {
                                 let ws_msg = WsMessage::P2PReady {
                                     punch_token,
@@ -653,7 +669,11 @@ impl ServiceWsClient {
                                 }
                             }
                             Some(Ok(Message::Pong(payload))) => {
-                                match heartbeat.accept_pong(&payload) {
+                                let confirmation = heartbeat.accept_pong(&payload);
+                                if confirmation.is_some() {
+                                    pong_generation.send_replace(generation);
+                                }
+                                match confirmation {
                                     Some(true) => {
                                         info!("[ServiceWS] first protocol pong received, connection confirmed");
                                         let _ = event_tx.send(WsEvent::Connected);
@@ -676,6 +696,10 @@ impl ServiceWsClient {
                         }
                     }
                     _ = timeout_ticker.tick() => {
+                        if heartbeat.probe_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                            warn!("[ServiceWS] tunnel probe timed out, reconnecting");
+                            break;
+                        }
                         if let Some(missed) = heartbeat.check_timeout(Instant::now()) {
                             warn!(
                                 "[ServiceWS] protocol pong missed: {}/{}",
@@ -725,6 +749,45 @@ impl ServiceWsClient {
             "websocket_disconnected",
         )
         .await;
+    }
+
+    /// Require a fresh round trip. If the socket dies, the first pong on its
+    /// replacement satisfies the same request without replaying a tunnel job.
+    pub async fn wait_for_tunnel_signal(&self, wake: &tokio::sync::Notify) -> Result<(), AppError> {
+        let mut pongs = self.pong_generation.subscribe();
+        let queued = self
+            .send_channel
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(|(_, tx)| tx.send(WsSendType::Probe).is_ok());
+        if !queued {
+            wake.notify_one();
+        }
+        let ready = tokio::time::timeout(Duration::from_secs(15), async {
+            while pongs.changed().await.is_ok() {
+                let generation = *pongs.borrow_and_update();
+                if self
+                    .send_channel
+                    .lock()
+                    .await
+                    .as_ref()
+                    .is_some_and(|(current, _)| *current == generation)
+                {
+                    return true;
+                }
+            }
+            false
+        })
+        .await;
+        if matches!(ready, Ok(true)) {
+            Ok(())
+        } else {
+            Err(AppError::new(
+                ErrorCode::SignalSendDisconnected,
+                "websocket probe timed out",
+            ))
+        }
     }
 
     pub async fn is_connected(&self) -> bool {
@@ -1006,6 +1069,63 @@ impl Default for ServiceWsClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn tunnel_probe_waits_for_replacement_when_old_socket_stops_responding() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let client = ServiceWsClient::new();
+        let (tx, mut events) = mpsc::unbounded_channel();
+        let connect = || async {
+            let (result, socket) = tokio::join!(
+                client.connect(&url, "token", 1, "device", tx.clone()),
+                async {
+                    tokio_tungstenite::accept_async(listener.accept().await.unwrap().0)
+                        .await
+                        .unwrap()
+                }
+            );
+            result.unwrap();
+            socket
+        };
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let mut old = connect().await;
+            assert!(matches!(old.next().await, Some(Ok(Message::Ping(_)))));
+            old.flush().await.unwrap();
+            assert!(matches!(events.recv().await, Some(WsEvent::Connected)));
+
+            let wake = tokio::sync::Notify::new();
+            let probe = client.wait_for_tunnel_signal(&wake);
+            tokio::pin!(probe);
+            tokio::select! {
+                _ = &mut probe => panic!("a previous pong cannot confirm a new request"),
+                event = events.recv() => assert!(matches!(event, Some(WsEvent::Disconnected))),
+            }
+            let mut new = connect().await;
+            assert!(matches!(new.next().await, Some(Ok(Message::Ping(_)))));
+            new.flush().await.unwrap();
+            probe.await.unwrap();
+            let (ready, _) = tokio::join!(client.wait_for_tunnel_signal(&wake), async {
+                assert!(matches!(new.next().await, Some(Ok(Message::Ping(_)))));
+                new.flush().await.unwrap();
+            });
+            ready.unwrap();
+            assert_eq!(client.generation(), 2);
+            client.disconnect().await;
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn tunnel_probe_wakes_bootstrap_when_already_disconnected() {
+        let client = ServiceWsClient::new();
+        let wake = tokio::sync::Notify::new();
+        tokio::select! {
+            _ = client.wait_for_tunnel_signal(&wake) => panic!("no socket"),
+            _ = wake.notified() => {}
+        }
+    }
 
     fn pending_ack(generation: u64) -> (PendingNotifyAck, oneshot::Receiver<Result<(), AppError>>) {
         let (sender, receiver) = oneshot::channel();

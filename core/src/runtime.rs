@@ -156,6 +156,7 @@ pub(super) struct SharedRuntimeState {
     /// service 启动时仅由记住会话 + 自动登录 + token 开启；显式登录后保持到进程退出。
     login_session_enabled: bool,
     reconnect_requested: bool,
+    bootstrap_wake: Arc<Notify>,
     shutdown_requested: bool,
     active_tunnel_job_cancels: HashMap<i64, watch::Sender<bool>>,
     /// wgvpn job 的取消句柄，key 为 peer_device_id。
@@ -572,7 +573,7 @@ pub async fn run_service_foreground() -> Result<()> {
             shared.lock().status.invite_temporary_password = Some(password);
         }
     }
-    let wake = Arc::new(Notify::new());
+    let wake = shared.lock().bootstrap_wake.clone();
     spawn_control_server(shared.clone(), wake.clone());
     info!("[ServiceRuntime] IPC control server started");
     spawn_auto_keep_coordinator(shared.clone());
@@ -755,11 +756,11 @@ pub async fn run_service_foreground() -> Result<()> {
                         }
                         WsEvent::Disconnected => {
                             info!("[ServiceRuntime] WebSocket disconnected");
-                            if !ws_client.is_connected().await { crate::traversal::cancel_ws_sessions(); }
+                            if ws_client.is_connected().await { continue; }
+                            crate::traversal::cancel_ws_sessions();
                             update_status(&shared, |s| {
                                 s.ws_connected = false;
                             });
-                            shared.lock().reconnect_requested = true;
                             wake.notify_one();
                         }
                         WsEvent::P2PStart {

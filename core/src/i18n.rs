@@ -364,6 +364,7 @@ fn zh_message(key: &str) -> &str {
         "device_identity.manual_rebuilding" => "设备身份已手动重建，正在重新注册。",
 
         // ---- 主动隧道 job（TunnelJobStatus.message）----
+        "tunnel.job.check_signal" => "正在检查信令连接",
         "tunnel.job.waiting_passive" => "等待主动端建立连接",
         "tunnel.job.attempt_progress_secs" => "第 {attempt} 次尝试超过 {secs} 秒",
         "tunnel.job.auto_established" => "隧道已自动建立成功",
@@ -562,6 +563,7 @@ fn en_message(key: &str) -> &str {
         "device_identity.manual_rebuilding" => "Device identity has been rebuilt manually, re-registering.",
 
         // ---- 主动隧道 job ----
+        "tunnel.job.check_signal" => "Checking signaling connection",
         "tunnel.job.waiting_passive" => "Waiting for the active peer to establish the connection",
         "tunnel.job.attempt_progress_secs" => "Attempt {attempt} exceeded {secs}s",
         "tunnel.job.auto_established" => "Tunnel established automatically",

@@ -126,11 +126,7 @@ pub(super) fn relocalize_runtime_status(status: &mut RuntimeStatus) {
 
     for job in &mut status.active_tunnel_jobs {
         job.message = match job.state {
-            TunnelJobState::Running => localized_message(
-                locale.as_deref(),
-                "tunnel.job.attempt_total_secs",
-                &[("secs", &ACTIVE_TUNNEL_JOB_ATTEMPT_TOTAL_SECS.to_string())],
-            ),
+            TunnelJobState::Running => active_connecting_message(locale.as_deref(), job.attempt),
             TunnelJobState::Succeeded => {
                 localized_message(locale.as_deref(), "tunnel.job.auto_established", &[])
             }
@@ -359,6 +355,17 @@ pub(super) fn tunnel_job_lifecycle_projection(
             }),
         ),
     }
+}
+
+pub(super) fn active_connecting_message(locale: Option<&str>, attempt: u8) -> String {
+    if attempt == 0 {
+        return localized_message(locale, "tunnel.job.check_signal", &[]);
+    }
+    localized_message(
+        locale,
+        "tunnel.job.attempt_total_secs",
+        &[("secs", &ACTIVE_TUNNEL_JOB_ATTEMPT_TOTAL_SECS.to_string())],
+    )
 }
 
 pub(super) fn update_active_tunnel_job_status(
