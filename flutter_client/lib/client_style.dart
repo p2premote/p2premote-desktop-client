@@ -761,7 +761,11 @@ class _WorkspaceNavigationState extends State<WorkspaceNavigation> {
     final icons = ['Monitor', 'Connection', 'Link'];
     final theme = Theme.of(context);
     return AnimatedContainer(
-        width: collapsed ? 64 : 152,
+        width: collapsed
+            ? 64
+            : Localizations.localeOf(context).languageCode == 'en'
+                ? 188
+                : 152,
         duration: clientMotionDuration(context, 220),
         curve: fluentStandard,
         padding: const EdgeInsets.all(8),

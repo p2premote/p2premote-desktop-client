@@ -26,14 +26,14 @@ void main() {
       const Expanded(child: SizedBox()),
     ]))));
     final sidebar = find.byType(WorkspaceNavigation);
-    expect(tester.getSize(sidebar).width, 152);
+    expect(tester.getSize(sidebar).width, 188);
     sidebarCollapsed.value = true;
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 110));
-    expect(tester.getSize(sidebar).width, inExclusiveRange(64, 152));
+    expect(tester.getSize(sidebar).width, inExclusiveRange(64, 188));
     sidebarCollapsed.value = false;
     await tester.pumpAndSettle();
-    expect(tester.getSize(sidebar).width, 152);
+    expect(tester.getSize(sidebar).width, 188);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
   });

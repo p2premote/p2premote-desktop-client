@@ -132,25 +132,46 @@ class _InvitePanelState extends State<InvitePanel> {
     }
   }
 
-  Future<void> copyInvite() async {
-    await Clipboard.setData(ClipboardData(
-        text: [
-      context.tr('✦ P2P Remote｜远程协助邀请'),
-      '',
-      '${context.tr('设备代码')}: $code',
-      '${context.tr('临时密码')}: $password',
-      '',
-      '${context.tr('操作指引')}:',
-      context.tr('1. 打开 P2P Remote，进入「远程协助」'),
-      context.tr('2. 粘贴本邀请信息，点击「建立远程连接」'),
-      '',
-      context.tr('⚠ 临时密码仅可使用一次，请勿转发给无关人员。'),
-    ].join('\n')));
+  Future<void> copyInvite() => copyText([
+        context.tr('✦ P2P Remote｜远程协助邀请'),
+        '',
+        '${context.tr('设备代码')}: $code',
+        '${context.tr('临时密码')}: $password',
+        '',
+        '${context.tr('操作指引')}:',
+        context.tr('1. 打开 P2P Remote，进入「远程协助」'),
+        context.tr('2. 粘贴本邀请信息，点击「建立远程连接」'),
+        '',
+        context.tr('⚠ 临时密码仅可使用一次，请勿转发给无关人员。'),
+      ].join('\n'));
+
+  Future<void> copyText(String value) async {
+    await Clipboard.setData(ClipboardData(text: value));
     if (mounted) {
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(context.tr('已复制'))));
     }
   }
+
+  Widget inviteField(String key, String value, String tooltip) => TextFormField(
+      key: ValueKey('$key-$value'),
+      initialValue: value,
+      readOnly: true,
+      style: const TextStyle(
+          fontFamily: desktopMonospace,
+          fontFamilyFallback: desktopMonospaceFallback,
+          fontSize: 17,
+          letterSpacing: 1),
+      decoration: InputDecoration(
+          suffixIconConstraints:
+              const BoxConstraints.tightFor(width: 36, height: 34),
+          suffixIcon: IconButton(
+              tooltip: context.tr(tooltip),
+              padding: EdgeInsets.zero,
+              icon: const SourceIcon('CopyDocument', size: 16),
+              onPressed: busy || value.isEmpty || error != null
+                  ? null
+                  : () => copyText(value))));
 
   @override
   Widget build(BuildContext context) => Column(
@@ -166,17 +187,13 @@ class _InvitePanelState extends State<InvitePanel> {
           ],
           Text(context.tr('设备代码'),
               style: const TextStyle(fontWeight: FontWeight.w600)),
-          const SizedBox(height: 8),
-          TextFormField(
-              key: ValueKey('code-$code'), initialValue: code, readOnly: true),
-          const SizedBox(height: 16),
+          const SizedBox(height: 4),
+          inviteField('code', code, '复制设备代码'),
+          const SizedBox(height: 12),
           Text(context.tr('临时密码'),
               style: const TextStyle(fontWeight: FontWeight.w600)),
-          const SizedBox(height: 8),
-          TextFormField(
-              key: ValueKey('password-$password'),
-              initialValue: password,
-              readOnly: true),
+          const SizedBox(height: 4),
+          inviteField('password', password, '复制临时密码'),
           const SizedBox(height: 8),
           Text(context.tr('临时密码只能使用一次'),
               style: TextStyle(

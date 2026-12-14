@@ -65,6 +65,14 @@ void main() {
           localizationsDelegates: GlobalMaterialLocalizations.delegates,
           home: Scaffold(body: InvitePanel(bridge: InviteBackend()))));
       await tester.pumpAndSettle();
+      await tester.tap(
+          find.byTooltip(language == 'zh' ? '复制设备代码' : 'Copy device code'));
+      await tester.pump();
+      expect(copied, 'ABC123');
+      await tester.tap(find
+          .byTooltip(language == 'zh' ? '复制临时密码' : 'Copy temporary password'));
+      await tester.pump();
+      expect(copied, '123456');
       await tester.tap(find.byType(FilledButton));
       await tester.pump();
       expect(

@@ -122,15 +122,15 @@ class _AssistanceFormState extends State<AssistanceForm> {
         ClientPanel(
             title: context.tr('邀请对方远程协助'),
             titleStyle: desktopHeadingStyle(context, 20),
-            padding: 24,
+            padding: 18,
             child: InvitePanel(
                 bridge: widget.bridge,
                 status: widget.status.isEmpty ? null : widget.status)),
-        const SizedBox(height: 16),
+        const SizedBox(height: 4),
         ClientPanel(
             title: context.tr('连接对方电脑'),
             titleStyle: desktopHeadingStyle(context, 20),
-            padding: 24,
+            padding: 18,
             child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -138,12 +138,15 @@ class _AssistanceFormState extends State<AssistanceForm> {
                   const SizedBox(height: 8),
                   TextField(
                       controller: invitation,
-                      minLines: 5,
-                      maxLines: 5,
+                      minLines: 3,
+                      maxLines: 3,
                       maxLength: 200,
                       decoration: InputDecoration(
+                          hintStyle: TextStyle(
+                              fontWeight: FontWeight.w400,
+                              color: FluentPalette.of(context).tertiary),
                           hintText:
-                              '${context.tr('请粘贴对方发来的邀请信息')}\n${context.tr('例如：设备代码：709621823 临时密码：123456')}')),
+                              "${context.tr('请粘贴对方发来的邀请信息')}\n${context.tr('设备代码')}: 709621823\n${context.tr('临时密码')}: 123456")),
                   if (error != null)
                     Text(error!,
                         style: TextStyle(

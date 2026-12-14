@@ -2757,71 +2757,36 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
     final latency = session?['latency_ms'] as num?;
     return Row(children: [
       Flexible(
-          flex: 2,
-          child: Text(deviceDisplayName(item),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style:
-                  const TextStyle(fontSize: 15, fontWeight: FontWeight.w600))),
+          fit: connected ? FlexFit.tight : FlexFit.loose,
+          child: Tooltip(
+              message: deviceDisplayName(item),
+              child: Text(deviceDisplayName(item),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                      fontSize: 15, fontWeight: FontWeight.w600)))),
       if (connected) ...[
         const SizedBox(width: 8),
-        Flexible(
-            flex: 3,
-            child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-                decoration: BoxDecoration(
-                    color: palette.success.withOpacity(.12),
-                    border: Border.all(color: palette.success.withOpacity(.34)),
-                    borderRadius: BorderRadius.circular(999)),
-                child: Row(mainAxisSize: MainAxisSize.min, children: [
-                  SourceIcon('Link',
-                      size: 12,
-                      color: Color.lerp(palette.text, palette.success, .88)),
-                  const SizedBox(width: 3),
-                  Flexible(
-                      child: Text(
-                          context.tr(session?['is_active'] == true
-                              ? '主动隧道已连接'
-                              : '被动隧道已连接'),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                              color: Color.lerp(
-                                  palette.text, palette.success, .88)))),
-                ]))),
-        const SizedBox(width: 8),
-        StatusBadge(latency == null ? '—' : '${latency.round()} ms',
-            fontWeight: FontWeight.w600,
-            color: Color.lerp(
-                palette.text,
-                latency != null && latency > 300
-                    ? palette.danger
-                    : latency != null && latency > 100
-                        ? palette.warning
-                        : palette.success,
-                latency != null && latency > 100 && latency <= 300 ? .82 : .88),
-            backgroundColor: (latency != null && latency > 300
-                    ? palette.danger
-                    : latency != null && latency > 100
-                        ? palette.warning
-                        : palette.success)
-                .withOpacity(latency != null && latency > 300
-                    ? .13
-                    : latency != null && latency > 100
-                        ? .15
-                        : .12),
-            borderColor: (latency != null && latency > 300
-                    ? palette.danger
-                    : latency != null && latency > 100
-                        ? palette.warning
-                        : palette.success)
-                .withOpacity(latency != null && latency > 300
-                    ? .42
-                    : latency != null && latency > 100
-                        ? .45
-                        : .34)),
+        Tooltip(
+            message: context
+                .tr(session?['is_active'] == true ? '主动隧道已连接' : '被动隧道已连接'),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              Icon(Icons.circle, size: 7, color: palette.success),
+              const SizedBox(width: 5),
+              Text(context.tr(session?['is_active'] == true ? '主动' : '被动'),
+                  style: TextStyle(fontSize: 12, color: palette.success)),
+            ])),
+        if (latency != null) ...[
+          const SizedBox(width: 8),
+          Text('${latency.round()} ms',
+              style: TextStyle(
+                  fontSize: 12,
+                  color: latency > 300
+                      ? palette.danger
+                      : latency > 100
+                          ? palette.warning
+                          : palette.secondary)),
+        ],
       ],
       if (item['device_id'] == status['device_id']) ...[
         const SizedBox(width: 8),
@@ -2836,7 +2801,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
     final device =
         selected.isNotEmpty ? selected.first : orderedDevices.firstOrNull;
     return LayoutBuilder(builder: (context, constraints) {
-      final listWidth = (constraints.maxWidth * .4).clamp(240.0, 360.0);
+      final listWidth = (constraints.maxWidth * .4).clamp(268.0, 408.0);
       return Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         SizedBox(
             width: listWidth,
@@ -2866,6 +2831,8 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                                       Theme.of(context).colorScheme.primary)),
                         ]))),
                         OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(horizontal: 12)),
                             onPressed: busy ? null : refresh,
                             icon: const SourceIcon('Refresh', size: 14),
                             label: Text(context.tr('刷新'))),

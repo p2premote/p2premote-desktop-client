@@ -76,16 +76,50 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
     }
   }
 
-  String autoKeepDescription(
-      BuildContext context, bool canEnable, bool enabled) {
-    final state = widget.autoKeep?['state']?.toString();
-    if (state == 'waiting_network') return context.tr('等待本机网络恢复。');
-    if (state == 'waiting_peer_online') return context.tr('等待目标设备上线。');
-    if (state == 'paused_remote_stop') return context.tr('对端已断开，等待你重新连接。');
-    if (!enabled && !canEnable) {
-      return context.tr('请先由本机建立隧道，再开启自动保持；被动端不能开启。');
-    }
-    return context.tr('开机、网络恢复或隧道意外中断后，自动重新建立隧道。');
+  Widget autoKeepRow(BuildContext context, bool canEnable, bool enabled) {
+    final palette = FluentPalette.of(context);
+    final needsPro = !widget.pro && !enabled;
+    final message = switch (widget.autoKeep?['state']) {
+      'waiting_network' => '等待本机网络恢复。',
+      'waiting_peer_online' => '等待目标设备上线。',
+      'paused_remote_stop' => '对端已断开，等待你重新连接。',
+      _ => null,
+    };
+    final help = context.tr(!enabled && !canEnable
+        ? '请先由本机建立隧道，再开启自动保持；被动端不能开启。'
+        : '开机、网络恢复或隧道意外中断后，自动重新建立隧道。');
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      const Divider(height: 20),
+      Row(children: [
+        Expanded(
+            child: Wrap(
+          spacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(context.tr('自动保持隧道'), style: desktopHeadingStyle(context, 14)),
+            Tooltip(
+                message: help,
+                child: Icon(Icons.info_outline,
+                    size: 16, color: palette.secondary)),
+            if (needsPro) ...[
+              StatusBadge('Pro',
+                  color: palette.warning,
+                  backgroundColor: palette.statusBackground(palette.warning)),
+              TextButton(
+                  onPressed: widget.onMembership,
+                  child: Text(context.tr('升级会员'))),
+            ],
+          ],
+        )),
+        FluentSwitch(
+            value: enabled,
+            onChanged: widget.busy || needsPro || (!enabled && !canEnable)
+                ? null
+                : widget.onKeep),
+      ]),
+      if (message != null)
+        Text(context.tr(message), style: Theme.of(context).textTheme.bodySmall),
+    ]);
   }
 
   @override
@@ -152,8 +186,8 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
                         : job != null && job['state'] != 'succeeded'
                             ? desktopJobStateLabel(job)
                             : '未建立';
-    final idle = stateTitle == '未建立' &&
-        !(graceExpired && lifecycle?['message'] != null);
+    final idle =
+        stateTitle == '未建立' && !(graceExpired && lifecycle?['message'] != null);
     final palette = FluentPalette.of(context);
     final stripColor = ready
         ? palette.success
@@ -179,26 +213,25 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
             .replaceAll('{max}', '$maxAttempts')
             .replaceAll('{suffix}', suffix);
       } else {
-        statusDescription =
-            rawMsg.isNotEmpty ? rawMsg : context.tr('正在连接');
+        statusDescription = rawMsg.isNotEmpty ? rawMsg : context.tr('正在连接');
       }
     } else if (awaitingApproval) {
       statusDescription =
           lifecycle?['message']?.toString() ?? context.tr('连接请求已发送，请等待对方同意');
     } else if (recovering) {
-      statusDescription = lifecycle?['message']?.toString() ??
-          context.tr('连续健康检查失败，正在等待网络恢复');
+      statusDescription =
+          lifecycle?['message']?.toString() ?? context.tr('连续健康检查失败，正在等待网络恢复');
     } else if (graceExpired) {
-      statusDescription = lifecycle?['message']?.toString() ??
-          context.tr('连续健康检查失败，正在等待网络恢复');
+      statusDescription =
+          lifecycle?['message']?.toString() ?? context.tr('连续健康检查失败，正在等待网络恢复');
     } else if (session != null) {
       statusDescription = address.isEmpty
           ? context.tr('正在确认连接')
           : '${context.tr('虚拟 IP')}：$address';
     } else {
-      statusDescription = (lifecycle?['message'] ?? job?['message'])
-              ?.toString() ??
-          context.tr('尚未与该设备建立隧道');
+      statusDescription =
+          (lifecycle?['message'] ?? job?['message'])?.toString() ??
+              context.tr('尚未与该设备建立隧道');
     }
 
     final autoKeepEnabled = widget.autoKeep?['enabled'] == true;
@@ -219,8 +252,8 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
       tunnelButtonLabel = context.tr('建立隧道');
       tunnelButtonAction = widget.busy ? null : widget.onConnect;
     } else if (session != null) {
-      tunnelButtonLabel = context.tr(
-          effectiveRole == 'passive' ? '断开被动隧道' : '断开隧道');
+      tunnelButtonLabel =
+          context.tr(effectiveRole == 'passive' ? '断开被动隧道' : '断开隧道');
       tunnelButtonAction = widget.busy ? null : widget.onDisconnect;
     } else if (connecting || awaitingApproval) {
       tunnelButtonLabel = context.tr('取消');
@@ -236,7 +269,9 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
           padding: const EdgeInsets.only(top: 22, bottom: 20),
           child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
             DeviceAvatar(device,
-                size: 48, connecting: connecting || recovering, connected: ready),
+                size: 48,
+                connecting: connecting || recovering,
+                connected: ready),
             const SizedBox(width: 16),
             Expanded(
                 child: Column(
@@ -255,17 +290,11 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
                                 style: desktopHeadingStyle(context, 22))),
                         if (widget.local)
                           StatusBadge(context.tr('本机'), accent: true),
-                        StatusBadge(
-                            context
-                                .tr(device['status'] == 'online' ? '在线' : '离线'),
-                            online: device['status'] == 'online'),
-                        if (ready)
-                          StatusBadge(context.tr('已连接'),
-                              color: Color.lerp(
-                                  palette.text, palette.success, .88),
-                              backgroundColor: palette.success.withOpacity(.12),
-                              borderColor: palette.success.withOpacity(.38),
-                              fontWeight: FontWeight.w600),
+                        if (!ready)
+                          StatusBadge(
+                              context.tr(
+                                  device['status'] == 'online' ? '在线' : '离线'),
+                              online: device['status'] == 'online'),
                       ]),
                   const SizedBox(height: 5),
                   Text(
@@ -293,72 +322,92 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
           ])),
       const Divider(),
       if (!widget.local) ...[
-        const SizedBox(height: 22),
-        sectionTitle(context, '连接管理'),
-        const SizedBox(height: 14),
+        const SizedBox(height: 16),
         Container(
             padding: EdgeInsets.fromLTRB(18, idle ? 9 : 12, 14, idle ? 9 : 12),
-            foregroundDecoration: BoxDecoration(
-                border: Border(left: BorderSide(color: stripColor, width: 4))),
             decoration: BoxDecoration(
                 color: idle
                     ? Colors.transparent
                     : palette.statusBackground(stripColor),
                 borderRadius: BorderRadius.circular(6),
                 border: Border.all(color: palette.stroke)),
-            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Padding(
-                  padding: const EdgeInsets.only(top: 5),
-                  child: Icon(Icons.circle, size: 9, color: stripColor)),
-              const SizedBox(width: 10),
-              Expanded(
-                  child: idle
-                      ? Row(children: [
-                          Text(context.tr(stateTitle),
-                              style: const TextStyle(
-                                  fontSize: 16, fontWeight: FontWeight.w700)),
-                          const SizedBox(width: 8),
-                          Expanded(
-                              child: Text(context.tr('尚未与该设备建立隧道'),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: Theme.of(context)
-                                      .textTheme
-                                      .bodySmall
-                                      ?.copyWith(fontSize: 13)))
-                        ])
-                      : Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                              Text(context.tr(stateTitle),
-                                  style: const TextStyle(
-                                      fontSize: 16,
-                                      fontWeight: FontWeight.w700)),
-                              const SizedBox(height: 4),
-                              Text(statusDescription,
-                                  style: Theme.of(context)
-                                      .textTheme
-                                      .bodySmall
-                                      ?.copyWith(fontSize: 13)),
-                              if (session?['latency_ms'] != null && !graceExpired)
-                                Text(
-                                    '${context.tr('延迟')}：${session!['latency_ms']} ms',
-                                    style:
-                                        Theme.of(context).textTheme.bodySmall),
-                              if (session?['network'] != null && !graceExpired)
-                                Text(
-                                    '${context.tr('隧道传输协议')}：${session!['network'].toString().toUpperCase()}',
-                                    style:
-                                        Theme.of(context).textTheme.bodySmall),
-                              if (lanCidrs.isNotEmpty)
-                                Text(
-                                    context
-                                        .tr('LAN 网段：{cidrs}')
-                                        .replaceAll(
-                                            '{cidrs}', lanCidrs.join(', ')),
-                                    style:
-                                        Theme.of(context).textTheme.bodySmall),
-                            ])),
+            child: Column(children: [
+              Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Padding(
+                    padding: const EdgeInsets.only(top: 5),
+                    child: Icon(Icons.circle, size: 9, color: stripColor)),
+                const SizedBox(width: 10),
+                Expanded(
+                    child: idle
+                        ? Row(children: [
+                            Text(context.tr(stateTitle),
+                                style: const TextStyle(
+                                    fontSize: 16, fontWeight: FontWeight.w700)),
+                            const SizedBox(width: 8),
+                            Expanded(
+                                child: Text(context.tr('尚未与该设备建立隧道'),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .bodySmall
+                                        ?.copyWith(fontSize: 13)))
+                          ])
+                        : Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                                Row(children: [
+                                  Expanded(
+                                      child: Text(context.tr(stateTitle),
+                                          style: desktopHeadingStyle(
+                                              context, 15))),
+                                  if (ready)
+                                    TextButton(
+                                        onPressed: tunnelButtonAction,
+                                        style: TextButton.styleFrom(
+                                            foregroundColor: palette.danger,
+                                            minimumSize: const Size(0, 28),
+                                            padding: const EdgeInsets.symmetric(
+                                                horizontal: 8),
+                                            tapTargetSize: MaterialTapTargetSize
+                                                .shrinkWrap),
+                                        child: Text(tunnelButtonLabel)),
+                                ]),
+                                const SizedBox(height: 4),
+                                Wrap(spacing: 16, runSpacing: 4, children: [
+                                  Text(statusDescription,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .bodySmall
+                                          ?.copyWith(fontSize: 13)),
+                                  if (session?['latency_ms'] != null &&
+                                      !graceExpired)
+                                    Text(
+                                        '${context.tr('延迟')}：${session!['latency_ms']} ms',
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .bodySmall),
+                                  if (session?['network'] != null &&
+                                      !graceExpired)
+                                    Text(
+                                        '${context.tr('隧道传输协议')}：${session!['network'].toString().toUpperCase()}',
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .bodySmall),
+                                ]),
+                                if (lanCidrs.isNotEmpty)
+                                  Text(
+                                      context.tr('LAN 网段：{cidrs}').replaceAll(
+                                          '{cidrs}', lanCidrs.join(', ')),
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .bodySmall),
+                              ])),
+              ]),
+              if (!androidTarget &&
+                  (capabilities.contains('structured_tunnel_stop_reason') ||
+                      autoKeepEnabled))
+                autoKeepRow(context, canEnableAutoKeep, autoKeepEnabled),
             ])),
         if (job?['state'] == 'running' && job?['port_collision'] == true)
           Text(context.tr('当前网络较难建立直连，打洞可能需要较长时间，请耐心等待。'),
@@ -371,85 +420,40 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
           TextButton(
               onPressed: widget.onNetworkHelp,
               child: Text(context.tr('连接优化帮助'))),
-        const SizedBox(height: 18),
-        groupLabel(context, '隧道'),
-        const SizedBox(height: 8),
-        Wrap(spacing: 10, runSpacing: 10, children: [
-          if (device['status'] != 'online' && device['wake_available'] == true)
-            ActionTile(
-                label: context.tr(widget.waking ? '正在发送…' : '网络唤醒'),
-                icon: 'SwitchButton',
-                primary: true,
-                onTap: widget.busy || widget.waking ? null : widget.onWake),
-          ActionTile(
-              label: tunnelButtonLabel,
-              icon: 'Link',
-              primary: true,
-              onTap: tunnelButtonAction),
-          if (showImmediateRebuild)
-            ActionTile(
-                label: context.tr('立即重新建立'),
-                icon: 'Refresh',
-                onTap: widget.busy ? null : widget.onRebuild),
-        ]),
-        if (!androidTarget &&
-            (capabilities.contains('structured_tunnel_stop_reason') ||
-                autoKeepEnabled))
-          Container(
-              margin: const EdgeInsets.only(top: 12),
-              padding: const EdgeInsets.only(top: 14),
-              decoration: BoxDecoration(
-                  border: Border(
-                      top: BorderSide(color: Theme.of(context).dividerColor))),
-              child:
-                  Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Expanded(
-                    child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                      Row(children: [
-                        Text(context.tr('自动保持隧道'),
-                            style: const TextStyle(
-                                fontSize: 16, fontWeight: FontWeight.w700)),
-                        if (!widget.pro && !autoKeepEnabled) ...[
-                          const SizedBox(width: 8),
-                          StatusBadge('Pro',
-                              color: palette.warning,
-                              backgroundColor:
-                                  palette.statusBackground(palette.warning))
-                        ]
-                      ]),
-                      const SizedBox(height: 5),
-                      Text(
-                          autoKeepDescription(
-                              context, canEnableAutoKeep, autoKeepEnabled),
-                          style: Theme.of(context)
-                              .textTheme
-                              .bodySmall
-                              ?.copyWith(fontSize: 13)),
-                      if (!widget.pro && !autoKeepEnabled)
-                        TextButton(
-                            onPressed: widget.onMembership,
-                            child: Text(context.tr('升级会员'))),
-                    ])),
-                FluentSwitch(
-                    value: autoKeepEnabled,
-                    onChanged: widget.busy ||
-                            (!autoKeepEnabled &&
-                                (!widget.pro || !canEnableAutoKeep))
-                        ? null
-                        : widget.onKeep)
-              ])),
-        const SizedBox(height: 18),
-        Row(children: [
-          groupLabel(context, '远程控制'),
-          const Spacer(),
-          if (widget.onManageTools != null && !ClientPlatform.isBrowserWeb)
-            TextButton.icon(
-                onPressed: widget.onManageTools,
-                icon: const Icon(Icons.tune, size: 15),
-                label: Text(context.tr('管理工具'))),
-        ]),
+        if (!ready || showImmediateRebuild) ...[
+          const SizedBox(height: 12),
+          _ActionGrid(children: [
+            if (device['status'] != 'online' &&
+                device['wake_available'] == true)
+              ActionTile(
+                  label: context.tr(widget.waking ? '正在发送…' : '网络唤醒'),
+                  icon: 'SwitchButton',
+                  primary: true,
+                  onTap: widget.busy || widget.waking ? null : widget.onWake),
+            if (!ready)
+              ActionTile(
+                  label: tunnelButtonLabel,
+                  icon: 'Link',
+                  primary: tunnelButtonAction != null &&
+                      !connecting &&
+                      !awaitingApproval &&
+                      !recovering,
+                  onTap: tunnelButtonAction),
+            if (showImmediateRebuild)
+              ActionTile(
+                  label: context.tr('立即重新建立'),
+                  icon: 'Refresh',
+                  onTap: widget.busy ? null : widget.onRebuild),
+          ]),
+        ],
+        const SizedBox(height: 12),
+        _SectionHeader('远程控制',
+            action: widget.onManageTools != null && !ClientPlatform.isBrowserWeb
+                ? TextButton.icon(
+                    onPressed: widget.onManageTools,
+                    icon: const Icon(Icons.tune, size: 16),
+                    label: Text(context.tr('管理工具')))
+                : null),
         const SizedBox(height: 8),
         Builder(builder: (context) {
           final visibleTools = widget.externalTools
@@ -467,25 +471,14 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
               widget.desktopComponent?['state']?.toString() == 'unsupported';
           final activeReady =
               ready && session['is_active'] == true && !widget.busy;
-          return Wrap(spacing: 10, runSpacing: 10, children: [
-            if (windows)
-              ActionTile(
-                  label: context.tr('复制 RDP 地址'),
-                  tooltip: context.tr('复制通过隧道访问的远程桌面地址（RDP）'),
-                  icon: 'CopyDocument',
-                  onTap: ready && !widget.busy
-                      ? (widget.onCopyRdp ??
-                          () {
-                            final rdpAddr =
-                                remoteDesktopAddress(device, address);
-                            if (rdpAddr.isNotEmpty) widget.onCopy(rdpAddr);
-                          })
-                      : null),
-            if (ClientPlatform.isWindows && protocol == 'rdp')
+          final showRdp = ClientPlatform.isWindows && protocol == 'rdp';
+          return _ActionGrid(children: [
+            if (showRdp)
               ActionTile(
                   label: context.tr('连接远程桌面'),
                   tooltip: context.tr('通过隧道连接 Windows 远程桌面。'),
-                  image: 'mstsc.png',
+                  primary: ready,
+                  icon: 'Monitor',
                   onTap: ready && !widget.busy ? widget.onRdp : null),
             if (!ClientPlatform.isBrowserWeb &&
                 !hasManagedTiny &&
@@ -493,11 +486,12 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
               ActionTile(
                   label: context.tr('连接 p2pRemote 桌面'),
                   subtitle: !componentInstalled
-                      ? context.tr(
-                          componentSupported ? '首次使用需按需下载' : '请在外置工具中配置')
+                      ? context
+                          .tr(componentSupported ? '首次使用需按需下载' : '请在外置工具中配置')
                       : null,
                   tooltip: context.tr('通过隧道连接 p2pRemote 桌面。'),
-                  image: 'rustdesk-tiny.png',
+                  icon: 'Connection',
+                  primary: !showRdp && activeReady,
                   onTap: activeReady ? widget.onRemote : null),
             if (!ClientPlatform.isBrowserWeb)
               for (final tool in visibleTools)
@@ -517,13 +511,26 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
                     onTap: activeReady && widget.onLaunchExternalTool != null
                         ? () => widget.onLaunchExternalTool!(tool)
                         : null),
+            if (windows)
+              ActionTile(
+                  label: context.tr('复制 RDP 地址'),
+                  tooltip: context.tr('复制通过隧道访问的远程桌面地址（RDP）'),
+                  icon: 'CopyDocument',
+                  onTap: ready && !widget.busy
+                      ? (widget.onCopyRdp ??
+                          () {
+                            final rdpAddr =
+                                remoteDesktopAddress(device, address);
+                            if (rdpAddr.isNotEmpty) widget.onCopy(rdpAddr);
+                          })
+                      : null),
           ]);
         }),
         if (address.isNotEmpty && !graceExpired) ...[
           const SizedBox(height: 18),
-          groupLabel(context, '隧道工具'),
+          sectionTitle(context, '隧道工具'),
           const SizedBox(height: 8),
-          Wrap(spacing: 10, runSpacing: 10, children: [
+          _ActionGrid(minColumnWidth: 200, children: [
             ActionTile(
                 label: context.tr('复制虚拟 IP'),
                 subtitle: address,
@@ -540,29 +547,20 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
       ],
       Padding(
           padding: const EdgeInsets.only(top: 22, bottom: 14),
-          child: Row(children: [
-            Expanded(child: sectionTitle(context, '设备详情')),
-            Flexible(
-                flex: 2,
-                child: TextButton(
-                    onPressed: () => setState(() => expanded = !expanded),
-                    child: Row(mainAxisSize: MainAxisSize.min, children: [
-                      Flexible(
-                          child: Text(
-                              context.tr(expanded ? '收起设备信息' : '更多设备信息'),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                  fontSize: 13, fontWeight: FontWeight.w500))),
-                      const SizedBox(width: 6),
-                      AnimatedRotation(
-                          turns: expanded ? .5 : 0,
-                          duration: clientMotionDuration(context, 120),
-                          curve: fluentColorCurve,
-                          child:
-                              const Icon(Icons.keyboard_arrow_down, size: 16))
-                    ]))),
-          ])),
+          child: _SectionHeader('设备详情',
+              action: TextButton(
+                  onPressed: () => setState(() => expanded = !expanded),
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    Flexible(
+                        child: Text(context.tr(expanded ? '收起设备信息' : '更多设备信息'),
+                            maxLines: 1, overflow: TextOverflow.ellipsis)),
+                    const SizedBox(width: 6),
+                    AnimatedRotation(
+                        turns: expanded ? .5 : 0,
+                        duration: clientMotionDuration(context, 120),
+                        curve: fluentColorCurve,
+                        child: const Icon(Icons.keyboard_arrow_down, size: 16))
+                  ])))),
       DeviceInformation({
         context.tr('设备名称'): '${device['device_name'] ?? ''}',
         context.tr('设备别名'): '${device['device_alias'] ?? context.tr('未设置')}',
@@ -585,6 +583,38 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
   }
 }
 
+class _SectionHeader extends StatelessWidget {
+  const _SectionHeader(this.title, {this.action});
+  final String title;
+  final Widget? action;
+
+  @override
+  Widget build(BuildContext context) => Row(children: [
+        Expanded(child: sectionTitle(context, title)),
+        if (action != null)
+          Flexible(
+              flex: 2,
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: TextButtonTheme(
+                  data: TextButtonThemeData(
+                      style: Theme.of(context).textButtonTheme.style?.copyWith(
+                            textStyle: MaterialStatePropertyAll(
+                                Theme.of(context)
+                                    .textTheme
+                                    .labelLarge
+                                    ?.copyWith(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w500)),
+                            padding: const MaterialStatePropertyAll(
+                                EdgeInsets.symmetric(horizontal: 8)),
+                          )),
+                  child: action!,
+                ),
+              )),
+      ]);
+}
+
 Widget sectionTitle(BuildContext context, String title) =>
     Text(context.tr(title), style: desktopHeadingStyle(context, 16));
 Widget groupLabel(BuildContext context, String title) => Text(context.tr(title),
@@ -594,19 +624,36 @@ Widget groupLabel(BuildContext context, String title) => Text(context.tr(title),
         fontWeight: FontWeight.w600,
         color: Theme.of(context).colorScheme.onSurfaceVariant));
 
+class _ActionGrid extends StatelessWidget {
+  const _ActionGrid({required this.children, this.minColumnWidth = 254});
+  final double minColumnWidth;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) =>
+      LayoutBuilder(builder: (context, constraints) {
+        final columns = ((constraints.maxWidth + 10) / (minColumnWidth + 10))
+            .floor()
+            .clamp(1, 3);
+        final width = (constraints.maxWidth - 10 * (columns - 1)) / columns;
+        return Wrap(spacing: 10, runSpacing: 10, children: [
+          for (final child in children) SizedBox(width: width, child: child)
+        ]);
+      });
+}
+
 class ActionTile extends StatelessWidget {
   const ActionTile(
       {super.key,
       required this.label,
       this.tooltip,
       this.icon,
-      this.image,
       this.leading,
       this.subtitle,
       this.onTap,
       this.primary = false});
   final String label;
-  final String? tooltip, icon, image, subtitle;
+  final String? tooltip, icon, subtitle;
   final Widget? leading;
   final VoidCallback? onTap;
   final bool primary;
@@ -618,74 +665,67 @@ class ActionTile extends StatelessWidget {
         opacity: onTap == null ? .45 : 1,
         child: FluentPressFeedback(
             enabled: onTap != null,
-            child: SizedBox(
-                width: primary ? 320 : 280,
-                child: OutlinedButton(
-                    onPressed: onTap,
-                    style: OutlinedButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 14, vertical: 14),
-                            alignment: Alignment.centerLeft,
-                            foregroundColor: color,
-                            minimumSize: const Size(0, 56))
-                        .copyWith(
-                            foregroundColor: MaterialStatePropertyAll(color),
-                            backgroundColor: MaterialStateProperty.resolveWith(
-                                (states) => primary
+            child: OutlinedButton(
+                onPressed: onTap,
+                style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 14, vertical: 10),
+                        alignment: Alignment.centerLeft,
+                        foregroundColor: color,
+                        minimumSize: const Size(0, 54))
+                    .copyWith(
+                        foregroundColor: MaterialStatePropertyAll(color),
+                        backgroundColor: MaterialStateProperty.resolveWith(
+                            (states) => primary
+                                ? states.contains(MaterialState.pressed)
+                                    ? palette.accentPressed
+                                    : states.contains(MaterialState.hovered)
+                                        ? palette.accentHover
+                                        : palette.accent
+                                : states.contains(MaterialState.pressed)
+                                    ? palette.pressed
+                                    : states.contains(MaterialState.hovered)
+                                        ? palette.hover
+                                        : palette.surface),
+                        side: MaterialStateProperty.resolveWith(
+                            (states) => BorderSide(
+                                color: primary
                                     ? states.contains(MaterialState.pressed)
                                         ? palette.accentPressed
                                         : states.contains(MaterialState.hovered)
                                             ? palette.accentHover
                                             : palette.accent
-                                    : states.contains(MaterialState.pressed)
-                                        ? palette.pressed
-                                        : states.contains(MaterialState.hovered)
-                                            ? palette.hover
-                                            : palette.surface),
-                            side: MaterialStateProperty.resolveWith((states) =>
-                                BorderSide(
-                                    color: primary
-                                        ? states.contains(MaterialState.pressed)
-                                            ? palette.accentPressed
-                                            : states.contains(
-                                                    MaterialState.hovered)
-                                                ? palette.accentHover
-                                                : palette.accent
-                                        : states.contains(MaterialState.hovered)
-                                            ? palette.strokeStrong
-                                            : palette.stroke))),
-                    child: Row(children: [
-                      if (leading != null)
-                        leading!
-                      else if (icon != null)
-                        SourceIcon(icon!, size: 22, color: color)
-                      else if (image != null)
-                        Image.asset('assets/icons/$image',
-                            width: 24, height: 24),
-                      const SizedBox(width: 12),
-                      Expanded(
-                          child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                            Text(label,
-                                style: TextStyle(
-                                    color: color,
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w500,
-                                    height: 1.3)),
-                            if (subtitle != null)
-                              Text(subtitle!,
-                                  style: TextStyle(
-                                      color: primary
-                                          ? palette.onAccent
-                                          : palette.secondary,
-                                      fontFamily: desktopMonospace,
-                                      fontFamilyFallback:
-                                          desktopMonospaceFallback,
-                                      fontWeight: FontWeight.w400,
-                                      fontSize: 12)),
-                          ])),
-                    ])))));
+                                    : states.contains(MaterialState.hovered)
+                                        ? palette.strokeStrong
+                                        : palette.stroke))),
+                child: Row(children: [
+                  if (leading != null)
+                    leading!
+                  else if (icon != null)
+                    SourceIcon(icon!, size: 22, color: color),
+                  const SizedBox(width: 12),
+                  Expanded(
+                      child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                        Text(label,
+                            style: TextStyle(
+                                color: color,
+                                fontSize: 14,
+                                fontWeight: FontWeight.w500,
+                                height: 1.3)),
+                        if (subtitle != null)
+                          Text(subtitle!,
+                              style: TextStyle(
+                                  color: primary
+                                      ? palette.onAccent
+                                      : palette.secondary,
+                                  fontFamily: desktopMonospace,
+                                  fontFamilyFallback: desktopMonospaceFallback,
+                                  fontWeight: FontWeight.w400,
+                                  fontSize: 12)),
+                      ])),
+                ]))));
     if (tooltip != null && tooltip!.isNotEmpty) {
       return Tooltip(message: tooltip!, child: button);
     }

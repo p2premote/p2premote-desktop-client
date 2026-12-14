@@ -107,7 +107,7 @@ void main() {
     final backend = DialogBackend();
     await tester.pumpWidget(ClientApp(bridge: backend));
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(OutlinedButton, 'Disconnect tunnel'));
+    await tester.tap(find.widgetWithText(TextButton, 'Disconnect tunnel'));
     await tester.pumpAndSettle();
     expect(tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
         isTrue);
