@@ -1420,12 +1420,14 @@ mod wgvpn_tests {
     }
 
     #[test]
-    fn default_wireguard_path_returns_exe_on_windows() {
+    fn default_wireguard_path_returns_platform_binary_name() {
         let path = default_wireguard_path();
         #[cfg(windows)]
-        assert!(path.to_string_lossy().ends_with("wireguard.exe"));
-        #[cfg(not(windows))]
-        assert!(path.to_string_lossy().ends_with("wireguard"));
+        assert!(path.ends_with("wireguard.exe"));
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        assert!(path.ends_with("wireguard-go"));
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+        assert!(path.ends_with("wireguard"));
     }
 
     #[test]
