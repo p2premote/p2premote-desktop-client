@@ -68,6 +68,9 @@ class JobBackend extends WidgetBackend {
 
 class SessionBackend extends JobBackend {
   bool desktopAvailable = false;
+  String network = 'udp4';
+  double? loss;
+  double? retransmit;
 
   @override
   Future<dynamic> value(String type, [Map<String, dynamic>? content]) async {
@@ -97,6 +100,9 @@ class SessionBackend extends JobBackend {
           'is_active': true,
           'health_state': 'connected',
           'latency_ms': 1,
+          'network': network,
+          'rx_packet_loss_percent': loss,
+          'tx_retransmit_percent': retransmit,
           'peer_virtual_ip': '100.99.71.2',
         }
       ];
@@ -106,6 +112,30 @@ class SessionBackend extends JobBackend {
 }
 
 void main() {
+  testWidgets('Device details distinguish UDP loss and TCP retransmissions',
+      (tester) async {
+    final backend = SessionBackend();
+    await tester.pumpWidget(ClientApp(bridge: backend));
+    await tester.pumpAndSettle();
+    expect(find.text('Packet loss：—'), findsOneWidget);
+    for (final network in ['udp4', 'udp6', 'tcp4', 'tcp6']) {
+      backend.network = network;
+      backend.loss = 2.34;
+      backend.retransmit = 0.125;
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+      expect(find.text('Packet loss：2.3%'),
+          network.startsWith('udp') ? findsOneWidget : findsNothing);
+      expect(find.text('Upload retransmission rate：0.13%'),
+          network.startsWith('tcp') ? findsOneWidget : findsNothing);
+    }
+    backend.retransmit = null;
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Upload retransmission rate'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('Remote desktop actions follow the peer advertised capabilities',
       (tester) async {
     final backend = SessionBackend();

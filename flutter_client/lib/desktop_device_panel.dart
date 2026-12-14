@@ -234,6 +234,9 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
               context.tr('尚未与该设备建立隧道');
     }
 
+    final network = session?['network']?.toString().toLowerCase();
+    final loss = session?['rx_packet_loss_percent'] as num?;
+    final retransmit = session?['tx_retransmit_percent'] as num?;
     final autoKeepEnabled = widget.autoKeep?['enabled'] == true;
     final canEnableAutoKeep = ready && effectiveRole == 'active';
     final showImmediateRebuild = autoKeepEnabled &&
@@ -387,6 +390,25 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
                                         style: Theme.of(context)
                                             .textTheme
                                             .bodySmall),
+                                  if (ready &&
+                                      (network == 'udp4' || network == 'udp6'))
+                                    Tooltip(
+                                        message: context.tr('根据最近最多 128 个入站数据包的序号估算'),
+                                        child: Text(
+                                            '${context.tr('丢包率')}：${loss == null ? '—' : '${loss.toStringAsFixed(1)}%'}',
+                                            style: Theme.of(context)
+                                                .textTheme
+                                                .bodySmall)),
+                                  if (ready &&
+                                      (network == 'tcp4' || network == 'tcp6') &&
+                                      retransmit != null)
+                                    Tooltip(
+                                        message: context.tr('最近约 15 秒内，TCP 重传字节数与发送字节数之比'),
+                                        child: Text(
+                                            '${context.tr('上行重传率')}：${retransmit.toStringAsFixed(2)}%',
+                                            style: Theme.of(context)
+                                                .textTheme
+                                                .bodySmall)),
                                   if (session?['network'] != null &&
                                       !graceExpired)
                                     Text(

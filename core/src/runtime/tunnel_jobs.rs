@@ -1407,6 +1407,7 @@ pub(super) fn refresh_wgvpn_sessions_locked(state: &mut SharedRuntimeState) {
                 .get(&(s.peer_device_id, s.is_active))
                 .copied()
                 .unwrap_or_default();
+            let diagnostics = p2premote_punch::api::udp_tunnel_diagnostics(&s.gonc_handle_id);
             WgvpnSessionStatus {
                 network: s.network.clone(),
                 peer_device_id: s.peer_device_id,
@@ -1420,6 +1421,8 @@ pub(super) fn refresh_wgvpn_sessions_locked(state: &mut SharedRuntimeState) {
                 consecutive_failures: health.consecutive_failures,
                 health_grace_deadline: health.grace_deadline,
                 latency_ms: health.latency_ms,
+                rx_packet_loss_percent: diagnostics.as_ref().and_then(|d| d.rx_packet_loss_percent),
+                tx_retransmit_percent: diagnostics.and_then(|d| d.tx_retransmit_percent),
                 received_bytes,
                 transmitted_bytes,
                 local_forward_port: s.local_forward_port,

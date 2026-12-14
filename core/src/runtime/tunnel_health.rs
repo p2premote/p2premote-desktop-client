@@ -19,6 +19,23 @@ pub(super) fn spawn_forwarder_diagnostics_monitor(shared: Arc<Mutex<SharedRuntim
                 else {
                     continue;
                 };
+                {
+                    let mut state = shared.lock();
+                    if let Some(snapshot) = state.status.wgvpn_sessions.iter_mut().find(|s| {
+                        s.peer_device_id == session.peer_device_id
+                            && s.is_active == session.is_active
+                    }) {
+                        if snapshot.rx_packet_loss_percent != diagnostics.rx_packet_loss_percent
+                            || snapshot.tx_retransmit_percent != diagnostics.tx_retransmit_percent
+                        {
+                            snapshot.rx_packet_loss_percent = diagnostics.rx_packet_loss_percent;
+                            snapshot.tx_retransmit_percent = diagnostics.tx_retransmit_percent;
+                            if let Some(tx) = &state.status_tx {
+                                let _ = tx.send(state.status.clone());
+                            }
+                        }
+                    }
+                }
                 if diagnostics.exit_reason.is_some()
                     && reported.insert(session.gonc_handle_id.clone())
                 {

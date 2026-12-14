@@ -136,6 +136,11 @@ final english = {
   '复制地址': 'Copy address',
   '已复制': 'Copied',
   '延迟': 'Latency',
+  '丢包率': 'Packet loss',
+  '上行重传率': 'Upload retransmission rate',
+  '最近约 15 秒内，TCP 重传字节数与发送字节数之比':
+      'TCP bytes retransmitted divided by bytes sent over the last ~15 seconds',
+  '根据最近最多 128 个入站数据包的序号估算': 'Estimated from the last 128 incoming packet sequence numbers or fewer',
   '下载': 'Download',
   '上传': 'Upload',
   '本机尚未注册': 'This device has not been registered',

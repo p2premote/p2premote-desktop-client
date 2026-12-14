@@ -664,6 +664,12 @@ pub struct WgvpnSessionStatus {
     /// 健康控制连接最近一次测得的往返延迟（毫秒）。首个样本前为空。
     #[serde(default)]
     pub latency_ms: Option<u32>,
+    /// UDP 隧道最近最多 128 个 WireGuard 入站序号的估算丢包率（百分比）。
+    #[serde(default)]
+    pub rx_packet_loss_percent: Option<f64>,
+    /// Windows 和 Linux TCP 隧道近期上行字节重传率（百分比）。
+    #[serde(default)]
+    pub tx_retransmit_percent: Option<f64>,
     /// WireGuard peer 累计接收/发送字节数。接口重建后从零开始。
     #[serde(default)]
     pub received_bytes: u64,
