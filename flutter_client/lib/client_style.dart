@@ -674,7 +674,7 @@ class _WorkspaceNavigationState extends State<WorkspaceNavigation> {
   @override
   Widget build(BuildContext context) {
     final labels = ['我的设备', '远程协助', '隧道状态'];
-    final icons = ['Monitor', 'Connection', 'Link'];
+    final icons = ['Monitor', 'Connection', 'TunnelStatus'];
     final theme = Theme.of(context);
     return AnimatedContainer(
         width: collapsed
