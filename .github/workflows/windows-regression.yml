@@ -24,15 +24,15 @@ jobs:
       P2PREMOTE_TEST_PASSWORD: ${{ secrets.P2PREMOTE_TEST_PASSWORD }}
       REGRESSION_CONFIG: ${{ vars.WINDOWS_REGRESSION_CONFIG }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           path: p2premote-desktop-client
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           repository: ${{ github.repository_owner }}/p2premote-punch-rs
           token: ${{ secrets.CROSS_REPO_TOKEN || github.token }}
           path: p2premote-punch-rs
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           repository: ${{ github.repository_owner }}/p2premote-wg-ffi
           token: ${{ secrets.CROSS_REPO_TOKEN || github.token }}
@@ -43,7 +43,7 @@ jobs:
         run: |
           if ([string]::IsNullOrWhiteSpace($env:REGRESSION_CONFIG)) { throw 'WINDOWS_REGRESSION_CONFIG is required' }
           ./scripts/regression/invoke.ps1 -ConfigPath $env:REGRESSION_CONFIG
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: windows-regression-${{ github.sha }}
