@@ -437,8 +437,8 @@ fn set_component_status(
 /// 查询最新状态（若当前正在下载/安装/卸载，保留进行中的进度快照）。
 pub fn current_or_probe_status(shared: &Arc<Mutex<SharedRuntimeState>>) -> DesktopComponentStatus {
     let active = ACTIVE_TASK.lock().is_some();
-    if active {
-        if let Some(existing) = shared.lock().status.desktop_component.clone() {
+    if let Some(existing) = shared.lock().status.desktop_component.clone() {
+        if active || existing.state == "failed" {
             return existing;
         }
     }
@@ -540,6 +540,7 @@ pub fn start_install(shared: &Arc<Mutex<SharedRuntimeState>>) -> Result<DesktopC
 pub fn cancel_install(shared: &Arc<Mutex<SharedRuntimeState>>) -> Result<DesktopComponentStatus> {
     let guard = ACTIVE_TASK.lock();
     let Some(task) = guard.as_ref() else {
+        drop(guard);
         return Ok(current_or_probe_status(shared));
     };
     if !task.can_cancel.load(Ordering::Relaxed) {
@@ -874,32 +875,86 @@ fn install_platform_package(target: &str, pkg_path: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+fn run_component_command(command: &mut Command, action: &str) -> Result<()> {
+    let output = command.output().with_context(|| action.to_string())?;
+    if !output.status.success() {
+        return Err(anyhow!(
+            "{action} (exit {:?}): {} {}",
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr).trim(),
+            String::from_utf8_lossy(&output.stdout).trim()
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 fn uninstall_platform_component() -> Result<()> {
-    let _ = Command::new("systemctl")
-        .args(["disable", "--now", "rustdesktiny.service"])
-        .status();
-    let _ = std::fs::remove_file("/lib/systemd/system/rustdesktiny.service");
-    let _ = std::fs::remove_file("/usr/bin/rustdesktiny");
     if detect_linux_package_format() == "rpm" {
-        for pkg in ["rustdesktiny", "RustDeskTiny"] {
-            if Command::new("dnf").arg("--version").output().is_ok() {
-                let _ = Command::new("dnf").args(["remove", "-y", pkg]).output();
-            } else if Command::new("yum").arg("--version").output().is_ok() {
-                let _ = Command::new("yum").args(["remove", "-y", pkg]).output();
-            } else {
-                let _ = Command::new("rpm").args(["-e", pkg]).output();
+        let mut installed = None;
+        for package in ["rustdesktiny", "RustDeskTiny"] {
+            if Command::new("rpm")
+                .args(["-q", package])
+                .output()
+                .context("查询 RustDeskTiny RPM 失败")?
+                .status
+                .success()
+            {
+                installed = Some(package);
+                break;
             }
         }
+        let package = installed.ok_or_else(|| anyhow!("未找到已安装的 RustDeskTiny RPM"))?;
+        if Command::new("dnf").arg("--version").output().is_ok() {
+            run_component_command(
+                Command::new("dnf").args(["remove", "-y", package]),
+                "卸载 RustDeskTiny RPM 失败",
+            )?;
+        } else if Command::new("yum").arg("--version").output().is_ok() {
+            run_component_command(
+                Command::new("yum").args(["remove", "-y", package]),
+                "卸载 RustDeskTiny RPM 失败",
+            )?;
+        } else {
+            run_component_command(
+                Command::new("rpm").args(["-e", package]),
+                "卸载 RustDeskTiny RPM 失败",
+            )?;
+        }
     } else if Command::new("apt-get").arg("--version").output().is_ok() {
-        let _ = Command::new("apt-get")
-            .env("DEBIAN_FRONTEND", "noninteractive")
-            .args(["remove", "-y", "rustdesktiny"])
-            .output();
+        run_component_command(
+            Command::new("apt-get")
+                .env("DEBIAN_FRONTEND", "noninteractive")
+                .args(["remove", "-y", "rustdesktiny"]),
+            "卸载 RustDeskTiny DEB 失败",
+        )?;
     } else {
-        let _ = Command::new("dpkg").args(["-r", "rustdesktiny"]).output();
+        run_component_command(
+            Command::new("dpkg").args(["-r", "rustdesktiny"]),
+            "卸载 RustDeskTiny DEB 失败",
+        )?;
     }
-    let _ = Command::new("systemctl").arg("daemon-reload").status();
+    if Path::new("/lib/systemd/system/rustdesktiny.service").is_file() {
+        run_component_command(
+            Command::new("systemctl").args(["disable", "--now", "rustdesktiny.service"]),
+            "停止组件服务失败",
+        )?;
+    }
+    for path in [
+        "/lib/systemd/system/rustdesktiny.service",
+        "/usr/bin/rustdesktiny",
+    ] {
+        if let Err(error) = std::fs::remove_file(path) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                return Err(error.into());
+            }
+        }
+    }
+    run_component_command(
+        Command::new("systemctl").arg("daemon-reload"),
+        "刷新组件服务失败",
+    )?;
     Ok(())
 }
 
@@ -932,9 +987,37 @@ fn install_platform_package(_target: &str, zip_path: &Path) -> Result<()> {
     }
 
     let target_app = Path::new("/Applications/RustDeskTiny.app");
-    let _ = Command::new("/bin/launchctl")
-        .args(["bootout", "system/com.carriez.RustDeskTiny_service"])
-        .output();
+    let console = Command::new("/usr/bin/stat")
+        .args(["-f", "%u", "/dev/console"])
+        .output()
+        .context("查询 macOS 控制台用户失败")?;
+    if !console.status.success() {
+        return Err(anyhow!("查询 macOS 控制台用户失败"));
+    }
+    let uid = String::from_utf8_lossy(&console.stdout).trim().to_string();
+    let console_uid = if uid.parse::<u32>().ok().filter(|uid| *uid != 0).is_some() {
+        Some(uid)
+    } else {
+        None
+    };
+    let mut services = vec!["system/com.carriez.RustDeskTiny_service".to_string()];
+    if let Some(uid) = &console_uid {
+        services.push(format!("gui/{uid}/com.carriez.RustDeskTiny_server"));
+    }
+    for service in services {
+        if Command::new("/bin/launchctl")
+            .args(["print", &service])
+            .output()
+            .context("查询 RustDeskTiny 服务失败")?
+            .status
+            .success()
+        {
+            run_component_command(
+                Command::new("/bin/launchctl").args(["bootout", &service]),
+                "停止 RustDeskTiny 服务失败",
+            )?;
+        }
+    }
     let _ = std::fs::remove_dir_all(target_app);
     let copy = Command::new("/usr/bin/ditto")
         .arg(&extracted_app)
@@ -1021,44 +1104,44 @@ fn install_platform_package(_target: &str, zip_path: &Path) -> Result<()> {
 "#;
     std::fs::write(daemon_plist, daemon_xml).context("写入 LaunchDaemon plist 失败")?;
     std::fs::write(agent_plist, agent_xml).context("写入 LaunchAgent plist 失败")?;
-    let _ = Command::new("/usr/sbin/chown")
-        .args(["root:wheel", daemon_plist, agent_plist])
-        .status();
-    let _ = Command::new("/bin/chmod")
-        .args(["644", daemon_plist, agent_plist])
-        .status();
-    let _ = Command::new("/bin/launchctl")
-        .args(["enable", "system/com.carriez.RustDeskTiny_service"])
-        .status();
-    let _ = Command::new("/bin/launchctl")
-        .args(["bootstrap", "system", daemon_plist])
-        .status();
-    if let Ok(out) = Command::new("/usr/bin/stat")
-        .args(["-f", "%u", "/dev/console"])
-        .output()
-    {
-        let uid = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if !uid.is_empty() && uid != "0" {
-            let _ = Command::new("/bin/launchctl")
-                .args([
-                    "asuser",
-                    &uid,
-                    "/bin/launchctl",
-                    "enable",
-                    &format!("gui/{uid}/com.carriez.RustDeskTiny_server"),
-                ])
-                .status();
-            let _ = Command::new("/bin/launchctl")
-                .args([
-                    "asuser",
-                    &uid,
-                    "/bin/launchctl",
-                    "bootstrap",
-                    &format!("gui/{uid}"),
-                    agent_plist,
-                ])
-                .status();
-        }
+    run_component_command(
+        Command::new("/usr/sbin/chown").args(["root:wheel", daemon_plist, agent_plist]),
+        "设置组件所有者失败",
+    )?;
+    run_component_command(
+        Command::new("/bin/chmod").args(["644", daemon_plist, agent_plist]),
+        "设置组件权限失败",
+    )?;
+    run_component_command(
+        Command::new("/bin/launchctl").args(["enable", "system/com.carriez.RustDeskTiny_service"]),
+        "启用组件服务失败",
+    )?;
+    run_component_command(
+        Command::new("/bin/launchctl").args(["bootstrap", "system", daemon_plist]),
+        "启动组件服务失败",
+    )?;
+    if let Some(uid) = console_uid {
+        run_component_command(
+            Command::new("/bin/launchctl").args([
+                "asuser",
+                &uid,
+                "/bin/launchctl",
+                "enable",
+                &format!("gui/{uid}/com.carriez.RustDeskTiny_server"),
+            ]),
+            "启用组件用户服务失败",
+        )?;
+        run_component_command(
+            Command::new("/bin/launchctl").args([
+                "asuser",
+                &uid,
+                "/bin/launchctl",
+                "bootstrap",
+                &format!("gui/{uid}"),
+                agent_plist,
+            ]),
+            "启动组件用户服务失败",
+        )?;
     }
     Ok(())
 }
@@ -1107,6 +1190,37 @@ fn uninstall_platform_component() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_cancel_returns_and_failed_status_survives_polling() {
+        let shared = Arc::new(Mutex::new(SharedRuntimeState::default()));
+        assert!(cancel_install(&shared).is_ok());
+        let mut failed = probe_status();
+        failed.state = "failed".into();
+        failed.error = Some("download unavailable".into());
+        set_component_status(&shared, failed);
+        for _ in 0..2 {
+            let snapshot = current_or_probe_status(&shared);
+            assert_eq!(snapshot.state, "failed");
+            assert_eq!(snapshot.error.as_deref(), Some("download unavailable"));
+        }
+    }
+
+    #[test]
+    fn component_command_failure_preserves_exit_code_and_diagnostic() {
+        #[cfg(windows)]
+        let mut command = Command::new("cmd.exe");
+        #[cfg(windows)]
+        command.args(["/C", "echo package manager busy 1>&2 & exit /b 23"]);
+        #[cfg(not(windows))]
+        let mut command = Command::new("sh");
+        #[cfg(not(windows))]
+        command.args(["-c", "echo 'package manager busy' >&2; exit 23"]);
+        let error = run_component_command(&mut command, "uninstall failed")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("23") && error.contains("package manager busy"));
+    }
 
     #[test]
     fn default_manifest_contains_all_pinned_desktop_targets() {

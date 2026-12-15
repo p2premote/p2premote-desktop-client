@@ -61,7 +61,7 @@ def main():
                      'var/lib/dpkg/updates', 'var/lib/dpkg/info', 'var/lib/dpkg/triggers'):
             (root / path).mkdir(parents=True, exist_ok=True)
         (root / 'var/lib/dpkg/status').touch()
-        for name in ('sh', 'id', 'mkdir', 'chmod', 'rm', 'cmp', 'sed'):
+        for name in ('sh', 'id', 'mkdir', 'chmod', 'rm', 'cmp', 'sed', 'dpkg-query'):
             copy_command(root, name)
         systemctl = root / 'usr/bin/systemctl'
         systemctl.write_text('#!/bin/sh\nexit 0\n')
@@ -83,6 +83,17 @@ case "$1" in
     ;;
 esac
 ''')
+        legacy_gui_work = work / 'legacy-gui'
+        legacy_gui_work.mkdir()
+        legacy_gui = build_package(
+            legacy_gui_work, 'p2premote', REPOSITORY / 'flutter_client/packaging/linux', 'p2premote-headless',
+            postrm='''#!/bin/sh
+set -e
+if [ "$1" = purge ]; then
+  rm -rf /opt/p2premote
+fi
+systemctl daemon-reload >/dev/null 2>&1 || true
+''')
 
         def dpkg(*args):
             run('dpkg', f'--root={root}', *map(str, args))
@@ -97,10 +108,16 @@ esac
             dpkg('--install', package)
             assert data.read_text() == original, 'Replacement deleted machine data'
             assert installed.read_text() == expected, 'Old postrm deleted the new payload'
+            if expected == 'p2premote':
+                dpkg('--purge', 'p2premote-headless')
+                assert data.read_text() == original and installed.read_text() == 'p2premote'
         dpkg('--remove', 'p2premote')
         assert data.read_text() == original, 'GUI remove deleted machine data'
         assert not installed.exists(), 'Package files survived removal'
+        dpkg('--install', legacy_gui)
         dpkg('--install', headless)
+        dpkg('--purge', 'p2premote')
+        assert data.read_text() == original and installed.read_text() == 'p2premote-headless'
         dpkg('--remove', 'p2premote-headless')
         assert data.read_text() == original, 'Headless remove deleted machine data'
         dpkg('--purge', 'p2premote-headless')

@@ -1,7 +1,10 @@
 #!/bin/sh
 set -e
 if [ "$1" = purge ]; then
-  rm -rf /opt/p2premote
+  other_state=$(dpkg-query -W -f='${db:Status-Status}' p2premote-headless 2>/dev/null || true)
+  case "$other_state" in
+    ''|not-installed|config-files) rm -rf /opt/p2premote ;;
+  esac
 fi
 systemctl daemon-reload >/dev/null 2>&1 || true
 exit 0

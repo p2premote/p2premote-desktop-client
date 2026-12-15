@@ -937,13 +937,8 @@ pub(super) async fn cancel_all_wgvpn_jobs(shared: &Arc<Mutex<SharedRuntimeState>
     // 同步停止所有活跃会话，确保登出后隧道立即断开。
     if let Ok(config) = load_machine_config() {
         let sessions = wgvpn_flow::snapshot_sessions();
-        // 被动会话没有 Stop 消息通道（stop_wgvpn 只替主动端通知对端）。service
-        // 停止/重启/关机/登出都会走到这里：必须先在 health server 上关闭对端
-        // 连接，让 TCP FIN 穿过数据面到达主动端——对端立即断开，而不是显示
-        // "恢复隧道中"等 60s 心跳超时 + 300s 宽限后才自愈。FIN 先行、再统一
-        // 拆数据面，与 stop_wgvpn_job 的单会话路径一致（立即拆会把 FIN 一起丢掉）。
-        // 多个被动会话必须并行关闭：close_peer_connection 各带 3s shutdown
-        // 确认超时，串行会把最坏等待叠成 3s × N，明显拖慢登出与服务停止。
+        // Explicit shutdown sends Stop before closing passive health connections.
+        // EOF alone lets the active peer reconnect and preserve its session.
         let health_server = shared.lock().health_server_handle.clone();
         let passive_peers: Vec<i64> = sessions
             .iter()
@@ -956,7 +951,7 @@ pub(super) async fn cancel_all_wgvpn_jobs(shared: &Arc<Mutex<SharedRuntimeState>
                 let results = futures_util::future::join_all(
                     passive_peers
                         .iter()
-                        .map(|peer_id| handle.close_peer_connection(*peer_id)),
+                        .map(|peer_id| handle.stop_peer_tunnel(*peer_id)),
                 )
                 .await;
                 pending_fin = results.into_iter().any(|closed| closed);

@@ -2,9 +2,29 @@
 set -e
 
 # The installed Headless postrm runs after replacement files are unpacked.
-# Restrict the released remove|purge cleanup to purge before switching editions.
+# Preserve the replacement edition when dpkg later purges the retired package.
 if [ "$1" = "install" ] && [ -f /var/lib/dpkg/info/p2premote-headless.postrm ]; then
-  sed -i 's/^  remove|purge)$/  purge)/' /var/lib/dpkg/info/p2premote-headless.postrm
+  sed -i -E -f - /var/lib/dpkg/info/p2premote-headless.postrm <<'SED'
+/^  (remove\|purge|purge)\)$/,/^    ;;$/c\
+  purge)\
+    other_state=$(dpkg-query -W -f='${db:Status-Status}' p2premote 2>/dev/null || true)\
+    case "$other_state" in\
+      ''|not-installed|config-files)\
+        rm -f /etc/systemd/system/p2premote-service.service\
+        rm -rf /opt/p2premote\
+        ;;\
+    esac\
+    ;;
+SED
+fi
+if [ "$1" = "install" ] && [ -f /var/lib/dpkg/info/p2premote.postrm ]; then
+  sed -i -f - /var/lib/dpkg/info/p2premote.postrm <<'SED'
+/^  rm -rf \/opt\/p2premote$/c\
+  other_state=$(dpkg-query -W -f='${db:Status-Status}' p2premote-headless 2>/dev/null || true)\
+  case "$other_state" in\
+    ''|not-installed|config-files) rm -rf /opt/p2premote ;;\
+  esac
+SED
 fi
 
 if [ "$1" = "upgrade" ] || [ "$1" = "install" ]; then

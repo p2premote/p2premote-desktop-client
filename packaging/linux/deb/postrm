@@ -6,8 +6,13 @@ case "$1" in
     rm -f /etc/systemd/system/p2premote-service.service
     ;;
   purge)
-    rm -f /etc/systemd/system/p2premote-service.service
-    rm -rf /opt/p2premote
+    other_state=$(dpkg-query -W -f='${db:Status-Status}' p2premote 2>/dev/null || true)
+    case "$other_state" in
+      ''|not-installed|config-files)
+        rm -f /etc/systemd/system/p2premote-service.service
+        rm -rf /opt/p2premote
+        ;;
+    esac
     ;;
 esac
 

@@ -65,7 +65,7 @@ concurrency:
 env:
   CHECKOUT_TOKEN: ${{ secrets.CROSS_REPO_TOKEN || github.token }}
   PUNCH_RS_REF: fb1160f9735ca65571acecbbcebacd47c16bd709
-  WG_FFI_REF: 9c5b8ae6ed15f111629abf46118aa8a415411d11
+  WG_FFI_REF: 64f351ac560b92f631f81e50c35395e0c7440d20
   FLUTTER_VERSION: '3.19.6'
 
 jobs:
@@ -319,6 +319,7 @@ jobs:
               trap '\''chown -R "$HOST_UID:$HOST_GID" flutter_client/build flutter_client/.dart_tool resources "$PUB_CACHE" || true'\'' EXIT
               (cd flutter_client && "$FLUTTER" pub get)
               cargo +1.77.2 test -p p2premote-core --lib p2p::tests --target-dir flutter_client/build/native/linux
+              cargo +1.77.2 test -p p2premote-core --lib runtime::desktop_component::tests --target-dir flutter_client/build/native/linux
               cargo +1.77.2 test -p p2premote-flutter --lib --target-dir flutter_client/build/native/linux
               bash flutter_client/build-linux.sh
               bash flutter_client/build-deb.sh
