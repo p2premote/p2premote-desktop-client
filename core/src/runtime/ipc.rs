@@ -1044,7 +1044,20 @@ pub(super) async fn handle_data(
             }) {
                 Ok(config) => {
                     let effective_bypass = config.bypass_virtual_nic;
-                    shared.lock().apply_connection_config(&config);
+                    let bypass_changed = {
+                        let mut state = shared.lock();
+                        let prev_bypass = state.bypass_virtual_nic;
+                        state.apply_connection_config(&config);
+                        if prev_bypass != effective_bypass {
+                            // 切换绕过虚拟网卡后触发信令 WebSocket 重连，避免沿用旧代理/直连路由。
+                            state.reconnect_requested = true;
+                        }
+                        prev_bypass != effective_bypass
+                    };
+                    info!(
+                        "[ServiceRuntime] connection preferences saved: prefer_ipv6={}, prefer_tcp={}, bypass_virtual_nic={}, ws_reconnect={}",
+                        prefer_ipv6, prefer_tcp, effective_bypass, bypass_changed
+                    );
                     Some(cmd_response_with_data(
                         true,
                         "ok",

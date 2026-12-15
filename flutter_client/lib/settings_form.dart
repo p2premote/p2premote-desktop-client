@@ -293,6 +293,8 @@ class _SettingsFormState extends State<SettingsForm> {
               if (!desktop || section == 1)
                 SwitchListTile(
                     title: Text(context.tr('优先使用 IPv6')),
+                    subtitle: Text(context.tr(
+                        '优先尝试 IPv6，失败后自动回退 IPv4；连接较慢时可尝试关闭。仅由本机发起连接时生效。')),
                     value: ipv6,
                     onChanged: loading || !connectionPrefsLoaded
                         ? null
@@ -300,6 +302,8 @@ class _SettingsFormState extends State<SettingsForm> {
               if (!desktop || section == 1)
                 SwitchListTile(
                     title: Text(context.tr('优先使用 TCP')),
+                    subtitle: Text(context.tr(
+                        'UDP 受限或不稳定时可尝试开启，失败后自动回退 UDP。仅由本机发起连接时生效。')),
                     value: tcp,
                     onChanged: loading || !connectionPrefsLoaded
                         ? null
@@ -307,6 +311,8 @@ class _SettingsFormState extends State<SettingsForm> {
               if (!desktop || section == 1)
                 SwitchListTile(
                     title: Text(context.tr('绕过虚拟网卡')),
+                    subtitle: Text(context.tr(
+                        '忽略 Clash 等代理软件的 TUN 虚拟网卡，强制直连与打洞流量从物理网卡发出。仅对当前设备生效，主动端与被动端哪台开启了代理，就需在哪台设备上开启。')),
                     value: bypassNic,
                     onChanged: loading || !connectionPrefsLoaded
                         ? null
@@ -825,12 +831,12 @@ class _SettingsFormState extends State<SettingsForm> {
                                           : (value) => changeTheme(value!)))),
                         ]),
                         scrollSection([
-                          heading('隧道选项', '选择建立隧道时优先尝试的连接方式。'),
+                          heading('隧道选项', '配置本机的隧道连接偏好与直连网卡策略。'),
                           DesktopToggleRow(
                               contentPadding: EdgeInsets.zero,
                               title: Text(context.tr('优先使用 IPv6')),
-                              subtitle: Text(context
-                                  .tr('优先尝试 IPv6，失败后尝试 IPv4。连接较慢时可尝试关闭。')),
+                              subtitle: Text(context.tr(
+                                  '优先尝试 IPv6，失败后自动回退 IPv4；连接较慢时可尝试关闭。仅由本机发起连接时生效。')),
                               value: ipv6,
                               onChanged: loading || !connectionPrefsLoaded
                                   ? null
@@ -840,20 +846,20 @@ class _SettingsFormState extends State<SettingsForm> {
                           DesktopToggleRow(
                               contentPadding: EdgeInsets.zero,
                               title: Text(context.tr('优先使用 TCP')),
-                              subtitle:
-                                  Text(context.tr('UDP 速度受限时可尝试开启，失败后尝试 UDP。')),
+                              subtitle: Text(context.tr(
+                                  'UDP 受限或不稳定时可尝试开启，失败后自动回退 UDP。仅由本机发起连接时生效。')),
                               value: tcp,
                               onChanged: loading || !connectionPrefsLoaded
                                   ? null
                                   : (value) =>
                                       saveConnection(ipv6, value, bypassNic)),
                           const Divider(),
-                          // 与主线 NetworkSettings.vue 第三个开关对齐：绕过虚拟网卡。
+                          // 绕过代理软件 TUN 虚拟网卡：仅作用于本机，哪台设备运行代理需在该设备开启。
                           DesktopToggleRow(
                               contentPadding: EdgeInsets.zero,
                               title: Text(context.tr('绕过虚拟网卡')),
                               subtitle: Text(context.tr(
-                                  '忽略 Clash 等代理软件的 TUN 虚拟网卡，强制直连流量从物理网卡发出。')),
+                                  '忽略 Clash 等代理软件的 TUN 虚拟网卡，强制直连与打洞流量从物理网卡发出。仅对当前设备生效，主动端与被动端哪台开启了代理，就需在哪台设备上开启。')),
                               value: bypassNic,
                               onChanged: loading || !connectionPrefsLoaded
                                   ? null
@@ -864,7 +870,7 @@ class _SettingsFormState extends State<SettingsForm> {
                                 style: TextStyle(
                                     color: FluentPalette.of(context).success)),
                           const SizedBox(height: 12),
-                          Text(context.tr('自动保存，下次由本机建立隧道时生效。'),
+                          Text(context.tr('修改后自动保存。已建立的隧道需断开重连后才会按新设置生效。'),
                               style: Theme.of(context).textTheme.bodySmall),
                           TextButton(
                               onPressed: () => external(
@@ -884,7 +890,7 @@ class _SettingsFormState extends State<SettingsForm> {
                                   : (value) => setState(() => lan = value)),
                           if (lan) ...[
                             const SizedBox(height: 16),
-                            Text(context.tr('允许访问的 LAN 网段或主机')),
+                            Text(context.tr('允许访问的局域网网段或主机')),
                             const SizedBox(height: 6),
                             Text(context.tr('每行填写一个地址。保存后需重新建立隧道才会生效。'),
                                 style: Theme.of(context).textTheme.bodySmall),

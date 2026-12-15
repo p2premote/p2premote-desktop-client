@@ -44,7 +44,7 @@ pub struct MachineConfig {
     #[serde(default)]
     pub prefer_tcp: bool,
     /// 绕过 Clash/Mihomo 等代理软件的虚拟网卡（TUN），强制直连流量从物理网卡发出。
-    #[serde(default)]
+    #[serde(default = "default_bypass_virtual_nic")]
     pub bypass_virtual_nic: bool,
     /// 是否允许保留 refresh token 供后续手动或自动恢复会话。
     #[serde(default)]
@@ -150,7 +150,7 @@ impl Default for MachineConfig {
             auto_start: false,
             prefer_ipv6: true,
             prefer_tcp: false,
-            bypass_virtual_nic: false,
+            bypass_virtual_nic: true,
             remember_me: false,
             auto_login: false,
             wgvpn_lan_access_enabled: false,
@@ -190,6 +190,10 @@ pub fn platform_executable_name(base: &str) -> String {
 }
 
 fn default_prefer_ipv6() -> bool {
+    true
+}
+
+fn default_bypass_virtual_nic() -> bool {
     true
 }
 
@@ -1309,15 +1313,15 @@ mod wgvpn_tests {
             assert!(reloaded.prefer_tcp);
         }
 
-        // bypass_virtual_nic 默认为 false，且开启/关闭覆写能正确往返持久化。
-        assert!(!defaults.bypass_virtual_nic);
-        assert!(!MachineConfig::default().bypass_virtual_nic);
-        let mut enabled = defaults.clone();
-        enabled.bypass_virtual_nic = true;
-        let overrides = config_overrides(&enabled, &defaults).unwrap();
-        assert_eq!(overrides.get("bypass_virtual_nic"), Some(&Value::Bool(true)));
+        // bypass_virtual_nic 默认为 true，且关闭/开启覆写能正确往返持久化。
+        assert!(defaults.bypass_virtual_nic);
+        assert!(MachineConfig::default().bypass_virtual_nic);
+        let mut disabled = defaults.clone();
+        disabled.bypass_virtual_nic = false;
+        let overrides = config_overrides(&disabled, &defaults).unwrap();
+        assert_eq!(overrides.get("bypass_virtual_nic"), Some(&Value::Bool(false)));
         let reloaded = merge_machine_config(defaults.clone(), overrides).unwrap();
-        assert!(reloaded.bypass_virtual_nic);
+        assert!(!reloaded.bypass_virtual_nic);
     }
 
     #[test]

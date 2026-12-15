@@ -1,9 +1,18 @@
 // Track B（设置、表单、日志与远程协助）新增的英文翻译映射，避免并行修改 localization.dart 冲突。
 const formsEnglish = <String, String>{
-  // 隧道选项：绕过虚拟网卡（与主线 NetworkSettings.vue / zh-CN.ts / en.ts 对齐）。
+  // 隧道选项：连接偏好与绕过虚拟网卡（明确生效范围与重连要求）。
+  '配置本机的隧道连接偏好与直连网卡策略。':
+      "Configure this device's tunnel preferences and direct-routing adapter behavior.",
+  '优先尝试 IPv6，失败后自动回退 IPv4；连接较慢时可尝试关闭。仅由本机发起连接时生效。':
+      'Try IPv6 before IPv4; turn off if connecting is slow. Applies when this device initiates a tunnel.',
+  'UDP 受限或不稳定时可尝试开启，失败后自动回退 UDP。仅由本机发起连接时生效。':
+      'Enable when UDP is restricted or unstable; falls back to UDP on failure. Applies when this device initiates a tunnel.',
   '绕过虚拟网卡': 'Bypass virtual network adapters',
-  '忽略 Clash 等代理软件的 TUN 虚拟网卡，强制直连流量从物理网卡发出。':
-      'Ignore virtual TUN adapters from proxy tools such as Clash and route direct traffic through a physical adapter.',
+  '忽略 Clash 等代理软件的 TUN 虚拟网卡，强制直连与打洞流量从物理网卡发出。仅对当前设备生效，主动端与被动端哪台开启了代理，就需在哪台设备上开启。':
+      'Ignore virtual TUN adapters from proxy tools such as Clash and route direct traffic through a physical adapter. Applies to this device only—enable it on whichever device (local or remote) runs a proxy TUN.',
+  '修改后自动保存。已建立的隧道需断开重连后才会按新设置生效。':
+      'Saved automatically. Reconnect any existing tunnel for changes to take effect.',
+  '允许访问的局域网网段或主机': 'Allowed LAN subnets or hosts',
   // 远程控制工具（按需下载 RustDeskTiny + 外置工具配置）。
   '远程控制工具': 'Remote Control Tools',
   '管理工具': 'Manage tools',

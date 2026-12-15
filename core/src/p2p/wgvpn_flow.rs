@@ -448,10 +448,11 @@ pub async fn start_active_wgvpn(
     udp_tunnel_request.bypass_virtual_nic = config.bypass_virtual_nic;
     let traversal_session = crate::traversal::lookup(&punch_token);
     tracing::info!(
-            "[wgvpn] gonc punch start: role=active, peer_device_id={}, timeout_secs={}, network={}, local_target={}:{}",
+            "[wgvpn] gonc punch start: role=active, peer_device_id={}, timeout_secs={}, network={}, bypass_virtual_nic={}, local_target={}:{}",
             target_device_id,
             udp_tunnel_request.timeout_secs,
             if traversal_session.is_some() { "negotiated" } else { udp_tunnel_request.network.as_str() },
+            udp_tunnel_request.bypass_virtual_nic,
             udp_tunnel_request.remote_target_ip,
             udp_tunnel_request.remote_target_port,
         );
@@ -716,10 +717,11 @@ pub async fn start_passive_wgvpn(
     udp_tunnel_request.bypass_virtual_nic = config.bypass_virtual_nic;
     let traversal_session = crate::traversal::lookup(&punch_token);
     tracing::info!(
-            "[wgvpn] gonc punch start: role=passive, peer_device_id={}, timeout_secs={}, network={}, local_target={}:{}",
+            "[wgvpn] gonc punch start: role=passive, peer_device_id={}, timeout_secs={}, network={}, bypass_virtual_nic={}, local_target={}:{}",
             source_device_id,
             udp_tunnel_request.timeout_secs,
             if traversal_session.is_some() { "negotiated" } else { udp_tunnel_request.network.as_str() },
+            udp_tunnel_request.bypass_virtual_nic,
             udp_tunnel_request.remote_target_ip,
             udp_tunnel_request.remote_target_port,
         );

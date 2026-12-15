@@ -60,6 +60,7 @@ final english = {
   '隧道状态': 'Tunnel status',
   '我的': 'Me',
   '登录您的账号': 'Sign in to your account',
+  '当前版本过低，无法登录，请升级客户端': 'Your client version is too old to sign in. Please update.',
   '手机端 P2P 连接客户端': 'Mobile P2P connection client',
   '展开导航': 'Expand navigation',
   '收起导航': 'Collapse navigation',

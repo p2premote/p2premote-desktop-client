@@ -343,7 +343,7 @@ fn zh_message(key: &str) -> &str {
         "connection.advice.approval" => "请联系对端确认本次访问授权后重新连接。",
         "connection.advice.upgrade" => "请确认双方客户端均已升级到支持的版本后重试。",
         "connection.advice.network" => "请检查本机网络，稍后重试。",
-        "connection.advice.direct" => "请重试；仍失败时查看网络帮助或更换网络。",
+        "connection.advice.direct" => "请重试；若开启了代理软件，可在“设置 → 隧道选项”中开启“绕过虚拟网卡”，或查看网络帮助、更换网络。",
         "connection.advice.ipv6" => "请检查双方 IPv6 网络，或调整连接偏好后重试。",
         "connection.advice.permission" => "请检查双方客户端服务的运行权限后重试。",
         "connection.advice.service" => "请重试；仍失败时检查或修复双方客户端服务。",
@@ -387,7 +387,7 @@ fn zh_message(key: &str) -> &str {
         "tunnel.lifecycle.passive_disconnected" => "隧道已主动断开",
 
         // ---- wgvpn job（TunnelJobStatus.message）----
-        "wgvpn.job.building" => "正在建立 wgvpn 隧道，第 {attempt}/{max} 次",
+        "wgvpn.job.building" => "正在建立隧道（第 {attempt}/{max} 次）",
         "wgvpn.job.config_load_failed" => "加载配置失败: {reason}",
         "wgvpn.job.attempt_failed_retry" => "第 {attempt} 次失败: {reason}，{secs} 秒后重试",
         "wgvpn.job.attempt_progress_secs" => "第 {attempt} 次尝试超过 {secs} 秒",
@@ -395,7 +395,7 @@ fn zh_message(key: &str) -> &str {
         "wgvpn.job.cancelled" => "已取消",
 
         // ---- LAN 访问校验 ----
-        "errors.lan_empty_when_enabled" => "开启 LAN 访问后必须填写至少一个 LAN 网段",
+        "errors.lan_empty_when_enabled" => "开启局域网访问后，请至少填写一个网段或主机地址",
 
         // ---- 未登录/未注册等鉴权态（runtime.rs 末尾 match）----
         "errors.invalid_or_expired_token" => "无效或已过期的令牌",
@@ -459,7 +459,7 @@ fn zh_message(key: &str) -> &str {
         }
         "device.limit_reached.pro" => "当前 Pro 用户最多可注册 {limit} 台设备",
         "p2p.start_failed" => "P2P 连接启动失败",
-        "p2p.hole_punch_failed" => "打洞失败",
+        "p2p.hole_punch_failed" => "P2P 直连失败",
         "p2p.timeout" => "P2P 连接超时",
         "p2p.connection_not_found" => "P2P 连接不存在",
         "p2p.connection_refused" => "P2P 连接被拒绝",
@@ -483,7 +483,7 @@ fn zh_message(key: &str) -> &str {
         "p2p.attempt.runtime.config.load_failed" => "对端加载配置失败",
         "p2p.attempt.connection.peer_prepare.rejected" => "对端启动隧道失败",
         "p2p.attempt.traversal.punch.timeout" => "等待打洞响应超时",
-        "p2p.attempt.connection.route_validation.invalid_cidr" => "对端 LAN 网段配置无效",
+        "p2p.attempt.connection.route_validation.invalid_cidr" => "对端局域网网段配置无效",
         "p2p.attempt.connection.peer_prepare.offline" => "对端设备离线",
         "p2p.attempt.connection.execution.user_cancelled" => "对端已取消建立隧道",
         "p2p.attempt.wireguard.handshake.failed" => "WireGuard 握手失败",
@@ -546,7 +546,7 @@ fn en_message(key: &str) -> &str {
         "connection.advice.approval" => "Contact the peer to confirm access approval, then reconnect.",
         "connection.advice.upgrade" => "Check that both clients are updated to supported versions, then retry.",
         "connection.advice.network" => "Check your network and try again later.",
-        "connection.advice.direct" => "Retry; if it still fails, see the network help or try a different network.",
+        "connection.advice.direct" => "Retry; if a proxy TUN adapter is active, enable \"Bypass virtual network adapters\" in Settings > Tunnel Options, or see the network help / try a different network.",
         "connection.advice.ipv6" => "Check IPv6 on both devices or adjust connection preferences, then retry.",
         "connection.advice.permission" => "Check the client service permissions on both devices, then retry.",
         "connection.advice.service" => "Retry; if it still fails, check or repair the client services on both devices.",
@@ -582,7 +582,7 @@ fn en_message(key: &str) -> &str {
         "tunnel.lifecycle.passive_disconnected" => "Tunnel disconnected by user",
 
         // ---- wgvpn job ----
-        "wgvpn.job.building" => "Establishing wgvpn tunnel, attempt {attempt}/{max}",
+        "wgvpn.job.building" => "Establishing tunnel ({attempt}/{max})",
         "wgvpn.job.config_load_failed" => "Failed to load config: {reason}",
         "wgvpn.job.attempt_failed_retry" => "Attempt {attempt} failed: {reason}; retrying in {secs}s",
         "wgvpn.job.attempt_progress_secs" => "Attempt {attempt} exceeded {secs}s",
@@ -590,7 +590,7 @@ fn en_message(key: &str) -> &str {
         "wgvpn.job.cancelled" => "Cancelled",
 
         // ---- LAN 访问校验 ----
-        "errors.lan_empty_when_enabled" => "At least one LAN subnet is required when LAN access is enabled",
+        "errors.lan_empty_when_enabled" => "Enter at least one subnet or host address when LAN access is enabled",
 
         // ---- 鉴权态 ----
         "errors.invalid_or_expired_token" => "Invalid or expired token",
@@ -652,7 +652,7 @@ fn en_message(key: &str) -> &str {
         "device.limit_reached.free" => "Free users can register up to {limit} devices. Upgrade to Pro for up to {pro_limit}.",
         "device.limit_reached.pro" => "Pro users can register up to {limit} devices.",
         "p2p.start_failed" => "Failed to start the P2P connection",
-        "p2p.hole_punch_failed" => "Hole punching failed",
+        "p2p.hole_punch_failed" => "Direct P2P connection failed",
         "p2p.timeout" => "P2P connection timed out",
         "p2p.connection_not_found" => "P2P connection not found",
         "p2p.connection_refused" => "P2P connection refused",
@@ -857,7 +857,7 @@ mod tests {
             "wgvpn.job.building",
             &[("attempt", "3"), ("max", "30")],
         );
-        assert_eq!(m, "Establishing wgvpn tunnel, attempt 3/30");
+        assert_eq!(m, "Establishing tunnel (3/30)");
     }
 
     #[test]
