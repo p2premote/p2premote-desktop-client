@@ -16,7 +16,7 @@ Future<void> testExecutable(FutureOr<void> Function() testMain) async {
       if (call.method == 'GetUiPreferences') {
         return {'theme': 'system', 'collapsed': false};
       }
-      if (call.method == 'GetVersion') return '1.14.1';
+      if (call.method == 'GetVersion') return '1.15.0';
       return null;
     });
   });

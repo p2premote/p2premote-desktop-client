@@ -201,7 +201,7 @@ void main() {
         .tap(find.widgetWithText(TextButton, 'About & support').first);
     await tester.pumpAndSettle();
     // 原生平台无 hostVersion 时回退到编译常量默认值，不再显示 "—"。
-    expect(find.text('v1.14.1'), findsOneWidget);
+    expect(find.text('v1.15.0'), findsOneWidget);
     expect(find.text('—'), findsNothing);
     await tester.pumpWidget(const SizedBox());
   });

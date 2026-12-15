@@ -287,7 +287,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
       resolvedRunnerVersion ??
       ClientPlatform.hostVersion ??
       const String.fromEnvironment('P2PREMOTE_CLIENT_VERSION',
-          defaultValue: '1.14.1');
+          defaultValue: '1.15.0');
   final workspaceScrollController = ScrollController();
   Set<String> knownApprovals = {};
   static const windowChannel = MethodChannel('top.p2premote/window');
