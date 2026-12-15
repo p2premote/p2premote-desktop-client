@@ -208,8 +208,8 @@ jobs:
           path: flutter_client/build/p2premote-*-windows-x64-setup.exe
           if-no-files-found: error
 
-  linux-gui-amd64:
-    name: Linux GUI x86_64 DEB + RPM (Debian 10 / GCC 8.3 / glibc 2.28)
+  linux-gui-x64:
+    name: Linux GUI x64 DEB + RPM (Debian 10 / GCC 8.3 / glibc 2.28)
     needs: version
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -361,10 +361,10 @@ jobs:
                       raise SystemExit(f'{rel} requires GLIBCXX_{top_cxx} > 3.4.25')
           PY
 
-      - name: Upload Linux GUI x86_64 DEB and RPM
+      - name: Upload Linux GUI x64 DEB and RPM
         uses: actions/upload-artifact@v6
         with:
-          name: package-linux-gui-amd64
+          name: package-linux-gui-x64
           path: |
             flutter_client/build/p2premote_*_amd64.deb
             flutter_client/build/p2premote-*-1.x86_64.rpm
@@ -530,8 +530,8 @@ jobs:
             flutter_client/build/p2premote-*-1.aarch64.rpm
           if-no-files-found: error
 
-  linux-headless-x86_64:
-    name: Linux Headless + Docker x86_64 (Flutter Web)
+  linux-headless-x64:
+    name: Linux Headless + Docker x64 (Flutter Web)
     needs: version
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -616,16 +616,16 @@ jobs:
           test -f "$deb" && test -f "$rpm_pkg" && test -f "$tar_pkg" && test -f "$docker_tar"
           dpkg-deb --info "$deb" | grep -q "Conflicts: p2premote"
 
-      - name: Upload Linux headless x86_64 artifacts
+      - name: Upload Linux headless x64 artifacts
         uses: actions/upload-artifact@v6
         with:
-          name: package-linux-headless-x86_64
+          name: package-linux-headless-x64
           path: |
             artifacts/linux-headless/
             artifacts/linux-docker/*.tar
           if-no-files-found: error
 
-  linux-headless-aarch64:
+  linux-headless-arm64:
     name: Linux Headless + Docker ARM64 (Flutter Web)
     needs: version
     runs-on: ubuntu-24.04-arm
@@ -768,7 +768,7 @@ jobs:
       - name: Upload ARM64 headless artifacts
         uses: actions/upload-artifact@v6
         with:
-          name: package-linux-headless-aarch64
+          name: package-linux-headless-arm64
           path: |
             artifacts/linux-headless/
             artifacts/linux-docker/*.tar
@@ -863,6 +863,50 @@ jobs:
           path: flutter_client/build/p2premote-*-macos-universal.pkg
           if-no-files-found: error
 
+  # Always produce a flat all-platforms bundle artifact (containing all
+  # installers + manifest.json at ZIP root) so main / manual builds can also
+  # be directly imported via the server admin batch-ZIP upload.
+  bundle:
+    name: Bundle all-platforms ZIP
+    needs:
+      - version
+      - windows
+      - linux-gui-x64
+      - linux-gui-arm64
+      - linux-headless-x64
+      - linux-headless-arm64
+      - macos-universal
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout workflow scripts
+        uses: actions/checkout@v6
+        with:
+          path: release-source
+          sparse-checkout: scripts
+
+      - name: Download all compiled artifacts
+        uses: actions/download-artifact@v7
+        with:
+          path: release-assets
+          pattern: package-*
+          merge-multiple: true
+
+      - name: Build all-platforms bundle with manifest
+        env:
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          python3 release-source/scripts/bundle-release.py release-assets "p2premote-v${RELEASE_VERSION}-all-platforms.zip" --version "$RELEASE_VERSION"
+          mkdir -p bundle-flat
+          unzip -q "p2premote-v${RELEASE_VERSION}-all-platforms.zip" -d bundle-flat
+
+      - name: Upload all-platforms bundle artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: p2premote-v${{ needs.version.outputs.version }}-all-platforms
+          path: bundle-flat/
+          if-no-files-found: error
+
   # Actions artifacts are always downloaded as zip archives. A tag additionally
   # creates a GitHub Release and attaches the original installers/packages so
   # users get direct, stable release download URLs instead of source code only.
@@ -871,10 +915,10 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs:
       - windows
-      - linux-gui-amd64
+      - linux-gui-x64
       - linux-gui-arm64
-      - linux-headless-x86_64
-      - linux-headless-aarch64
+      - linux-headless-x64
+      - linux-headless-arm64
       - macos-universal
     runs-on: ubuntu-latest
     timeout-minutes: 15
