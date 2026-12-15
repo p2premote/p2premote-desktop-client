@@ -14,7 +14,7 @@ TextStyle renderedStyle(WidgetTester tester, String text) => tester
 
 void main() {
   testWidgets(
-      'Desktop text and input hints keep the original font hierarchy across themes',
+      'Desktop text and input hints follow the font hierarchy across themes',
       (tester) async {
     for (final dark in [false, true]) {
       await tester.pumpWidget(MaterialApp(
@@ -39,11 +39,11 @@ void main() {
       expect(body.letterSpacing, 0);
       expect(body.color, Color(dark ? 0xfff5f5f5 : 0xff1a1a1a));
       final caption = renderedStyle(tester, '说明 / Caption');
-      expect(caption.fontSize, 12);
-      expect(caption.color, Color(dark ? 0xffc7c7c7 : 0xff5b5b5b));
+      expect(caption.fontSize, 13);
+      expect(caption.color, Color(dark ? 0xffc7c7c7 : 0xff292929));
       final hint = renderedStyle(tester, '输入邮箱 / Email');
       expect(hint.fontSize, 14);
-      expect(hint.color, Color(dark ? 0xffa0a0a0 : 0xff767676));
+      expect(hint.color, Color(dark ? 0xffa0a0a0 : 0xff484848));
     }
   });
 

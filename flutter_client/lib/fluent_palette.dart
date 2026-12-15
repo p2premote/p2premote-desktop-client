@@ -14,9 +14,9 @@ class FluentPalette {
   Color get text => dark ? const Color(0xfff5f5f5) : const Color(0xff1a1a1a);
   Color get regular => dark ? const Color(0xffe6e6e6) : const Color(0xff333333);
   Color get secondary =>
-      dark ? const Color(0xffc7c7c7) : const Color(0xff5b5b5b);
+      dark ? const Color(0xffc7c7c7) : const Color(0xff292929);
   Color get tertiary =>
-      dark ? const Color(0xffa0a0a0) : const Color(0xff767676);
+      dark ? const Color(0xffa0a0a0) : const Color(0xff484848);
   Color get disabled => const Color(0xffa6a6a6);
   Color get disabledSurface =>
       dark ? const Color(0xff383838) : const Color(0xfff0f0f0);
@@ -81,7 +81,7 @@ TextTheme desktopTextTheme(FluentPalette palette) {
     titleSmall: style(16, weight: FontWeight.w600).copyWith(height: 1.4),
     bodyLarge: style(14, color: palette.regular),
     bodyMedium: style(14),
-    bodySmall: style(12, color: palette.secondary),
+    bodySmall: style(13, color: palette.secondary),
     labelLarge: style(14),
     labelMedium: style(12),
     labelSmall: style(11),
