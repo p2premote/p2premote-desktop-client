@@ -56,6 +56,39 @@ class WorkspaceBackend extends WidgetBackend {
 }
 
 void main() {
+  testWidgets('Device divider respects pane limits and resets on double click',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 760));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(ClientApp(bridge: WorkspaceBackend()));
+    await tester.pumpAndSettle();
+    final list = find.byType(ListView).first;
+    final details = find.byType(ListView).last;
+    double width() => tester.getSize(list).width;
+    Offset divider() => Offset(
+        (tester.getRect(list).right + tester.getRect(details).left) / 2,
+        tester.getCenter(list).dy);
+    final initial = width();
+    await tester.dragFrom(divider(), const Offset(100, 0));
+    await tester.pumpAndSettle();
+    expect(width(), closeTo(initial + 100, 1));
+    await tester.binding.setSurfaceSize(const Size(960, 760));
+    await tester.pumpAndSettle();
+    expect(tester.getSize(details).width, greaterThanOrEqualTo(398));
+    await tester.binding.setSurfaceSize(const Size(1280, 760));
+    await tester.pumpAndSettle();
+    expect(width(), closeTo(initial + 100, 1));
+    await tester.dragFrom(divider(), const Offset(-600, 0));
+    await tester.pumpAndSettle();
+    expect(width(), closeTo(246, 1));
+    await tester.tapAt(divider());
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tapAt(divider());
+    await tester.pumpAndSettle();
+    expect(width(), initial);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('Tunnel cancellation errors stay on the tunnel page',
       (tester) async {
     await tester.pumpWidget(ClientApp(bridge: WorkspaceBackend()..connecting = true));

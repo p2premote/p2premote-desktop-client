@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'web_host.dart';
 import 'client_platform.dart';
 import 'package:flutter/material.dart';
@@ -153,6 +154,51 @@ class _AliasDialogState extends State<_AliasDialog> {
           ]);
 }
 
+class _DeviceDivider extends StatefulWidget {
+  const _DeviceDivider({required this.width, required this.onResize});
+
+  final double width;
+  final ValueChanged<double?> onResize;
+
+  @override
+  State<_DeviceDivider> createState() => _DeviceDividerState();
+}
+
+class _DeviceDividerState extends State<_DeviceDivider> {
+  bool hovered = false;
+  double? dragOffset;
+
+  @override
+  Widget build(BuildContext context) {
+    final active = hovered || dragOffset != null;
+    return MouseRegion(
+        cursor: SystemMouseCursors.resizeLeftRight,
+        onEnter: (_) => setState(() => hovered = true),
+        onExit: (_) => setState(() => hovered = false),
+        child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            dragStartBehavior: DragStartBehavior.down,
+            onDoubleTap: () => widget.onResize(null),
+            onHorizontalDragStart: (details) => setState(() =>
+                dragOffset = details.globalPosition.dx - widget.width),
+            onHorizontalDragUpdate: (details) =>
+                widget.onResize(details.globalPosition.dx - dragOffset!),
+            onHorizontalDragEnd: (_) => setState(() => dragOffset = null),
+            onHorizontalDragCancel: () => setState(() => dragOffset = null),
+            child: SizedBox(
+                width: 16,
+                child: Center(
+                    child: Container(
+                        width: 3,
+                        height: 40,
+                        decoration: BoxDecoration(
+                            color: active
+                                ? Theme.of(context).colorScheme.primary
+                                : FluentPalette.of(context).stroke,
+                            borderRadius: BorderRadius.circular(2)))))));
+  }
+}
+
 class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
   late final bridge = widget.bridge ?? ClientBridge();
   final identifier = TextEditingController();
@@ -183,6 +229,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
   Timer? timer;
   StreamSubscription<dynamic>? tunnelEvents;
   int? selectedDeviceId;
+  double? deviceListWidth;
   int workspace = 0;
   bool workspaceMotion = true;
   bool localeRestored = false;
@@ -2313,7 +2360,11 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
     final device =
         selected.isNotEmpty ? selected.first : orderedDevices.firstOrNull;
     return LayoutBuilder(builder: (context, constraints) {
-      final listWidth = (constraints.maxWidth * .4).clamp(268.0, 408.0);
+      final defaultWidth = (constraints.maxWidth * .4).clamp(268.0, 408.0);
+      // Reserve 400 px for details plus the divider and outer margin.
+      final maxWidth =
+          (constraints.maxWidth - 436).clamp(defaultWidth, double.infinity);
+      final listWidth = (deviceListWidth ?? defaultWidth).clamp(268.0, maxWidth);
       return Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         SizedBox(
             width: listWidth,
@@ -2431,9 +2482,13 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                               child: Text(context.tr('账号下暂无设备'))),
                       ])),
                 ]))),
+        _DeviceDivider(
+            width: listWidth,
+            onResize: (width) => setState(() =>
+                deviceListWidth = width?.clamp(268.0, maxWidth))),
         Expanded(
             child: Container(
-                margin: const EdgeInsets.fromLTRB(16, 16, 20, 20),
+                margin: const EdgeInsets.fromLTRB(0, 16, 20, 20),
                 decoration: BoxDecoration(
                     color: Theme.of(context).cardColor,
                     boxShadow: clientCardShadow(Theme.of(context).brightness),
