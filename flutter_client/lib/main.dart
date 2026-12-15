@@ -997,9 +997,40 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
   Future<void> refreshTunnels() async {
     try {
       await bridge.command('RefreshTunnelStatus');
-    } catch (_) {}
+    } catch (failure) {
+      _showSnack(failure.toString());
+    }
     if (ClientPlatform.isWindows) await windowsEventsQueue;
     await refresh();
+  }
+
+  Future<void> cancelTunnelJob(Map session) async {
+    await perform('StopActiveTunnelJob',
+        {'peer_device_id': session['peer_device_id']});
+    showTunnelError();
+  }
+
+  Future<void> retryTunnel(Map session) async {
+    final id = session['peer_device_id'];
+    final peer = devices.where((d) => d['device_id'] == id).firstOrNull;
+    final uuid = (peer?['device_uuid'] ?? peer?['uuid'] ?? '').toString().trim();
+    if (uuid.isEmpty) {
+      _showSnack(context.tr('缺少对端设备 UUID，请刷新设备列表后重试'));
+      return;
+    }
+    await perform('StopActiveTunnel', {'peer_device_id': id});
+    if (!mounted) return;
+    if (error == null) {
+      await perform('StartActiveTunnelJob',
+          {'peer_device_id': id, 'peer_device_uuid': uuid});
+    }
+    showTunnelError();
+  }
+
+  void showTunnelError() {
+    if (!mounted || error == null) return;
+    _showSnack(error!);
+    setState(() => error = null);
   }
 
   Future<void> connectToDevice(Map<String, dynamic> device) async {
@@ -2021,44 +2052,8 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                                               busy: busy || backendUnavailable,
                                               onRefresh: refreshTunnels,
                                               onDisconnect: disconnectSession,
-                                              onCancel: (session) => perform(
-                                                  'StopActiveTunnelJob', {
-                                                'peer_device_id':
-                                                    session['peer_device_id']
-                                              }),
-                                              onRetry: (session) async {
-                                                final peer = devices
-                                                    .where((d) =>
-                                                        d['device_id'] ==
-                                                        session[
-                                                            'peer_device_id'])
-                                                    .firstOrNull;
-                                                final uuid =
-                                                    (peer?['device_uuid'] ??
-                                                            peer?['uuid'] ??
-                                                            '')
-                                                        .toString()
-                                                        .trim();
-                                                if (uuid.isEmpty) {
-                                                  setState(() => error =
-                                                      context.tr(
-                                                          '缺少对端设备 UUID，请刷新设备列表后重试'));
-                                                  return;
-                                                }
-                                                await perform(
-                                                    'StopActiveTunnel', {
-                                                  'peer_device_id':
-                                                      session['peer_device_id'],
-                                                });
-                                                if (error == null) {
-                                                  await perform(
-                                                      'StartActiveTunnelJob', {
-                                                    'peer_device_id': session[
-                                                        'peer_device_id'],
-                                                    'peer_device_uuid': uuid
-                                                  });
-                                                }
-                                              },
+                                              onCancel: cancelTunnelJob,
+                                              onRetry: retryTunnel,
                                               onCopy: copyAddress)
                                           : desktopWorkspace()))),
                     ]);
@@ -2379,9 +2374,13 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                                       hoverDuration:
                                           clientMotionDuration(context, 120),
                                       borderRadius: BorderRadius.circular(6),
-                                      onTap: () => setState(() =>
-                                          selectedDeviceId =
-                                              item['device_id'] as int),
+                                      onTap: () {
+                                        if (item['device_id'] != device?['device_id']) {
+                                          workspaceScrollController.jumpTo(0);
+                                        }
+                                        setState(() => selectedDeviceId =
+                                            item['device_id'] as int);
+                                      },
                                       child: Padding(
                                           padding: const EdgeInsets.fromLTRB(
                                               12, 12, 12, 11),

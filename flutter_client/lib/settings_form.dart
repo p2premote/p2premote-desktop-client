@@ -713,7 +713,7 @@ class _SettingsFormState extends State<SettingsForm> {
                               subtitle:
                                   Text(context.tr('仅向通过隧道连接的远程设备开放下方地址。')),
                               value: lan,
-                              onChanged: loading
+                              onChanged: loading || loadFailed
                                   ? null
                                   : (value) => setState(() => lan = value)),
                           if (lan) ...[
@@ -725,7 +725,7 @@ class _SettingsFormState extends State<SettingsForm> {
                             const SizedBox(height: 8),
                             TextField(
                                 controller: cidrs,
-                                enabled: !loading,
+                                enabled: !loading && !loadFailed,
                                 minLines: 5,
                                 maxLines: 5,
                                 onChanged: (_) => setState(() {}),
@@ -750,7 +750,8 @@ class _SettingsFormState extends State<SettingsForm> {
                             const SizedBox(height: 12),
                             Text(context.tr('有未保存的修改')),
                             FilledButton(
-                                onPressed: loading ? null : saveLanSettings,
+                                onPressed:
+                                    loading || loadFailed ? null : saveLanSettings,
                                 child: Text(context.tr('保存局域网访问设置')))
                           ],
                         ]),

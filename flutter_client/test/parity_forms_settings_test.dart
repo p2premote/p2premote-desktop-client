@@ -24,6 +24,7 @@ class SettingsBackend extends WidgetBackend {
     'invite_link': 'https://p2premote.top/i/FRIEND1'
   };
   bool failPreferences = false;
+  bool failLan = false;
   @override
   Future<dynamic> value(String type, [Map<String, dynamic>? content]) async {
     switch (type) {
@@ -31,6 +32,7 @@ class SettingsBackend extends WidgetBackend {
         if (failPreferences) throw StateError('preferences unavailable');
         return preferences;
       case 'GetWgvpnLanAccessConfig':
+        if (failLan) throw StateError('LAN unavailable');
         return {'enabled': false, 'cidrs': []};
       case 'GetBackgroundService':
         return {'running': true};
@@ -65,6 +67,21 @@ class SettingsBackend extends WidgetBackend {
 }
 
 void main() {
+  testWidgets('LAN access stays disabled until settings load successfully',
+      (tester) async {
+    final backend = SettingsBackend()..failLan = true;
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(body: SettingsForm(bridge: backend, initialSection: 2))));
+    await tester.pumpAndSettle();
+    final toggle = find.byType(DesktopToggleRow);
+    expect(tester.widget<DesktopToggleRow>(toggle).onChanged, isNull);
+    backend.failLan = false;
+    await tester.tap(find.widgetWithText(TextButton, 'Retry'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<DesktopToggleRow>(toggle).onChanged, isNotNull);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets(
       'Tunnel section saves bypass_virtual_nic together with the other preferences',
       (tester) async {

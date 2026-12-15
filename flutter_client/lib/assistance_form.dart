@@ -80,6 +80,7 @@ class _AssistanceFormState extends State<AssistanceForm> {
       if (widget.embedded) {
         final parsed = await widget.bridge
             .value('ParseInviteInfo', {'input': invitation.text});
+        if (!mounted) return;
         if (parsed == null) {
           if (mounted) setState(() => error = context.tr('邀请信息格式不正确'));
           return;
@@ -117,6 +118,14 @@ class _AssistanceFormState extends State<AssistanceForm> {
   @override
   Widget build(BuildContext context) {
     if (widget.embedded) {
+      final job = verifiedDevice == null
+          ? null
+          : (widget.status['active_tunnel_jobs'] as List? ?? [])
+              .cast<Map>()
+              .where((j) => j['peer_device_id'] == verifiedDevice!['device_id'])
+              .firstOrNull;
+      final locked = busy ||
+          const {'running', 'waiting', 'succeeded'}.contains(job?['state']);
       final tasks =
           Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         ClientPanel(
@@ -138,6 +147,15 @@ class _AssistanceFormState extends State<AssistanceForm> {
                   const SizedBox(height: 8),
                   TextField(
                       controller: invitation,
+                      enabled: !locked,
+                      onChanged: (_) {
+                        if (verifiedDevice != null || error != null) {
+                          setState(() {
+                            verifiedDevice = null;
+                            error = null;
+                          });
+                        }
+                      },
                       minLines: 3,
                       maxLines: 3,
                       maxLength: 200,
@@ -160,7 +178,7 @@ class _AssistanceFormState extends State<AssistanceForm> {
                               style: FilledButton.styleFrom(
                                   minimumSize: const Size(148, 38)),
                               onPressed:
-                                  busy || !widget.available ? null : connect,
+                                  locked || !widget.available ? null : connect,
                               child: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
@@ -180,7 +198,7 @@ class _AssistanceFormState extends State<AssistanceForm> {
           padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
           child: LayoutBuilder(builder: (context, constraints) {
             if (MediaQuery.sizeOf(context).width <= 960) {
-              return ListView(children: [tasks, contextPanel()]);
+              return ListView(children: [tasks, contextPanel(job)]);
             }
             return Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -189,7 +207,7 @@ class _AssistanceFormState extends State<AssistanceForm> {
                       width: constraints.maxWidth >= 850 ? 360 : 320,
                       child: SingleChildScrollView(child: tasks)),
                   const SizedBox(width: 16),
-                  Expanded(child: contextPanel()),
+                  Expanded(child: contextPanel(job)),
                 ]);
           }));
     }
@@ -221,7 +239,7 @@ class _AssistanceFormState extends State<AssistanceForm> {
         ));
   }
 
-  Widget contextPanel() {
+  Widget contextPanel(Map? job) {
     final device = verifiedDevice ??
         widget.devices
             .where((d) => d['device_id'] == widget.status['device_id'])
@@ -232,12 +250,6 @@ class _AssistanceFormState extends State<AssistanceForm> {
               padding: const EdgeInsets.all(40),
               child: Text(context.tr('暂未找到本设备，请先确认后台服务已启动并完成设备注册'))));
     }
-    final job = verifiedDevice == null
-        ? null
-        : (widget.status['active_tunnel_jobs'] as List? ?? [])
-            .cast<Map>()
-            .where((j) => j['peer_device_id'] == device['device_id'])
-            .firstOrNull;
     final state = job?['state']?.toString();
     final succeeded = state == 'succeeded';
     final running = state == 'running' || state == 'waiting';
@@ -371,7 +383,8 @@ class _AssistanceFormState extends State<AssistanceForm> {
                               onPressed: busy
                                   ? null
                                   : () =>
-                                      cancelContext(device['device_id'] as int),
+                                      stopAssistance(device['device_id'] as int,
+                                          connected: false),
                               child: Text(context.tr('取消建立'))),
                       ])),
                   Divider(height: 1, color: palette.divider),
@@ -451,7 +464,8 @@ class _AssistanceFormState extends State<AssistanceForm> {
                             'Close',
                             succeeded && !busy
                                 ? () =>
-                                    cancelContext(device['device_id'] as int)
+                                    stopAssistance(device['device_id'] as int,
+                                        connected: true)
                                 : null),
                       ]),
                     ],
@@ -526,14 +540,16 @@ class _AssistanceFormState extends State<AssistanceForm> {
                 ])));
   }
 
-  Future<void> cancelContext(int peer) async {
+  Future<void> stopAssistance(int peer, {required bool connected}) async {
     setState(() {
       busy = true;
       error = null;
     });
     try {
-      await widget.bridge
-          .command('StopActiveTunnelJob', {'peer_device_id': peer});
+      await widget.bridge.command(
+          connected ? 'StopActiveTunnel' : 'StopActiveTunnelJob',
+          {'peer_device_id': peer});
+      if (connected && mounted) setState(() => verifiedDevice = null);
     } catch (failure) {
       if (mounted) setState(() => error = failure.toString());
     } finally {

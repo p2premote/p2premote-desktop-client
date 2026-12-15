@@ -35,7 +35,10 @@ class DesktopAssistanceBackend extends WidgetBackend {
   @override
   Future<Map<String, dynamic>> handleCommand(String type,
       [Map<String, dynamic>? content]) async {
-    if (type == 'StopActiveTunnelJob') stopped = type;
+    if (type == 'StopActiveTunnelJob' || type == 'StopActiveTunnel') {
+      expect(content?['peer_device_id'], 2);
+      stopped = type;
+    }
     return {
       'c': {
         'ok': true,
@@ -74,6 +77,13 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  void expectEditable(WidgetTester tester, bool editable) {
+    expect(tester.widget<TextField>(find.byType(TextField).last).enabled,
+        editable);
+    final button = find.widgetWithText(FilledButton, tr('建立远程连接'));
+    expect(tester.widget<FilledButton>(button).onPressed != null, editable);
+  }
+
   tearDown(() async {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(SystemChannels.platform, null);
@@ -96,6 +106,7 @@ void main() {
       'max_attempts': 3
     });
     expect(find.text(tr('取消建立')), findsOneWidget);
+    expectEditable(tester, false);
     expect(tester.widget<OutlinedButton>(copy).onPressed, isNull);
     await tester.tap(find.text(tr('取消建立')));
     await tester.pumpAndSettle();
@@ -131,7 +142,9 @@ void main() {
     expect(clipboard, '10.42.0.2:5901');
     await tester.tap(find.text(tr('断开隧道')));
     await tester.pumpAndSettle();
-    expect(backend.stopped, 'StopActiveTunnelJob');
+    expect(backend.stopped, 'StopActiveTunnel');
+    expectEditable(tester, true);
+    expect(find.text(tr('断开隧道')), findsNothing);
     await tester.pumpWidget(const SizedBox());
     await tester.binding.setSurfaceSize(null);
   });
@@ -143,6 +156,7 @@ void main() {
     await render(tester, backend, null);
     await connect(tester);
     await render(tester, backend, {'peer_device_id': 2, 'state': 'succeeded'});
+    expectEditable(tester, false);
     final copy = find.ancestor(
         of: find.text(tr('复制连接地址')), matching: find.byType(OutlinedButton));
     final disconnect = find.ancestor(
@@ -167,7 +181,28 @@ void main() {
       'message': 'Checking signaling connection',
     });
     expect(find.text('Checking signaling connection'), findsOneWidget);
+    expectEditable(tester, false);
     expect(find.textContaining('0/30'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    await tester.binding.setSurfaceSize(null);
+  });
+  testWidgets('Editing a failed invitation removes the previous retry action',
+      (tester) async {
+    final backend = DesktopAssistanceBackend();
+    await render(tester, backend, null);
+    await connect(tester);
+    await render(tester, backend, {
+      'peer_device_id': 2,
+      'state': 'failed',
+      'tcp_retry_recommended': true,
+    });
+    expectEditable(tester, true);
+    final retry = find.text(tr('关闭 TCP 优先并重试'));
+    expect(retry, findsOneWidget);
+    await tester.enterText(find.byType(TextField).last, 'another invite');
+    await tester.pumpAndSettle();
+    expect(retry, findsNothing);
+    expect(find.text('Peer'), findsNothing);
     await tester.pumpWidget(const SizedBox());
     await tester.binding.setSurfaceSize(null);
   });
