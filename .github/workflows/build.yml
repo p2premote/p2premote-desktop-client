@@ -1,4 +1,4 @@
-# 桌面客户端自动构建：Flutter 桌面端、Linux Headless、macOS 与 Android。
+# 桌面客户端自动构建：Flutter 桌面端、Linux Headless 与 macOS。
 #
 # 覆盖平台：
 #   - Windows 7 SP1 / 10 / 11 x64 通用 NSIS 安装包（windows-x64，按系统下载桌面组件）
@@ -6,7 +6,6 @@
 #     兼容 Debian 10+ / Ubuntu 20.04+ / Kylin V10 / UOS V20）
 #   - Linux Headless + Docker x86_64 / ARM64（嵌入 Flutter Web 管理端）
 #   - macOS Universal PKG（unsigned 测试包）
-#   - Android APK（debug + Rust JNI + libwgmobile.aar + JVM 单测）
 #
 # 仓库布局要求：构建脚本按“兄弟目录”寻址多个独立仓库——
 #   p2premote-desktop-client（本仓库，Cargo workspace 含 core/service/cli/notifier
@@ -24,7 +23,7 @@
 # 触发方式（默认版本号来源是 flutter_client/pubspec.yaml）：
 #   1. push 到 main：构建全部平台，不上传 Release；
 #   2. push tag（如 v1.14.1）：tag 必须等于 pubspec.yaml 的版本，全部平台通过后
-#      发布 GitHub Release（Android debug APK 只作为 Actions 产物）；
+#      发布 GitHub Release；
 #   3. Actions 页面手动触发（workflow_dispatch），可输入三段式版本号覆盖构建版本，
 #      留空则使用 flutter_client/pubspec.yaml 中的版本。
 #
@@ -861,133 +860,6 @@ jobs:
         with:
           name: package-macos-universal
           path: flutter_client/build/p2premote-*-macos-universal.pkg
-          if-no-files-found: error
-
-  android:
-    name: Android APK (debug) + JNI + Unit Tests
-    needs: version
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    env:
-      ANDROID_NDK_VERSION: '27.0.12077973'
-      RUSTUP_TOOLCHAIN: '1.94.1'
-    steps:
-      - name: Checkout p2premote-desktop-client
-        uses: actions/checkout@v4
-
-      - name: Apply workflow version
-        if: needs.version.outputs.override == 'true'
-        shell: bash
-        env:
-          TARGET_PUBSPEC_VERSION: ${{ needs.version.outputs.pubspec_version }}
-        run: |
-          awk -v v="$TARGET_PUBSPEC_VERSION" 'BEGIN{done=0} /^version:/ && !done {print "version: " v; done=1; next} {print} END{if(!done) exit 1}' flutter_client/pubspec.yaml > flutter_client/pubspec.yaml.tmp
-          mv flutter_client/pubspec.yaml.tmp flutter_client/pubspec.yaml
-          grep -E '^version:' flutter_client/pubspec.yaml
-
-      - name: Checkout p2premote-punch-rs
-        uses: actions/checkout@v4
-        with:
-          repository: ${{ github.repository_owner }}/p2premote-punch-rs
-          ref: ${{ env.PUNCH_RS_REF }}
-          path: p2premote-punch-rs
-          token: ${{ env.CHECKOUT_TOKEN }}
-
-      - name: Checkout p2premote-wg-ffi
-        uses: actions/checkout@v4
-        with:
-          repository: ${{ github.repository_owner }}/p2premote-wg-ffi
-          ref: ${{ env.WG_FFI_REF }}
-          path: p2premote-wg-ffi
-          token: ${{ env.CHECKOUT_TOKEN }}
-
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-          cache: gradle
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: p2premote-wg-ffi/mobile/libwgmobile/go.mod
-          cache: false
-
-      - name: Move sibling repositories
-        run: |
-          mv "$GITHUB_WORKSPACE/p2premote-punch-rs" "$GITHUB_WORKSPACE/../p2premote-punch-rs"
-          mv "$GITHUB_WORKSPACE/p2premote-wg-ffi" "$GITHUB_WORKSPACE/../p2premote-wg-ffi"
-
-      - uses: dtolnay/rust-toolchain@1.94.1
-        with:
-          targets: aarch64-linux-android,x86_64-linux-android
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: flutter-android-jni
-          workspaces: |
-            flutter_client/native/android/punch-native -> flutter_client/build/android-native
-            flutter_client/native/android/riperf3-native -> flutter_client/build/android-native
-          cache-on-failure: true
-
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-          cache: true
-
-      - name: Install Android NDK 27.0.12077973
-        run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;${ANDROID_NDK_VERSION}"
-          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${ANDROID_NDK_VERSION}" >> "$GITHUB_ENV"
-
-      - name: Build Android WireGuard AAR
-        run: |
-          export PATH="$(go env GOPATH)/bin:$PATH"
-          go install golang.org/x/mobile/cmd/gomobile@latest
-          go install golang.org/x/mobile/cmd/gobind@latest
-          gomobile init
-          rm -f ../p2premote-wg-ffi/libwgmobile.aar
-          bash ../p2premote-wg-ffi/build-android-aar.sh
-          mkdir -p flutter_client/android/app/libs
-          cp ../p2premote-wg-ffi/libwgmobile.aar flutter_client/android/app/libs/libwgmobile.aar
-
-      - name: Build Android Rust JNI libraries
-        run: |
-          tool_bin="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          for entry in "aarch64-linux-android:arm64-v8a:aarch64-linux-android29" "x86_64-linux-android:x86_64:x86_64-linux-android29"; do
-            IFS=':' read -r rust_target abi clang_prefix <<< "$entry"
-            key="${rust_target//-/_}"
-            upper_key="${key^^}"
-            export "CC_${key}=${tool_bin}/${clang_prefix}-clang"
-            export "CXX_${key}=${tool_bin}/${clang_prefix}-clang++"
-            export "AR_${key}=${tool_bin}/llvm-ar"
-            export "CARGO_TARGET_${upper_key}_LINKER=${tool_bin}/${clang_prefix}-clang"
-            for crate in "punch-native:p2premote_punch_jni" "riperf3-native:p2premote_riperf3_jni"; do
-              IFS=':' read -r crate_name lib_name <<< "$crate"
-              cargo +1.94.1 build \
-                --manifest-path "flutter_client/native/android/${crate_name}/Cargo.toml" \
-                --release \
-                --target "$rust_target" \
-                --target-dir flutter_client/build/android-native
-              mkdir -p "flutter_client/android/app/src/main/jniLibs/${abi}"
-              cp "flutter_client/build/android-native/${rust_target}/release/lib${lib_name}.so" \
-                "flutter_client/android/app/src/main/jniLibs/${abi}/"
-            done
-          done
-
-      - name: Build Android debug APK and run JVM unit tests
-        working-directory: flutter_client
-        run: |
-          flutter pub get
-          flutter build apk --debug
-          (cd android && chmod +x gradlew && ./gradlew :app:testDebugUnitTest)
-
-      - name: Upload Android debug APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: android-debug
-          path: flutter_client/build/app/outputs/flutter-apk/app-debug.apk
           if-no-files-found: error
 
   # Actions artifacts are always downloaded as zip archives. A tag additionally

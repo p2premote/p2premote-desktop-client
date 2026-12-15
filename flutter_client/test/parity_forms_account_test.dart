@@ -64,7 +64,7 @@ Future<void> renderAccount(WidgetTester tester, AccountBackend backend) async {
   await tester.binding.setSurfaceSize(const Size(1000, 1200));
   addTearDown(() => tester.binding.setSurfaceSize(null));
   await tester.pumpWidget(MaterialApp(
-      theme: clientTheme(Brightness.light, mobile: false),
+      theme: clientTheme(Brightness.light),
       home: Scaffold(
           body: AccountForm(reset: false, embedded: true, bridge: backend))));
   await tester.pumpAndSettle();

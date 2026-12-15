@@ -51,7 +51,7 @@ void main() {
       WidgetTester tester, DesktopAssistanceBackend backend, Map? job) async {
     await tester.binding.setSurfaceSize(const Size(1280, 900));
     await tester.pumpWidget(MaterialApp(
-        theme: clientTheme(Brightness.light, mobile: false),
+        theme: clientTheme(Brightness.light),
         home: Scaffold(
             body: AssistanceForm(
           key: const ValueKey('assistance'),

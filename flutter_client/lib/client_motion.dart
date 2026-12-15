@@ -1,4 +1,3 @@
-import 'client_platform.dart';
 import 'package:flutter/material.dart';
 
 const fluentEaseOut = Cubic(.23, 1, .32, 1);
@@ -35,12 +34,6 @@ Future<T?> showClientDialog<T>(
     required WidgetBuilder builder,
     bool barrierDismissible = true,
     int transitionMilliseconds = 200}) {
-  if (ClientPlatform.isAndroid || ClientPlatform.isIOS) {
-    return showDialog<T>(
-        context: context,
-        builder: builder,
-        barrierDismissible: barrierDismissible);
-  }
   return showGeneralDialog<T>(
       context: context,
       barrierDismissible: barrierDismissible,

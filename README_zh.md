@@ -83,7 +83,7 @@ GUI 与后台服务通过 Windows 命名管道或 Unix 域套接字通信，不�
 ## 仓库结构
 
 ```text
-flutter_client/ Flutter 桌面客户端（Windows、macOS、Linux、Android）和 Web 管理界面
+flutter_client/ Flutter 桌面客户端（Windows、macOS、Linux）和 Web 管理界面
 core/           Rust 核心库：认证、设备、P2P 隧道、WireGuard、Web 管理
 service/ cli/ notifier/   后台服务、命令行与通知辅助程序
 resources/      各平台共用的运行资源：默认配置、wintun.dll、图标、Web 管理资源

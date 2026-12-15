@@ -26,8 +26,6 @@ class ClientPlatform {
   static bool get isWindows => false;
   static bool get isMacOS => _readNativeHostInfo()?.isMacOS ?? false;
   static bool get isLinux => false;
-  static bool get isAndroid => false;
-  static bool get isIOS => false;
   static bool get isNativeWebHost => _readNativeHostInfo() != null;
   static bool get isBrowserWeb => !isNativeWebHost;
   static String? get hostVersion => _readNativeHostInfo()?.version;

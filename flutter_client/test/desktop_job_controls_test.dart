@@ -200,7 +200,7 @@ void main() {
   testWidgets('Signal probe attempt 0 omits attempt counter in device and tunnel panels',
       (tester) async {
     await tester.pumpWidget(MaterialApp(
-        theme: clientTheme(Brightness.light, mobile: false),
+        theme: clientTheme(Brightness.light),
         home: Scaffold(
             body: DesktopDevicePanel(
           device: const {
@@ -242,7 +242,7 @@ void main() {
     expect(find.textContaining('0/30'), findsNothing);
 
     await tester.pumpWidget(MaterialApp(
-        theme: clientTheme(Brightness.light, mobile: false),
+        theme: clientTheme(Brightness.light),
         home: Scaffold(
             body: DesktopTunnelPanel(
           status: const {
@@ -281,7 +281,7 @@ void main() {
   testWidgets('Confirming session does not style disconnect tile as primary',
       (tester) async {
     await tester.pumpWidget(MaterialApp(
-        theme: clientTheme(Brightness.light, mobile: false),
+        theme: clientTheme(Brightness.light),
         home: Scaffold(
             body: DesktopDevicePanel(
           device: const {

@@ -3,33 +3,18 @@ import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
-import 'package:flutter/services.dart';
 import 'package:ffi/ffi.dart';
 
 import 'client_exception.dart';
 
 class ClientBridge {
-  Stream<Map<String, dynamic>> watchChanges() => Platform.isWindows
-      ? _windowsEvents()
-      : const EventChannel('top.p2premote/events')
-          .receiveBroadcastStream()
-          .map((event) => jsonDecode(event as String) as Map<String, dynamic>);
-  static const _channel = MethodChannel('top.p2premote/client');
+  Stream<Map<String, dynamic>> watchChanges() =>
+      Platform.isWindows ? _windowsEvents() : const Stream.empty();
 
   Future<Map<String, dynamic>> command(String type,
       [Map<String, dynamic>? content]) async {
     final request = jsonEncode({'t': type, if (content != null) 'c': content});
-    final String response;
-    if (Platform.isAndroid || Platform.isIOS) {
-      try {
-        response = await _channel.invokeMethod<String>('command', request) ??
-            (throw ClientException('客户端后台没有返回结果'));
-      } on PlatformException catch (error) {
-        throw ClientException(error.message ?? '客户端操作失败');
-      }
-    } else {
-      response = await Isolate.run(() => _desktopCommand(request));
-    }
+    final response = await Isolate.run(() => _desktopCommand(request));
     final envelope = jsonDecode(response) as Map<String, dynamic>;
     final body = envelope['c'];
     if (envelope['t'] == 'CommandResponse' &&

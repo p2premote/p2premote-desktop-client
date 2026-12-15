@@ -9,7 +9,6 @@ import 'account_form.dart';
 import 'settings_form.dart';
 import 'remote_tools_form.dart';
 import 'assistance_form.dart';
-import 'auto_keep_form.dart';
 import 'device_display.dart';
 import 'connection_display.dart';
 import 'localization.dart';
@@ -54,26 +53,18 @@ class _ClientAppState extends State<ClientApp> {
           valueListenable: clientThemeMode,
           builder: (context, themeMode, _) => MaterialApp(
                 themeMode: themeMode,
-                themeAnimationDuration:
-                    ClientPlatform.isAndroid || ClientPlatform.isIOS
-                        ? kThemeAnimationDuration
-                        : WidgetsBinding.instance.platformDispatcher
-                                .accessibilityFeatures.disableAnimations
-                            ? Duration.zero
-                            : const Duration(milliseconds: 150),
-                themeAnimationCurve:
-                    ClientPlatform.isAndroid || ClientPlatform.isIOS
-                        ? Curves.linear
-                        : fluentEaseOut,
+                themeAnimationDuration: WidgetsBinding.instance
+                        .platformDispatcher.accessibilityFeatures.disableAnimations
+                    ? Duration.zero
+                    : const Duration(milliseconds: 150),
+                themeAnimationCurve: fluentEaseOut,
                 locale: locale,
                 supportedLocales: const [Locale('zh', 'CN'), Locale('en')],
                 localizationsDelegates: GlobalMaterialLocalizations.delegates,
                 title: 'p2pRemote',
                 debugShowCheckedModeBanner: false,
-                theme: clientTheme(Brightness.light,
-                    mobile: ClientPlatform.isAndroid || ClientPlatform.isIOS),
-                darkTheme: clientTheme(Brightness.dark,
-                    mobile: ClientPlatform.isAndroid || ClientPlatform.isIOS),
+                theme: clientTheme(Brightness.light),
+                darkTheme: clientTheme(Brightness.dark),
                 builder: (context, child) =>
                     ValueListenableBuilder<Widget? Function(BuildContext)?>(
                         valueListenable: overlayHost,
@@ -99,10 +90,8 @@ class ClientHome extends StatefulWidget {
 }
 
 class _AliasDialog extends StatefulWidget {
-  const _AliasDialog(
-      {required this.initial, required this.desktop, required this.save});
+  const _AliasDialog({required this.initial, required this.save});
   final String initial;
-  final bool desktop;
   final Future<String?> Function(String) save;
   @override
   State<_AliasDialog> createState() => _AliasDialogState();
@@ -137,7 +126,7 @@ class _AliasDialogState extends State<_AliasDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-          title: Text(context.tr(widget.desktop ? '设置设备别名' : '修改设备备注')),
+          title: Text(context.tr('设置设备别名')),
           content: SizedBox(
               width: 352,
               child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -147,7 +136,7 @@ class _AliasDialogState extends State<_AliasDialog> {
                     enabled: !submitting,
                     maxLength: 20,
                     decoration: InputDecoration(
-                        labelText: context.tr(widget.desktop ? '设备别名' : '设备备注'),
+                        labelText: context.tr('设备别名'),
                         hintText: context.tr('请输入设备别名'))),
                 if (error != null)
                   Text(error!,
@@ -160,7 +149,7 @@ class _AliasDialogState extends State<_AliasDialog> {
                 child: Text(context.tr('取消'))),
             FilledButton(
                 onPressed: submitting ? null : save,
-                child: Text(context.tr(widget.desktop ? '确定' : '保存'))),
+                child: Text(context.tr('确定'))),
           ]);
 }
 
@@ -191,15 +180,11 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
   String? refreshError;
   bool busy = false;
   bool refreshing = false;
-  bool mobileSpeedTesting = false;
   Timer? timer;
   StreamSubscription<dynamic>? tunnelEvents;
   int? selectedDeviceId;
-  bool showMobileConnection = false;
-  bool mobileDeviceDetails = false;
   int workspace = 0;
   bool workspaceMotion = true;
-  int mobileTab = 1;
   bool localeRestored = false;
   bool maximized = false;
   bool profileLoaded = false;
@@ -242,21 +227,15 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
   bool appForeground = true;
   String? resolvedRunnerVersion;
   Future<void> loginPrefSaveQueue = Future<void>.value();
-  bool get desktop =>
-      kIsWeb ||
-      ClientPlatform.isWindows ||
-      ClientPlatform.isMacOS ||
-      ClientPlatform.isLinux;
   bool get backendUnavailable => ClientPlatform.isWindows && !serviceConnected;
   bool get wsOffline =>
       status['logged_in'] == true && status['ws_connected'] == false;
   bool get connectionUnavailable =>
-      desktop &&
-      (backendUnavailable ||
-          wsOffline ||
-          (!ClientPlatform.isWindows &&
-              refreshError != null &&
-              status['logged_in'] == true));
+      backendUnavailable ||
+      wsOffline ||
+      (!ClientPlatform.isWindows &&
+          refreshError != null &&
+          status['logged_in'] == true);
   String get currentAppVersion =>
       resolvedRunnerVersion ??
       ClientPlatform.hostVersion ??
@@ -285,29 +264,27 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    if (desktop) {
-      clientLocale.addListener(syncWindowLocale);
-      syncWindowLocale();
-      restoreUiPreferences().catchError((Object failure) {
-        if (failure is! MissingPluginException && mounted) {
-          setState(() => error = failure.toString());
+    clientLocale.addListener(syncWindowLocale);
+    syncWindowLocale();
+    restoreUiPreferences().catchError((Object failure) {
+      if (failure is! MissingPluginException && mounted) {
+        setState(() => error = failure.toString());
+      }
+    });
+    if (!kIsWeb) {
+      windowChannel.setMethodCallHandler((call) async {
+        if (call.method == 'WindowStateChanged' && mounted) {
+          setState(() => maximized = call.arguments == true);
+        }
+        if (call.method == 'OpenApprovals') {
+          await _openApprovalsFromHost();
         }
       });
-      if (!kIsWeb) {
-        windowChannel.setMethodCallHandler((call) async {
-          if (call.method == 'WindowStateChanged' && mounted) {
-            setState(() => maximized = call.arguments == true);
-          }
-          if (call.method == 'OpenApprovals') {
-            await _openApprovalsFromHost();
-          }
-        });
-      }
-      openApprovalsDisposer =
-          registerClientOpenApprovalsHandler(_openApprovalsFromHost);
-      if (!ClientPlatform.isBrowserWeb) {
-        unawaited(loadExternalTools());
-      }
+    }
+    openApprovalsDisposer =
+        registerClientOpenApprovalsHandler(_openApprovalsFromHost);
+    if (!ClientPlatform.isBrowserWeb) {
+      unawaited(loadExternalTools());
     }
     if (ClientPlatform.isBrowserWeb) {
       tunnelEvents = bridge.watchChanges().listen((event) {
@@ -335,27 +312,6 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
         } else if (event['kind'] == 'disconnected') {
           setState(() => refreshError = context.tr('后台服务连接已断开，正在重连'));
         }
-      });
-    }
-    if (ClientPlatform.isAndroid) {
-      tunnelEvents = bridge.watchChanges().listen((event) {
-        if (mounted) {
-          final key =
-              event['kind'] == 'speed_test' ? 'speed_test' : 'mobile_tunnel';
-          setState(() {
-            status = {...status, key: event['data']};
-            if (event['kind'] == 'speed_test' &&
-                (event['data'] as Map).isNotEmpty) {
-              mobileSpeedTesting = false;
-            }
-            if (event['kind'] == 'tunnel' &&
-                (event['data'] as Map)['state'] != 'connected') {
-              mobileSpeedTesting = false;
-            }
-          });
-        }
-      }, onError: (Object failure) {
-        if (mounted) setState(() => refreshError = failure.toString());
       });
     }
     if (ClientPlatform.isWindows) {
@@ -486,7 +442,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
         }
         _handleStatusTransition(previous, next,
             initial: event['initial'] == true || !notificationsPrimed);
-        if (desktop && !startupUpdateChecked) {
+        if (!startupUpdateChecked) {
           startupUpdateChecked = true;
           unawaited(checkForUpdates());
         }
@@ -517,11 +473,9 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
     approvalCountdownTimer?.cancel();
     tunnelEvents?.cancel();
     timer?.cancel();
-    if (desktop) {
-      clientLocale.removeListener(syncWindowLocale);
-      openApprovalsDisposer?.call();
-      windowChannel.setMethodCallHandler(null);
-    }
+    clientLocale.removeListener(syncWindowLocale);
+    openApprovalsDisposer?.call();
+    windowChannel.setMethodCallHandler(null);
     workspaceScrollController.dispose();
     identifier.dispose();
     password.dispose();
@@ -536,24 +490,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
     }
     if (ClientPlatform.isWindows && state == AppLifecycleState.resumed) {
       refresh();
-      return;
     }
-    if (!ClientPlatform.isAndroid) return;
-    timer?.cancel();
-    if (state == AppLifecycleState.resumed) {
-      timer = Timer.periodic(const Duration(seconds: 3), (_) => refresh());
-      restoreTunnel();
-    }
-  }
-
-  Future<void> restoreTunnel() async {
-    try {
-      await bridge.command('RefreshTunnelStatus');
-    } catch (failure) {
-      if (mounted) setState(() => refreshError = failure.toString());
-    }
-    if (ClientPlatform.isWindows) await windowsEventsQueue;
-    await refresh();
   }
 
   Future<void> refresh() async {
@@ -568,20 +505,19 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
           ? status
           : Map<String, dynamic>.from(await bridge.value('Status') as Map);
       String? registrationFailure;
-      if (desktop && next['logged_in'] != true) {
+      if (next['logged_in'] != true) {
         if (status['logged_in'] == true) desktopRegistrationChecked = false;
         profileLoaded = false;
         userProfile = null;
       }
-      if (desktop && status['logged_in'] == true && next['logged_in'] != true) {
+      if (status['logged_in'] == true && next['logged_in'] != true) {
         loginPreferencesLoaded = false;
         savedIdentifier = null;
         identifier.clear();
         password.clear();
       }
-      if (desktop && !loginPreferencesLoaded) await loadLoginPreferences();
-      if (desktop &&
-          next['logged_in'] == true &&
+      if (!loginPreferencesLoaded) await loadLoginPreferences();
+      if (next['logged_in'] == true &&
           next['device_registration_error'] == null &&
           !desktopRegistrationChecked) {
         desktopRegistrationChecked = true;
@@ -604,7 +540,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
       Map? nextProfile = userProfile;
       bool nextProfileLoaded = profileLoaded;
       if (next['logged_in'] == true) {
-        if (desktop && !nextProfileLoaded) {
+        if (!nextProfileLoaded) {
           try {
             nextProfile = await bridge.value('GetUserProfile') as Map?;
             nextProfileLoaded = true;
@@ -636,14 +572,12 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
         if (!ClientPlatform.isWindows) {
           _handleStatusTransition(previous, next,
               initial: !notificationsPrimed);
-          if (desktop && !startupUpdateChecked) {
+          if (!startupUpdateChecked) {
             startupUpdateChecked = true;
             unawaited(checkForUpdates());
           }
         }
-        if (desktop &&
-            !ClientPlatform.isWindows &&
-            !ClientPlatform.isBrowserWeb) {
+        if (!ClientPlatform.isWindows && !ClientPlatform.isBrowserWeb) {
           final ids = (next['pending_inbound_approvals'] as List? ?? [])
               .map((request) => request['attempt_id'].toString())
               .toSet();
@@ -720,12 +654,12 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
   void _syncGlobalOverlay() {
     final host = widget.overlayHost;
     if (host == null || !mounted) return;
-    if (desktop && forceUpdateInfo != null) {
+    if (forceUpdateInfo != null) {
       host.value = (ctx) => forceUpdateOverlay(ctx);
       return;
     }
     final approvals = status['pending_inbound_approvals'] as List? ?? [];
-    if (desktop && status['logged_in'] == true && approvals.isNotEmpty) {
+    if (status['logged_in'] == true && approvals.isNotEmpty) {
       final first = approvals.first as Map;
       host.value = (ctx) => inboundApprovalOverlay(ctx, first);
       return;
@@ -735,7 +669,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
 
   void _syncApprovalCountdownTimer(Map<String, dynamic> next) {
     final approvals = next['pending_inbound_approvals'] as List? ?? [];
-    final needTicker = desktop && next['logged_in'] == true && approvals.isNotEmpty;
+    final needTicker = next['logged_in'] == true && approvals.isNotEmpty;
     if (needTicker && approvalCountdownTimer == null) {
       approvalNowSeconds = DateTime.now().millisecondsSinceEpoch ~/ 1000;
       approvalCountdownTimer =
@@ -764,7 +698,6 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
     } else if (unavailableNow) {
       wasConnectionUnavailable = true;
     }
-    if (!desktop) return;
     final comp = next['desktop_component'];
     if (!ClientPlatform.isBrowserWeb && comp is Map) {
       final installedNow = comp['installed'] == true;
@@ -1004,7 +937,6 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
   }
 
   void persistLoginPreferences() {
-    if (!desktop) return;
     final payload = {
       'identifier': '',
       'remember_me': rememberMe,
@@ -1225,7 +1157,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
   }
 
   Future<void> loadExternalTools({String? rustdeskPath}) async {
-    if (!desktop || ClientPlatform.isBrowserWeb) return;
+    if (ClientPlatform.isBrowserWeb) return;
     try {
       final compPath = rustdeskPath ??
           (status['desktop_component'] as Map?)?['executable_path']?.toString();
@@ -1629,11 +1561,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
     });
     _syncGlobalOverlay();
     try {
-      if (command == 'TestTunnelSpeed' && ClientPlatform.isAndroid) {
-        setState(() => mobileSpeedTesting = true);
-      }
-      if (desktop &&
-          (command == 'RegisterDevice' || command == 'ResumeSavedSession')) {
+      if (command == 'RegisterDevice' || command == 'ResumeSavedSession') {
         desktopRegistrationChecked = true;
       }
       final response = await bridge.command(command, content);
@@ -1642,9 +1570,6 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
         password.clear();
         setState(() {
           selectedDeviceId = null;
-          showMobileConnection = false;
-          mobileDeviceDetails = false;
-          mobileTab = 1;
           workspace = 0;
           savedIdentifier = null;
           desktopRegistrationChecked = false;
@@ -1652,9 +1577,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
           loginPreferencesEdited = false;
         });
       }
-      if (command == 'TestTunnelSpeed' &&
-          !ClientPlatform.isAndroid &&
-          mounted) {
+      if (command == 'TestTunnelSpeed' && mounted) {
         final values = (response['c'] as Map)['data'] as Map;
         showClientDialog<void>(
             context: context,
@@ -1670,28 +1593,22 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
       }
       if (command == 'Login') {
         password.clear();
-        if (desktop) {
-          await bridge.command('SaveLoginSettings', {
-            'identifier': content!['identifier'],
-            'remember_me': remember,
-            'auto_login': automatic,
-          });
-          desktopRegistrationChecked = true;
-          await bridge.command('RegisterDevice');
-        }
+        await bridge.command('SaveLoginSettings', {
+          'identifier': content!['identifier'],
+          'remember_me': remember,
+          'auto_login': automatic,
+        });
+        desktopRegistrationChecked = true;
+        await bridge.command('RegisterDevice');
       }
     } catch (failure) {
       if (mounted) {
         setState(() {
           error = failure.toString();
-          mobileSpeedTesting = false;
           if (command == 'ResumeSavedSession') {
             desktopRegistrationChecked = false;
             loginPreferencesLoaded = false;
             savedIdentifier = null;
-          }
-          if (command == 'StartActiveTunnelJob' && ClientPlatform.isAndroid) {
-            showMobileConnection = false;
           }
         });
       }
@@ -1711,8 +1628,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
     final currentPassword = password.text;
     final currentRemember = rememberMe;
     final currentAutoLogin = currentRemember && autoLogin;
-    final useSaved = desktop &&
-        currentPassword.isEmpty &&
+    final useSaved = currentPassword.isEmpty &&
         currentRemember &&
         savedIdentifier != null &&
         trimmedIdentifier == savedIdentifier;
@@ -1720,19 +1636,17 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
       setState(() => loginAttempted = true);
       return;
     }
-    if (desktop) {
-      setState(() {
-        busy = true;
-        error = null;
-      });
-      final allowed = await checkForUpdates(beforeLogin: true);
-      if (!mounted) return;
-      if (!allowed) {
-        setState(() => busy = false);
-        return;
-      }
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    final allowed = await checkForUpdates(beforeLogin: true);
+    if (!mounted) return;
+    if (!allowed) {
       setState(() => busy = false);
+      return;
     }
+    setState(() => busy = false);
     if (useSaved) {
       await perform('ResumeSavedSession', {'auto_login': currentAutoLogin},
           currentRemember, currentAutoLogin);
@@ -2030,160 +1944,48 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
   }
 
   @override
-  Widget build(BuildContext context) => PopScope(
-      canPop: !ClientPlatform.isAndroid ||
-          (!mobileDeviceDetails && !showMobileConnection),
-      onPopInvoked: (didPop) {
-        if (!didPop) mobileBack();
-      },
-      child: DesktopResizeFrame(
-          maximized: maximized,
-          child: Stack(fit: StackFit.expand, children: [
-            Scaffold(
-            appBar: desktop
-                ? DesktopTitlebar(
-                    maximized: maximized,
-                    connectionStatusLabel: connectionUnavailable
-                        ? context.tr(backendUnavailable ||
-                                (!ClientPlatform.isWindows &&
-                                    refreshError != null)
-                            ? '连接异常'
-                            : '当前处于离线状态')
-                        : null,
-                    user: status['logged_in'] == true
-                        ? userProfile ??
-                            {
-                              'username': savedIdentifier ?? identifier.text,
-                              'member_level': '—'
-                            }
-                        : null,
-                    onHelp: () => openExternal(
-                        'https://www.p2premote.top/${clientLocale.value.languageCode == 'en' ? 'en' : 'zh'}/docs'),
-                    onSettings: () => openSettingsDialog(),
-                    onLogout: confirmLogout,
-                    onError: (message) => setState(() => error = message))
-                : ClientPlatform.isAndroid &&
-                        status['logged_in'] == true &&
-                        !mobileDeviceDetails
-                    ? null
-                    : AppBar(
-                        leading: ClientPlatform.isAndroid &&
-                                (mobileDeviceDetails || showMobileConnection)
-                            ? BackButton(onPressed: mobileBack)
-                            : null,
-                        title: const Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              ClientLogo(size: 25),
-                              SizedBox(width: 9),
-                              Text('p2pRemote')
-                            ]),
-                        actions: [
-                            IconButton(
-                                icon: const Icon(Icons.translate),
-                                tooltip: '中文 / English',
-                                onPressed: () {
-                                  localeRestored = true;
-                                  final locale =
-                                      clientLocale.value.languageCode == 'zh'
-                                          ? 'en'
-                                          : 'zh-CN';
-                                  clientLocale.value = locale == 'en'
-                                      ? const Locale('en')
-                                      : const Locale('zh', 'CN');
-                                  perform('SetLocale', {'locale': locale});
-                                }),
-                            if (desktop && status['logged_in'] != true)
-                              TextButton(
-                                  onPressed: busy
-                                      ? null
-                                      : () => showClientDialog<void>(
-                                          context: context,
-                                          builder: (_) =>
-                                              AssistanceForm(bridge: bridge)),
-                                  child: Text(context.tr('远程协助'))),
-                            IconButton(
-                                onPressed: busy
-                                    ? null
-                                    : () => showClientDialog<void>(
-                                        context: context,
-                                        builder: (_) =>
-                                            SettingsForm(bridge: bridge)),
-                                icon: const Icon(Icons.settings_outlined),
-                                tooltip: context.tr('设置')),
-                            if (!ClientPlatform.isAndroid)
-                              IconButton(
-                                  onPressed: busy ? null : refresh,
-                                  icon: const Icon(Icons.refresh),
-                                  tooltip: context.tr('刷新')),
-                            if (status['logged_in'] == true &&
-                                !ClientPlatform.isAndroid)
-                              TextButton(
-                                  onPressed:
-                                      busy ? null : () => perform('Logout'),
-                                  child: Text(context.tr('退出账号'))),
-                            if (ClientPlatform.isAndroid)
-                              PopupMenuButton<String>(
-                                enabled: !busy,
-                                onSelected: (action) {
-                                  if (action == 'refresh') refresh();
-                                  if (action == 'logout') perform('Logout');
-                                },
-                                itemBuilder: (context) => [
-                                  PopupMenuItem(
-                                      value: 'refresh',
-                                      child: Text(context.tr('刷新'))),
-                                  if (status['logged_in'] == true)
-                                    PopupMenuItem(
-                                        value: 'logout',
-                                        child: Text(context.tr('退出账号'))),
-                                ],
-                              ),
-                          ]),
-            bottomNavigationBar:
-                ClientPlatform.isAndroid && status['logged_in'] == true
-                    ? NavigationBar(
-                        selectedIndex: mobileTab,
-                        onDestinationSelected: (index) => setState(() {
-                              mobileTab = index;
-                              showMobileConnection = index == 0;
-                              mobileDeviceDetails = false;
-                            }),
-                        destinations: [
-                            NavigationDestination(
-                                icon: const Icon(Icons.link),
-                                label: context.tr('连接')),
-                            NavigationDestination(
-                                icon: const Icon(Icons.devices_outlined),
-                                label: context.tr('设备')),
-                            NavigationDestination(
-                                icon: const Icon(Icons.person_outline),
-                                label: context.tr('我的')),
-                          ])
-                    : null,
-            body: SafeArea(
-                child: Column(children: [
-              if ((ClientPlatform.isWindows &&
-                      startupReady &&
-                      (!serviceConnected || wsOffline)) ||
-                  (!ClientPlatform.isWindows &&
-                      desktop &&
-                      (wsOffline ||
-                          (refreshError != null &&
-                              status['logged_in'] == true))))
-                connectionBanner(),
-              Expanded(
-                  child: Center(
-                      child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: double.infinity),
-                child: LayoutBuilder(builder: (context, constraints) {
-                  if (ClientPlatform.isWindows && !startupReady) {
-                    return startupPanel();
-                  }
-                  if (status['logged_in'] == true && ClientPlatform.isAndroid) {
-                    return mobileWorkspace();
-                  }
-                  if (status['logged_in'] == true && desktop) {
+  Widget build(BuildContext context) => DesktopResizeFrame(
+      maximized: maximized,
+      child: Stack(fit: StackFit.expand, children: [
+        Scaffold(
+          appBar: DesktopTitlebar(
+              maximized: maximized,
+              connectionStatusLabel: connectionUnavailable
+                  ? context.tr(backendUnavailable ||
+                          (!ClientPlatform.isWindows && refreshError != null)
+                      ? '连接异常'
+                      : '当前处于离线状态')
+                  : null,
+              user: status['logged_in'] == true
+                  ? userProfile ??
+                      {
+                        'username': savedIdentifier ?? identifier.text,
+                        'member_level': '—'
+                      }
+                  : null,
+              onHelp: () => openExternal(
+                  'https://www.p2premote.top/${clientLocale.value.languageCode == 'en' ? 'en' : 'zh'}/docs'),
+              onSettings: () => openSettingsDialog(),
+              onLogout: confirmLogout,
+              onError: (message) => setState(() => error = message)),
+          body: SafeArea(
+              child: Column(children: [
+            if ((ClientPlatform.isWindows &&
+                    startupReady &&
+                    (!serviceConnected || wsOffline)) ||
+                (!ClientPlatform.isWindows &&
+                    (wsOffline ||
+                        (refreshError != null && status['logged_in'] == true))))
+              connectionBanner(),
+            Expanded(
+                child: Center(
+                    child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: double.infinity),
+              child: LayoutBuilder(builder: (context, constraints) {
+                if (ClientPlatform.isWindows && !startupReady) {
+                  return startupPanel();
+                }
+                if (status['logged_in'] == true) {
                     return Row(children: [
                       WorkspaceNavigation(
                           selected: workspace,
@@ -2261,226 +2063,186 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                                           : desktopWorkspace()))),
                     ]);
                   }
-                  if (desktop && accountReset != null) {
-                    return AccountForm(
-                        reset: accountReset!,
-                        bridge: bridge,
-                        embedded: true,
-                        onBack: () => setState(() => accountReset = null));
-                  }
-                  return LoginFrame(
-                      child: ListView(
-                          shrinkWrap: true,
-                          physics: const NeverScrollableScrollPhysics(),
-                          controller: workspaceScrollController,
-                          padding: EdgeInsets.fromLTRB(
-                              desktop ? 42 : 24, 26, desktop ? 42 : 24, 34),
+                if (accountReset != null) {
+                  return AccountForm(
+                      reset: accountReset!,
+                      bridge: bridge,
+                      embedded: true,
+                      onBack: () => setState(() => accountReset = null));
+                }
+                return LoginFrame(
+                    child: ListView(
+                        shrinkWrap: true,
+                        physics: const NeverScrollableScrollPhysics(),
+                        controller: workspaceScrollController,
+                        padding: const EdgeInsets.fromLTRB(42, 26, 42, 34),
+                        children: [
+                      if (busy) const LinearProgressIndicator(),
+                      if (error != null || refreshError != null)
+                        FluentCard(
+                            child: Padding(
+                                padding: const EdgeInsets.all(16),
+                                child: SelectableText(error ?? refreshError!,
+                                    style: TextStyle(
+                                        color: Theme.of(context)
+                                            .colorScheme
+                                            .error)))),
+                      Column(children: [
+                        const ClientLogo(size: 36),
+                        const SizedBox(height: 10),
+                        Column(
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              Text('p2pRemote',
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .headlineSmall
+                                      ?.copyWith(
+                                          fontWeight: FontWeight.w600,
+                                          letterSpacing: clientLocale
+                                                      .value.languageCode ==
+                                                  'en'
+                                              ? -.24
+                                              : null)),
+                              const SizedBox(height: 4),
+                              Text(context.tr('远程桌面连接客户端'),
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .bodySmall
+                                      ?.copyWith(fontSize: 14)),
+                            ])
+                      ]),
+                      const SizedBox(height: 28),
+                      TextField(
+                          controller: identifier,
+                          onChanged: (_) => setState(() {}),
+                          decoration: InputDecoration(
+                              prefixIconConstraints:
+                                  const BoxConstraints.tightFor(
+                                      width: 36, height: 42),
+                              hintText: context.tr('邮箱或用户名'),
+                              errorText: loginAttempted &&
+                                      identifier.text.trim().isEmpty
+                                  ? context.tr('请输入邮箱或用户名')
+                                  : null,
+                              prefixIcon: const SizedBox(
+                                  width: 36,
+                                  child: Center(
+                                      child: SourceIcon('User', size: 16))))),
+                      const SizedBox(height: 18),
+                      TextField(
+                          controller: password,
+                          onChanged: (_) {
+                            if (loginAttempted) setState(() {});
+                          },
+                          obscureText: !showPassword,
+                          decoration: InputDecoration(
+                              prefixIconConstraints:
+                                  const BoxConstraints.tightFor(
+                                      width: 36, height: 42),
+                              suffixIconConstraints:
+                                  const BoxConstraints.tightFor(
+                                      width: 36, height: 42),
+                              hintText: rememberMe &&
+                                      savedIdentifier != null &&
+                                      identifier.text.trim() == savedIdentifier
+                                  ? '●●●●●●●●●●●●'
+                                  : context.tr('密码'),
+                              errorText: loginAttempted && password.text.isEmpty
+                                  ? context.tr('请输入密码')
+                                  : null,
+                              suffixIcon: IconButton(
+                                  tooltip: context
+                                      .tr(showPassword ? '隐藏密码' : '显示密码'),
+                                  icon: SourceIcon(
+                                      showPassword ? 'Hide' : 'View',
+                                      size: 16),
+                                  onPressed: () => setState(
+                                      () => showPassword = !showPassword)),
+                              prefixIcon: const SizedBox(
+                                  width: 36,
+                                  child: Center(
+                                      child: SourceIcon('Lock', size: 16)))),
+                          onSubmitted: (_) => login()),
+                      Row(children: [
+                        Expanded(
+                            child: CheckboxListTile(
+                          dense: true,
+                          controlAffinity: ListTileControlAffinity.leading,
+                          contentPadding: EdgeInsets.zero,
+                          title: Text(context.tr('记住密码')),
+                          value: rememberMe,
+                          onChanged: busy
+                              ? null
+                              : (value) {
+                                  setState(() {
+                                    loginPreferencesEdited = true;
+                                    rememberMe = value == true;
+                                    if (!rememberMe) autoLogin = false;
+                                  });
+                                  persistLoginPreferences();
+                                },
+                        )),
+                        Expanded(
+                            child: CheckboxListTile(
+                          dense: true,
+                          controlAffinity: ListTileControlAffinity.leading,
+                          contentPadding: EdgeInsets.zero,
+                          title: Text(context.tr('自动登录')),
+                          value: autoLogin,
+                          onChanged: busy || !rememberMe
+                              ? null
+                              : (value) {
+                                  setState(() {
+                                    loginPreferencesEdited = true;
+                                    autoLogin = value == true;
+                                  });
+                                  persistLoginPreferences();
+                                },
+                        )),
+                      ]),
+                      const SizedBox(height: 24),
+                      SizedBox(
+                          height: 42,
+                          child: FilledButton(
+                              onPressed:
+                                  busy || backendUnavailable ? null : login,
+                              child: Text(context.tr('登录')))),
+                      Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
                           children: [
-                        if (busy) const LinearProgressIndicator(),
-                        if (error != null || refreshError != null)
-                          FluentCard(
-                              child: Padding(
-                                  padding: const EdgeInsets.all(16),
-                                  child: SelectableText(error ?? refreshError!,
-                                      style: TextStyle(
-                                          color: Theme.of(context)
-                                              .colorScheme
-                                              .error)))),
-                        if (status['logged_in'] != true) ...[
-                          Column(children: [
-                            const ClientLogo(size: 36),
-                            const SizedBox(height: 10),
-                            Column(
-                                crossAxisAlignment: CrossAxisAlignment.center,
-                                children: [
-                                  Text('p2pRemote',
-                                      style: Theme.of(context)
-                                          .textTheme
-                                          .headlineSmall
-                                          ?.copyWith(
-                                              fontWeight: FontWeight.w600,
-                                              letterSpacing: desktop &&
-                                                      clientLocale.value
-                                                              .languageCode ==
-                                                          'en'
-                                                  ? -.24
-                                                  : null)),
-                                  const SizedBox(height: 4),
-                                  Text(
-                                      context.tr(desktop
-                                          ? '远程桌面连接客户端'
-                                          : '手机端 P2P 连接客户端'),
-                                      style: Theme.of(context)
-                                          .textTheme
-                                          .bodySmall
-                                          ?.copyWith(
-                                              fontSize: desktop ? 14 : null)),
-                                ])
+                            Expanded(
+                                child: TextButton(
+                                    onPressed: busy
+                                        ? null
+                                        : () => openAccount(false),
+                                    child: Text(context.tr('注册账号'),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis))),
+                            const Text('|'),
+                            Expanded(
+                                child: TextButton(
+                                    onPressed:
+                                        busy ? null : () => openAccount(true),
+                                    child: Text(context.tr('忘记密码'),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis))),
                           ]),
-                          const SizedBox(height: 28),
-                          TextField(
-                              controller: identifier,
-                              onChanged: (_) => setState(() {}),
-                              decoration: InputDecoration(
-                                  prefixIconConstraints: desktop
-                                      ? const BoxConstraints.tightFor(
-                                          width: 36, height: 42)
-                                      : null,
-                                  hintText:
-                                      context.tr(desktop ? '邮箱或用户名' : '用户名或邮箱'),
-                                  errorText: loginAttempted &&
-                                          identifier.text.trim().isEmpty
-                                      ? context.tr('请输入邮箱或用户名')
-                                      : null,
-                                  prefixIcon: const SizedBox(
-                                      width: 36,
-                                      child: Center(
-                                          child:
-                                              SourceIcon('User', size: 16))))),
-                          const SizedBox(height: 18),
-                          TextField(
-                              controller: password,
-                              onChanged: (_) {
-                                if (loginAttempted) setState(() {});
-                              },
-                              obscureText: !showPassword,
-                              decoration: InputDecoration(
-                                  prefixIconConstraints: desktop
-                                      ? const BoxConstraints.tightFor(
-                                          width: 36, height: 42)
-                                      : null,
-                                  suffixIconConstraints: desktop
-                                      ? const BoxConstraints.tightFor(
-                                          width: 36, height: 42)
-                                      : null,
-                                  hintText: desktop &&
-                                          rememberMe &&
-                                          savedIdentifier != null &&
-                                          identifier.text.trim() ==
-                                              savedIdentifier
-                                      ? '●●●●●●●●●●●●'
-                                      : context.tr('密码'),
-                                  errorText: loginAttempted && password.text.isEmpty
-                                      ? context.tr('请输入密码')
-                                      : null,
-                                  suffixIcon: IconButton(
-                                      tooltip: context
-                                          .tr(showPassword ? '隐藏密码' : '显示密码'),
-                                      icon: SourceIcon(
-                                          showPassword ? 'Hide' : 'View',
-                                          size: 16),
-                                      onPressed: () => setState(
-                                          () => showPassword = !showPassword)),
-                                  prefixIcon:
-                                      const SizedBox(width: 36, child: Center(child: SourceIcon('Lock', size: 16)))),
-                              onSubmitted: (_) => login()),
-                          if (desktop) ...[
-                            Row(children: [
-                              Expanded(
-                                  child: CheckboxListTile(
-                                dense: true,
-                                controlAffinity:
-                                    ListTileControlAffinity.leading,
-                                contentPadding: EdgeInsets.zero,
-                                title: Text(context.tr('记住密码')),
-                                value: rememberMe,
-                                onChanged: busy
-                                    ? null
-                                    : (value) {
-                                        setState(() {
-                                          loginPreferencesEdited = true;
-                                          rememberMe = value == true;
-                                          if (!rememberMe) autoLogin = false;
-                                        });
-                                        persistLoginPreferences();
-                                      },
-                              )),
-                              Expanded(
-                                  child: CheckboxListTile(
-                                dense: true,
-                                controlAffinity:
-                                    ListTileControlAffinity.leading,
-                                contentPadding: EdgeInsets.zero,
-                                title: Text(context.tr('自动登录')),
-                                value: autoLogin,
-                                onChanged: busy || !rememberMe
-                                    ? null
-                                    : (value) {
-                                        setState(() {
-                                          loginPreferencesEdited = true;
-                                          autoLogin = value == true;
-                                        });
-                                        persistLoginPreferences();
-                                      },
-                              )),
-                            ]),
-                          ],
-                          const SizedBox(height: 24),
-                          SizedBox(
-                              height: desktop ? 42 : null,
-                              child: FilledButton(
-                                  onPressed:
-                                      busy || backendUnavailable ? null : login,
-                                  child: Text(context.tr('登录')))),
-                          Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Expanded(
-                                    child: TextButton(
-                                        onPressed: busy
-                                            ? null
-                                            : () => openAccount(false),
-                                        child: Text(context.tr('注册账号'),
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis))),
-                                const Text('|'),
-                                Expanded(
-                                    child: TextButton(
-                                        onPressed: busy
-                                            ? null
-                                            : () => openAccount(true),
-                                        child: Text(
-                                            context
-                                                .tr(desktop ? '忘记密码' : '找回密码'),
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis))),
-                              ]),
-                        ] else ...[
-                          ...approvalCards(),
-                          if (needsRegistration) registrationCard(),
-                          Text(context.tr('我的设备'),
-                              style:
-                                  Theme.of(context).textTheme.headlineMedium),
-                          if (devices.isEmpty) Text(context.tr('账号下暂无设备')),
-                          ...devices.map(deviceCard),
-                        ],
-                        ...connectionCards(),
-                      ]));
-                }),
-              )))
-            ])),
-          ),
-            if (widget.overlayHost == null &&
-                desktop &&
-                status['logged_in'] == true &&
-                forceUpdateInfo == null &&
-                (status['pending_inbound_approvals'] as List? ?? []).isNotEmpty)
-              inboundApprovalOverlay(context,
-                  (status['pending_inbound_approvals'] as List).first as Map),
-            if (widget.overlayHost == null &&
-                desktop &&
-                forceUpdateInfo != null)
-              forceUpdateOverlay(context),
-          ])));
-
-  void mobileBack() => setState(() {
-        if (showMobileConnection) {
-          showMobileConnection = false;
-        } else {
-          mobileDeviceDetails = false;
-        }
-        if (mobileTab == 0) mobileTab = 1;
-      });
+                      ...connectionCards(),
+                    ]));
+              }),
+            )))
+          ])),
+        ),
+        if (widget.overlayHost == null &&
+            status['logged_in'] == true &&
+            forceUpdateInfo == null &&
+            (status['pending_inbound_approvals'] as List? ?? []).isNotEmpty)
+          inboundApprovalOverlay(context,
+              (status['pending_inbound_approvals'] as List).first as Map),
+        if (widget.overlayHost == null && forceUpdateInfo != null)
+          forceUpdateOverlay(context),
+      ]));
 
   Widget tunnelWorkspace() => ListView(
           controller: workspaceScrollController,
@@ -2504,251 +2266,6 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                         Text(context.tr('暂无活动连接'))
                       ]))),
           ]);
-
-  Widget mobileProfile() {
-    final local =
-        devices.where((d) => d['device_id'] == status['device_id']).firstOrNull;
-    return ListView(padding: const EdgeInsets.all(18), children: [
-      SectionHeading(context.tr('我的'), subtitle: context.tr('账号与本机设置')),
-      ClientPanel(
-          child: Row(children: [
-        const ClientLogo(size: 46),
-        const SizedBox(width: 14),
-        Expanded(
-            child:
-                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('${status['username'] ?? savedIdentifier ?? 'p2pRemote'}',
-              style: Theme.of(context).textTheme.titleLarge),
-          const SizedBox(height: 4),
-          Text(local == null ? context.tr('本机') : deviceDisplayName(local)),
-        ]))
-      ])),
-      if (local != null)
-        ClientPanel(
-            title: context.tr('设备信息'),
-            child: Column(children: [
-              InformationGrid({
-                context.tr('设备名称'): '${local['device_name'] ?? ''}',
-                context.tr('系统版本'): '${local['system_version'] ?? ''}',
-                'UUID': '${local['device_uuid'] ?? local['uuid'] ?? ''}'
-              }),
-              Align(
-                  alignment: Alignment.centerLeft,
-                  child: TextButton(
-                      onPressed: busy ? null : () => renameDevice(local),
-                      child: Text(context.tr('修改备注')))),
-            ])),
-      FluentCard(
-          child: ListTile(
-              leading: const Icon(Icons.tune),
-              title: Text(context.tr('连接设置')),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => showClientDialog<void>(
-                  context: context,
-                  builder: (_) => SettingsForm(bridge: bridge)))),
-      FluentCard(
-          child: ListTile(
-              leading: const Icon(Icons.translate),
-              title: const Text('中文 / English'),
-              trailing: Text(
-                  clientLocale.value.languageCode == 'zh' ? '简体中文' : 'English'),
-              onTap: () {
-                localeRestored = true;
-                final locale =
-                    clientLocale.value.languageCode == 'zh' ? 'en' : 'zh-CN';
-                clientLocale.value = locale == 'en'
-                    ? const Locale('en')
-                    : const Locale('zh', 'CN');
-                perform('SetLocale', {'locale': locale});
-              })),
-      const SizedBox(height: 12),
-      OutlinedButton.icon(
-          onPressed: busy ? null : () => perform('Logout'),
-          icon: const Icon(Icons.logout),
-          label: Text(context.tr('退出账号'))),
-    ]);
-  }
-
-  Widget mobileConnectPage() {
-    final mobile = status['mobile_tunnel'] as Map?;
-    final peerId = mobileTunnelActive(mobile ?? {})
-        ? (mobile?['peer_device_id'])
-        : selectedDeviceId;
-    final target = devices
-        .where((d) =>
-            d['device_id'] == peerId && d['device_id'] != status['device_id'])
-        .firstOrNull;
-    return ListView(padding: const EdgeInsets.all(18), children: [
-      SectionHeading(context.tr('连接'), subtitle: context.tr('手机端主动连接')),
-      if (error != null || refreshError != null)
-        ClientPanel(
-            child: SelectableText(error ?? refreshError!,
-                style: TextStyle(color: Theme.of(context).colorScheme.error))),
-      ClientPanel(
-          title: context.tr('目标设备'),
-          child: InkWell(
-              hoverDuration: clientMotionDuration(context, 120),
-              onTap: () => setState(() {
-                    mobileTab = 1;
-                    showMobileConnection = false;
-                    mobileDeviceDetails = false;
-                  }),
-              child: Row(children: [
-                if (target != null)
-                  DeviceAvatar(target, size: 48)
-                else
-                  const Icon(Icons.devices_outlined, size: 38),
-                const SizedBox(width: 14),
-                Expanded(
-                    child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                      Text(
-                          target == null
-                              ? context.tr('请选择连接设备')
-                              : deviceDisplayName(target),
-                          style: const TextStyle(
-                              fontWeight: FontWeight.w600, fontSize: 17)),
-                      const SizedBox(height: 6),
-                      Text(
-                          target == null
-                              ? context.tr('从设备列表选择连接目标')
-                              : '${target['device_type'] ?? ''} · ${context.tr(target['status'] == 'online' ? '在线' : '离线')}',
-                          style: Theme.of(context).textTheme.bodySmall),
-                    ])),
-                const Icon(Icons.chevron_right),
-              ]))),
-      if (mobile != null &&
-          mobile['state'] != null &&
-          mobile['state'] != 'idle')
-        ...connectionCards()
-      else ...[
-        FilledButton.icon(
-            onPressed: busy ||
-                    target == null ||
-                    !canConnectDevice(target, status['device_id'])
-                ? null
-                : () => perform('StartActiveTunnelJob', {
-                      'peer_device_id': target['device_id'],
-                      'peer_device_name': deviceDisplayName(target),
-                      'peer_device_uuid':
-                          target['device_uuid'] ?? target['uuid'] ?? '',
-                    }),
-            icon: const Icon(Icons.link),
-            label: Text(context.tr('连接'))),
-        const SizedBox(height: 20),
-        ClientPanel(
-            title: context.tr('流量与延迟'),
-            child: InformationGrid({
-              context.tr('下载'): '—',
-              context.tr('上传'): '—',
-              context.tr('延迟'): '—'
-            })),
-      ],
-    ]);
-  }
-
-  Widget mobileWorkspace() {
-    if (mobileTab == 2) return mobileProfile();
-    if (mobileTab == 0) return mobileConnectPage();
-    final selected = devices
-        .where((device) => device['device_id'] == selectedDeviceId)
-        .firstOrNull;
-    final tunnel = status['mobile_tunnel'] as Map?;
-    return ListView(padding: const EdgeInsets.all(16), children: [
-      if (busy) const LinearProgressIndicator(),
-      if (error != null || refreshError != null)
-        FluentCard(
-            child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: SelectableText(error ?? refreshError!,
-                    style: TextStyle(
-                        color: Theme.of(context).colorScheme.error)))),
-      if ((selected != null && mobileDeviceDetails) ||
-          showMobileConnection) ...[
-        Text(
-            selected != null ? deviceDisplayName(selected) : context.tr('当前连接'),
-            style: Theme.of(context).textTheme.headlineSmall),
-        const SizedBox(height: 16),
-        if (!showMobileConnection && selected != null) ...[
-          deviceCard(selected),
-          Text(
-              '${selected['device_type'] ?? ''}  ${selected['system_version'] ?? ''}'),
-          if (selected['lan_ip'] != null)
-            SelectableText('${context.tr('局域网地址')} ${selected['lan_ip']}'),
-          if (selected['public_ip'] != null)
-            SelectableText('${context.tr('公网地址')} ${selected['public_ip']}'),
-          if (tunnel?['peer_device_id'] == selectedDeviceId)
-            TextButton(
-                onPressed: () => setState(() => showMobileConnection = true),
-                child: Text(context.tr('查看连接'))),
-        ] else
-          ...connectionCards(),
-      ] else ...[
-        if (needsRegistration) registrationCard(),
-        if (tunnel != null &&
-            mobileTunnelActive(tunnel) &&
-            tunnel['peer_device_id'] != null)
-          FluentCard(
-              child: ListTile(
-            title: Text(context.tr('当前连接')),
-            subtitle: Text(context.tr(mobileTunnelStateLabel(tunnel))),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => setState(() {
-              selectedDeviceId = tunnel['peer_device_id'] as int;
-              showMobileConnection = true;
-              mobileTab = 0;
-            }),
-          )),
-        SectionHeading(context.tr('设备'),
-            subtitle: '${devices.length} · ${context.tr('我的设备')}',
-            trailing: IconButton(
-                onPressed: busy ? null : refresh,
-                icon: const Icon(Icons.refresh),
-                tooltip: context.tr('刷新'))),
-        if (devices.isEmpty) Text(context.tr('账号下暂无设备')),
-        for (final device in orderedDevices)
-          Card(
-              color: device['device_id'] == status['device_id']
-                  ? Theme.of(context).colorScheme.primary.withOpacity(.07)
-                  : null,
-              shape: device['device_id'] == status['device_id']
-                  ? RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(16),
-                      side: BorderSide(
-                          color: Theme.of(context)
-                              .colorScheme
-                              .primary
-                              .withOpacity(.5)))
-                  : null,
-              child: ListTile(
-                contentPadding:
-                    const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                leading: DeviceAvatar(device),
-                title: Text(deviceDisplayName(device)),
-                subtitle:
-                    Text(context.tr(device['device_id'] == status['device_id']
-                        ? '本机'
-                        : device['status'] == 'online'
-                            ? '在线'
-                            : '离线')),
-                trailing: StatusBadge(
-                    context.tr(device['device_id'] == status['device_id']
-                        ? '本机'
-                        : device['status'] == 'online'
-                            ? '在线'
-                            : '离线'),
-                    online: device['status'] == 'online',
-                    accent: device['device_id'] == status['device_id']),
-                onTap: () => setState(() {
-                  selectedDeviceId = device['device_id'] as int;
-                  showMobileConnection = false;
-                  mobileDeviceDetails = true;
-                }),
-              )),
-      ],
-    ]);
-  }
 
   Widget deviceListTitle(Map<String, dynamic> item) {
     final palette = FluentPalette.of(context);
@@ -2993,101 +2510,6 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
     });
   }
 
-  Widget deviceCard(Map<String, dynamic> device) {
-    final local = device['device_id'] == status['device_id'];
-    final name = deviceDisplayName(device);
-    return FluentCard(
-        child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(children: [
-                  DeviceAvatar(device, size: 48),
-                  const SizedBox(width: 14),
-                  Expanded(
-                      child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                        Text(name.toString(),
-                            style: Theme.of(context)
-                                .textTheme
-                                .titleLarge
-                                ?.copyWith(fontWeight: FontWeight.w600)),
-                        const SizedBox(height: 5),
-                        Text(
-                            '${device['device_name'] ?? ''} · ${device['device_type'] ?? ''}',
-                            style: Theme.of(context).textTheme.bodySmall),
-                      ])),
-                  StatusBadge(
-                      context.tr(local
-                          ? '本机'
-                          : device['status'] == 'online'
-                              ? '在线'
-                              : '离线'),
-                      online: device['status'] == 'online',
-                      accent: local),
-                ]),
-                const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 16),
-                    child: Divider()),
-                Wrap(spacing: 8, runSpacing: 8, children: [
-                  if (!local)
-                    FilledButton(
-                        onPressed: busy ||
-                                !canConnectDevice(device, status['device_id'])
-                            ? null
-                            : () {
-                                if (ClientPlatform.isAndroid) {
-                                  setState(() {
-                                    showMobileConnection = true;
-                                    mobileTab = 0;
-                                  });
-                                }
-                                perform('StartActiveTunnelJob', {
-                                  'peer_device_id': device['device_id'],
-                                  'peer_device_name': deviceDisplayName(device),
-                                  'peer_device_uuid': device['device_uuid'] ??
-                                      device['uuid'] ??
-                                      '',
-                                });
-                              },
-                        child: Text(context.tr('连接'))),
-                  if (!local && device['wake_available'] == true)
-                    OutlinedButton(
-                        onPressed:
-                            busy || local || device['wake_available'] != true
-                                ? null
-                                : () => perform('WakeDevice', {
-                                      'device_id': device['device_id'],
-                                    }),
-                        child: Text(context.tr('网络唤醒'))),
-                  TextButton(
-                      onPressed: busy ? null : () => renameDevice(device),
-                      child: Text(context.tr('修改备注'))),
-                  if (!ClientPlatform.isAndroid &&
-                      !ClientPlatform.isIOS &&
-                      !local &&
-                      (device['capabilities'] as List? ?? [])
-                          .contains('structured_tunnel_stop_reason'))
-                    TextButton(
-                      onPressed: busy
-                          ? null
-                          : () async {
-                              await showClientDialog<void>(
-                                  context: context,
-                                  builder: (_) => AutoKeepForm(
-                                      bridge: bridge,
-                                      deviceId: device['device_id'] as int));
-                              await refresh();
-                            },
-                      child: Text(context.tr('持续连接')),
-                    ),
-                ]),
-              ],
-            )));
-  }
-
   bool get needsRegistration =>
       status['logged_in'] == true &&
       (status['device_id'] == null ||
@@ -3102,22 +2524,13 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
             child: Text(context.tr('注册本机'))),
       );
 
-  void openAccount(bool reset) {
-    if (desktop) {
-      setState(() => accountReset = reset);
-      return;
-    }
-    showClientDialog<void>(
-        context: context,
-        builder: (_) => AccountForm(reset: reset, bridge: bridge));
-  }
+  void openAccount(bool reset) => setState(() => accountReset = reset);
 
   Future<void> renameDevice(Map<String, dynamic> device) async {
     await showClientDialog<void>(
         context: context,
         builder: (_) => _AliasDialog(
             initial: device['device_alias']?.toString() ?? '',
-            desktop: desktop,
             save: (alias) async {
               await perform('UpdateDeviceAlias',
                   {'device_id': device['device_id'], 'alias': alias});
@@ -3241,65 +2654,6 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
           ]),
         ]),
       ));
-    }
-    final mobile = status['mobile_tunnel'];
-    if (status['logged_in'] == true &&
-        mobile is Map &&
-        mobile.isNotEmpty &&
-        mobile['state'] != 'idle') {
-      final peer = devices
-          .where((device) => device['device_id'] == mobile['peer_device_id'])
-          .firstOrNull;
-      final address = mobile['peer_virtual_ip']?.toString() ?? '';
-      final access = peer?['remote_access'] as Map?;
-      final speed = status['speed_test'] as Map?;
-      yield FluentCard(
-          child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (peer != null) Text(deviceDisplayName(peer)),
-                  Text(context.tr(mobileTunnelStateLabel(mobile))),
-                  Text('${mobile['message'] ?? ''}'),
-                  Row(children: [
-                    Expanded(child: SelectableText(address)),
-                    IconButton(
-                        onPressed:
-                            address.isEmpty ? null : () => copyAddress(address),
-                        icon: const Icon(Icons.copy),
-                        tooltip: context.tr('复制地址')),
-                  ]),
-                  if (mobile['state'] == 'connected' &&
-                      mobile['health_ready'] == true &&
-                      access?['enabled'] == true)
-                    SelectableText(
-                        '${access!['protocol'].toString().toUpperCase()}  $address:${access['port']}'),
-                  if (speed != null && speed.isNotEmpty)
-                    if (speed['speed_success'] == true)
-                      speedSummary({
-                        'latency_ms': speed['speed_latency_ms'],
-                        'download_mbps': speed['speed_download_mbps'],
-                        'upload_mbps': speed['speed_upload_mbps'],
-                      })
-                    else
-                      Text(speed['message']?.toString() ?? ''),
-                  OutlinedButton(
-                      onPressed: busy ||
-                              mobileSpeedTesting ||
-                              mobile['state'] != 'connected' ||
-                              mobile['health_ready'] != true
-                          ? null
-                          : () => perform('TestTunnelSpeed'),
-                      child:
-                          Text(context.tr(mobileSpeedTesting ? '测速中' : '测速'))),
-                  OutlinedButton(
-                      onPressed: busy || !mobileTunnelActive(mobile)
-                          ? null
-                          : () => perform('DisconnectActiveTunnel'),
-                      child: Text(context.tr('断开'))),
-                ],
-              )));
     }
   }
 

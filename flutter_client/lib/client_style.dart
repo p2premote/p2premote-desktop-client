@@ -1,4 +1,3 @@
-import 'client_platform.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -10,7 +9,6 @@ export 'client_motion.dart';
 export 'fluent_palette.dart';
 
 const desktopAccent = Color(0xff0067c0);
-const mobileAccent = Color(0xff2563eb);
 
 TextStyle desktopHeadingStyle(BuildContext context, double size) =>
     Theme.of(context).textTheme.titleLarge!.copyWith(
@@ -18,139 +16,101 @@ TextStyle desktopHeadingStyle(BuildContext context, double size) =>
         letterSpacing:
             clientLocale.value.languageCode == 'en' ? -size * .01 : 0);
 
-ThemeData clientTheme(Brightness brightness, {required bool mobile}) {
+ThemeData clientTheme(Brightness brightness) {
   final dark = brightness == Brightness.dark;
   final fluent = FluentPalette(brightness);
-  final accent = mobile ? mobileAccent : fluent.accent;
-  final surface = dark
-      ? const Color(0xff2b2b2b)
-      : mobile
-          ? Colors.white
-          : const Color(0xfffcfcfc);
-  final border = dark
-      ? mobile
-          ? const Color(0xff414141)
-          : fluent.stroke
-      : mobile
-          ? const Color(0xffe2e8f0)
-          : fluent.stroke;
-  final radius = BorderRadius.circular(mobile ? 16 : 8);
+  final accent = fluent.accent;
+  final surface = dark ? const Color(0xff2b2b2b) : const Color(0xfffcfcfc);
+  final border = fluent.stroke;
+  final radius = BorderRadius.circular(8);
   final base = ThemeData(
     useMaterial3: true,
     brightness: brightness,
-    fontFamily: mobile ? null : desktopFontFamily,
-    fontFamilyFallback: mobile ? null : desktopFontFallback,
+    fontFamily: desktopFontFamily,
+    fontFamilyFallback: desktopFontFallback,
     colorScheme: ColorScheme.fromSeed(seedColor: accent, brightness: brightness)
         .copyWith(
-            primary: mobile && dark ? const Color(0xff60a5fa) : accent,
-            onPrimary: mobile ? null : fluent.onAccent,
-            primaryContainer: mobile ? null : fluent.accentLight,
-            onPrimaryContainer: mobile ? null : fluent.accent,
-            secondary: mobile ? null : fluent.accent,
-            onSecondary: mobile ? null : fluent.onAccent,
-            secondaryContainer: mobile ? null : fluent.accentLight,
-            onSecondaryContainer: mobile ? null : fluent.accent,
-            onSurface: mobile
-                ? dark
-                    ? const Color(0xfff2f2f2)
-                    : const Color(0xff1a1a1a)
-                : fluent.text,
-            onSurfaceVariant: mobile
-                ? dark
-                    ? const Color(0xffc5c5c5)
-                    : const Color(0xff5b5b5b)
-                : fluent.secondary,
-            surfaceVariant: mobile ? null : fluent.subtle,
-            outline: mobile ? null : fluent.strokeStrong,
-            outlineVariant: mobile ? null : fluent.stroke,
-            error: mobile ? null : fluent.danger,
-            onError: mobile ? null : fluent.onDanger,
-            errorContainer:
-                mobile ? null : fluent.statusBackground(fluent.danger),
-            onErrorContainer: mobile ? null : fluent.danger,
-            background: mobile ? null : fluent.canvas,
-            onBackground: mobile ? null : fluent.text,
+            primary: accent,
+            onPrimary: fluent.onAccent,
+            primaryContainer: fluent.accentLight,
+            onPrimaryContainer: fluent.accent,
+            secondary: fluent.accent,
+            onSecondary: fluent.onAccent,
+            secondaryContainer: fluent.accentLight,
+            onSecondaryContainer: fluent.accent,
+            onSurface: fluent.text,
+            onSurfaceVariant: fluent.secondary,
+            surfaceVariant: fluent.subtle,
+            outline: fluent.strokeStrong,
+            outlineVariant: fluent.stroke,
+            error: fluent.danger,
+            onError: fluent.onDanger,
+            errorContainer: fluent.statusBackground(fluent.danger),
+            onErrorContainer: fluent.danger,
+            background: fluent.canvas,
+            onBackground: fluent.text,
             surface: surface,
             surfaceTint: Colors.transparent),
-    scaffoldBackgroundColor: dark
-        ? const Color(0xff202020)
-        : mobile
-            ? const Color(0xfff4f7fb)
-            : const Color(0xfff3f3f3),
-    visualDensity: mobile ? VisualDensity.standard : VisualDensity.compact,
+    scaffoldBackgroundColor:
+        dark ? const Color(0xff202020) : const Color(0xfff3f3f3),
+    visualDensity: VisualDensity.compact,
   );
   return base.copyWith(
-    splashFactory: mobile ? base.splashFactory : NoSplash.splashFactory,
-    hoverColor: mobile ? base.hoverColor : fluent.hover,
-    highlightColor: mobile ? base.highlightColor : fluent.pressed,
-    disabledColor: mobile ? base.disabledColor : fluent.disabled,
-    focusColor: mobile ? base.focusColor : fluent.accentLight,
-    checkboxTheme: mobile
-        ? base.checkboxTheme
-        : CheckboxThemeData(
-            shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(2)),
-            side: BorderSide(color: fluent.controlBorder),
-            checkColor: const MaterialStatePropertyAll(Colors.white),
-            fillColor: MaterialStateProperty.resolveWith(
-                (states) => states.contains(MaterialState.disabled)
-                    ? fluent.disabledSurface
-                    : states.contains(MaterialState.selected)
-                        ? fluent.accent
-                        : surface),
-            overlayColor: MaterialStatePropertyAll(fluent.hover)),
-    radioTheme: mobile
-        ? base.radioTheme
-        : RadioThemeData(
-            fillColor: MaterialStateProperty.resolveWith(
-                (states) => states.contains(MaterialState.disabled)
-                    ? fluent.disabled
-                    : states.contains(MaterialState.selected)
-                        ? fluent.accent
-                        : fluent.controlBorder)),
-    progressIndicatorTheme: mobile
-        ? base.progressIndicatorTheme
-        : ProgressIndicatorThemeData(
-            color: fluent.accent,
-            linearTrackColor: fluent.stroke,
-            circularTrackColor: fluent.stroke),
-    snackBarTheme: mobile
-        ? base.snackBarTheme
-        : SnackBarThemeData(
-            backgroundColor: surface,
-            contentTextStyle: desktopTextTheme(fluent).bodyMedium,
-            behavior: SnackBarBehavior.floating,
-            shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(8),
-                side: BorderSide(color: fluent.stroke))),
-    scrollbarTheme: mobile
-        ? base.scrollbarTheme
-        : ScrollbarThemeData(
-            thickness: const MaterialStatePropertyAll(4),
-            radius: const Radius.circular(999),
-            thumbColor: MaterialStateProperty.resolveWith((states) =>
-                Colors.black.withOpacity(
-                    states.contains(MaterialState.hovered) ? .4 : .22))),
-    iconTheme: mobile
-        ? base.iconTheme
-        : IconThemeData(color: fluent.secondary, size: 20),
-    textSelectionTheme: mobile
-        ? base.textSelectionTheme
-        : TextSelectionThemeData(
-            cursorColor: fluent.accent,
-            selectionColor: fluent.accentLight,
-            selectionHandleColor: fluent.accent),
+    splashFactory: NoSplash.splashFactory,
+    hoverColor: fluent.hover,
+    highlightColor: fluent.pressed,
+    disabledColor: fluent.disabled,
+    focusColor: fluent.accentLight,
+    checkboxTheme: CheckboxThemeData(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(2)),
+        side: BorderSide(color: fluent.controlBorder),
+        checkColor: const MaterialStatePropertyAll(Colors.white),
+        fillColor: MaterialStateProperty.resolveWith((states) =>
+            states.contains(MaterialState.disabled)
+                ? fluent.disabledSurface
+                : states.contains(MaterialState.selected)
+                    ? fluent.accent
+                    : surface),
+        overlayColor: MaterialStatePropertyAll(fluent.hover)),
+    radioTheme: RadioThemeData(
+        fillColor: MaterialStateProperty.resolveWith((states) =>
+            states.contains(MaterialState.disabled)
+                ? fluent.disabled
+                : states.contains(MaterialState.selected)
+                    ? fluent.accent
+                    : fluent.controlBorder)),
+    progressIndicatorTheme: ProgressIndicatorThemeData(
+        color: fluent.accent,
+        linearTrackColor: fluent.stroke,
+        circularTrackColor: fluent.stroke),
+    snackBarTheme: SnackBarThemeData(
+        backgroundColor: surface,
+        contentTextStyle: desktopTextTheme(fluent).bodyMedium,
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(8),
+            side: BorderSide(color: fluent.stroke))),
+    scrollbarTheme: ScrollbarThemeData(
+        thickness: const MaterialStatePropertyAll(4),
+        radius: const Radius.circular(999),
+        thumbColor: MaterialStateProperty.resolveWith((states) => Colors.black
+            .withOpacity(states.contains(MaterialState.hovered) ? .4 : .22))),
+    iconTheme: IconThemeData(color: fluent.secondary, size: 20),
+    textSelectionTheme: TextSelectionThemeData(
+        cursorColor: fluent.accent,
+        selectionColor: fluent.accentLight,
+        selectionHandleColor: fluent.accent),
     popupMenuTheme: PopupMenuThemeData(
-        elevation: mobile ? null : 8,
-        shadowColor: mobile ? null : Colors.black.withOpacity(dark ? .42 : .14),
+        elevation: 8,
+        shadowColor: Colors.black.withOpacity(dark ? .42 : .14),
         color: surface,
         surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(mobile ? 6 : 8),
-            side: mobile ? BorderSide.none : BorderSide(color: border)),
+            borderRadius: BorderRadius.circular(8),
+            side: BorderSide(color: border)),
         textStyle: TextStyle(
-            fontFamily: mobile ? null : desktopFontFamily,
-            fontFamilyFallback: mobile ? null : desktopFontFallback,
+            fontFamily: desktopFontFamily,
+            fontFamilyFallback: desktopFontFallback,
             fontSize: 14,
             letterSpacing: 0,
             fontWeight: FontWeight.w400,
@@ -158,28 +118,25 @@ ThemeData clientTheme(Brightness brightness, {required bool mobile}) {
     tooltipTheme: TooltipThemeData(
         waitDuration: const Duration(milliseconds: 400),
         textStyle: TextStyle(
-            fontFamily: mobile ? null : desktopFontFamily,
-            fontFamilyFallback: mobile ? null : desktopFontFallback,
+            fontFamily: desktopFontFamily,
+            fontFamilyFallback: desktopFontFallback,
             fontSize: 12,
             letterSpacing: 0,
-            color: mobile ? Colors.white : base.colorScheme.onSurfaceVariant),
-        decoration: mobile
-            ? null
-            : BoxDecoration(
-                color: surface,
-                border: Border.all(color: border),
-                borderRadius: BorderRadius.circular(4),
-                boxShadow: clientFlyoutShadow(brightness))),
-    dividerColor: mobile ? base.dividerColor : fluent.divider,
-    textTheme: mobile ? base.textTheme : desktopTextTheme(fluent),
+            color: base.colorScheme.onSurfaceVariant),
+        decoration: BoxDecoration(
+            color: surface,
+            border: Border.all(color: border),
+            borderRadius: BorderRadius.circular(4),
+            boxShadow: clientFlyoutShadow(brightness))),
+    dividerColor: fluent.divider,
+    textTheme: desktopTextTheme(fluent),
     appBarTheme: AppBarTheme(
         backgroundColor: base.scaffoldBackgroundColor,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
         centerTitle: false,
-        toolbarHeight: mobile ? 64 : 52,
-        titleTextStyle:
-            (mobile ? base.textTheme : desktopTextTheme(fluent)).titleMedium),
+        toolbarHeight: 52,
+        titleTextStyle: desktopTextTheme(fluent).titleMedium),
     cardTheme: CardTheme(
         color: surface,
         elevation: 0,
@@ -189,157 +146,119 @@ ThemeData clientTheme(Brightness brightness, {required bool mobile}) {
             borderRadius: radius, side: BorderSide(color: border))),
     inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: mobile
-            ? surface
-            : MaterialStateColor.resolveWith((states) =>
-                states.contains(MaterialState.disabled)
-                    ? fluent.disabledSurface
-                    : surface),
-        hintStyle: mobile
-            ? null
-            : TextStyle(color: fluent.tertiary, fontSize: 14, letterSpacing: 0),
-        labelStyle: mobile
-            ? null
-            : TextStyle(color: fluent.regular, fontSize: 14, letterSpacing: 0),
-        errorStyle: mobile
-            ? null
-            : TextStyle(color: fluent.danger, fontSize: 12, letterSpacing: 0),
-        isDense: !mobile,
+        fillColor: MaterialStateColor.resolveWith((states) =>
+            states.contains(MaterialState.disabled)
+                ? fluent.disabledSurface
+                : surface),
+        hintStyle:
+            TextStyle(color: fluent.tertiary, fontSize: 14, letterSpacing: 0),
+        labelStyle:
+            TextStyle(color: fluent.regular, fontSize: 14, letterSpacing: 0),
+        errorStyle:
+            TextStyle(color: fluent.danger, fontSize: 12, letterSpacing: 0),
+        isDense: true,
         contentPadding:
-            EdgeInsets.symmetric(horizontal: 14, vertical: mobile ? 17 : 10),
+            const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(mobile ? 12 : 6),
-            borderSide:
-                BorderSide(color: mobile ? border : fluent.strokeStrong)),
+            borderRadius: BorderRadius.circular(6),
+            borderSide: BorderSide(color: fluent.strokeStrong)),
         enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(mobile ? 12 : 6),
-            borderSide:
-                BorderSide(color: mobile ? border : fluent.strokeStrong)),
-        disabledBorder: mobile
-            ? null
-            : OutlineInputBorder(
-                borderRadius: BorderRadius.circular(6),
-                borderSide: BorderSide(color: fluent.strokeStrong)),
+            borderRadius: BorderRadius.circular(6),
+            borderSide: BorderSide(color: fluent.strokeStrong)),
+        disabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(6),
+            borderSide: BorderSide(color: fluent.strokeStrong)),
         focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(mobile ? 12 : 6),
+            borderRadius: BorderRadius.circular(6),
             borderSide: BorderSide(color: accent, width: 2))),
     filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
-                animationDuration: Duration(milliseconds: mobile ? 200 : 120),
-                minimumSize: Size(64, mobile ? 48 : 32),
-                textStyle: mobile
-                    ? null
-                    : desktopTextTheme(fluent)
-                        .labelLarge
-                        ?.copyWith(fontWeight: FontWeight.w600),
+                animationDuration: const Duration(milliseconds: 120),
+                minimumSize: const Size(64, 32),
+                textStyle: desktopTextTheme(fluent)
+                    .labelLarge
+                    ?.copyWith(fontWeight: FontWeight.w600),
                 elevation: 0,
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(mobile ? 12 : 6)))
-            .copyWith(
-                foregroundColor: mobile
-                    ? null
-                    : MaterialStateProperty.resolveWith((states) =>
-                        states.contains(MaterialState.disabled)
-                            ? fluent.disabled
-                            : fluent.onAccent),
-                backgroundColor: mobile
-                    ? null
-                    : MaterialStateProperty.resolveWith(
-                        (states) => states.contains(MaterialState.disabled)
-                            ? fluent.disabledSurface
-                            : states.contains(MaterialState.pressed)
-                                ? fluent.accentPressed
-                                : states.contains(MaterialState.hovered)
-                                    ? fluent.accentHover
-                                    : fluent.accent),
-                overlayColor: mobile
-                    ? null
-                    : const MaterialStatePropertyAll(Colors.transparent))),
-    outlinedButtonTheme: OutlinedButtonThemeData(
-        style: OutlinedButton.styleFrom(
-                animationDuration: Duration(milliseconds: mobile ? 200 : 120),
-                minimumSize: Size(64, mobile ? 44 : 32),
-                foregroundColor: mobile ? null : fluent.text,
-                textStyle: mobile ? null : desktopTextTheme(fluent).labelLarge,
-                side: BorderSide(color: mobile ? border : fluent.strokeStrong),
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(mobile ? 12 : 6)))
-            .copyWith(
-                foregroundColor: mobile
-                    ? null
-                    : MaterialStateProperty.resolveWith((states) =>
-                        states.contains(MaterialState.disabled)
-                            ? fluent.disabled
-                            : fluent.text),
-                backgroundColor: mobile
-                    ? null
-                    : MaterialStateProperty.resolveWith(
-                        (states) => states.contains(MaterialState.disabled)
-                            ? fluent.disabledSurface
-                            : states.contains(MaterialState.pressed)
-                                ? fluent.pressed
-                                : states.contains(MaterialState.hovered)
-                                    ? fluent.hover
-                                    : surface),
-                side: mobile
-                    ? null
-                    : MaterialStatePropertyAll(
-                        BorderSide(color: fluent.strokeStrong)),
-                overlayColor: mobile
-                    ? null
-                    : const MaterialStatePropertyAll(Colors.transparent))),
-    textButtonTheme: TextButtonThemeData(
-        style: TextButton.styleFrom(
-                animationDuration: Duration(milliseconds: mobile ? 200 : 120),
-                textStyle: mobile ? null : desktopTextTheme(fluent).labelLarge,
                 shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(6)))
             .copyWith(
-                foregroundColor: mobile
-                    ? null
-                    : MaterialStateProperty.resolveWith((states) =>
-                        states.contains(MaterialState.disabled)
-                            ? fluent.disabled
-                            : fluent.accent),
-                overlayColor: mobile
-                    ? null
-                    : MaterialStateProperty.resolveWith((states) =>
-                        states.contains(MaterialState.pressed)
+                foregroundColor: MaterialStateProperty.resolveWith((states) =>
+                    states.contains(MaterialState.disabled)
+                        ? fluent.disabled
+                        : fluent.onAccent),
+                backgroundColor: MaterialStateProperty.resolveWith(
+                    (states) => states.contains(MaterialState.disabled)
+                        ? fluent.disabledSurface
+                        : states.contains(MaterialState.pressed)
+                            ? fluent.accentPressed
+                            : states.contains(MaterialState.hovered)
+                                ? fluent.accentHover
+                                : fluent.accent),
+                overlayColor:
+                    const MaterialStatePropertyAll(Colors.transparent))),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+        style: OutlinedButton.styleFrom(
+                animationDuration: const Duration(milliseconds: 120),
+                minimumSize: const Size(64, 32),
+                foregroundColor: fluent.text,
+                textStyle: desktopTextTheme(fluent).labelLarge,
+                side: BorderSide(color: fluent.strokeStrong),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(6)))
+            .copyWith(
+                foregroundColor: MaterialStateProperty.resolveWith((states) =>
+                    states.contains(MaterialState.disabled)
+                        ? fluent.disabled
+                        : fluent.text),
+                backgroundColor: MaterialStateProperty.resolveWith(
+                    (states) => states.contains(MaterialState.disabled)
+                        ? fluent.disabledSurface
+                        : states.contains(MaterialState.pressed)
                             ? fluent.pressed
-                            : fluent.hover))),
+                            : states.contains(MaterialState.hovered)
+                                ? fluent.hover
+                                : surface),
+                side: MaterialStatePropertyAll(
+                    BorderSide(color: fluent.strokeStrong)),
+                overlayColor:
+                    const MaterialStatePropertyAll(Colors.transparent))),
+    textButtonTheme: TextButtonThemeData(
+        style: TextButton.styleFrom(
+                animationDuration: const Duration(milliseconds: 120),
+                textStyle: desktopTextTheme(fluent).labelLarge,
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(6)))
+            .copyWith(
+                foregroundColor: MaterialStateProperty.resolveWith((states) =>
+                    states.contains(MaterialState.disabled)
+                        ? fluent.disabled
+                        : fluent.accent),
+                overlayColor: MaterialStateProperty.resolveWith((states) =>
+                    states.contains(MaterialState.pressed)
+                        ? fluent.pressed
+                        : fluent.hover))),
     dialogTheme: DialogTheme(
-        elevation: mobile ? null : 24,
-        shadowColor: mobile ? null : Colors.black.withOpacity(dark ? .52 : .18),
-        titleTextStyle: mobile
-            ? null
-            : TextStyle(
-                fontFamily: desktopFontFamily,
-                fontFamilyFallback: desktopFontFallback,
-                letterSpacing: 0,
-                fontSize: 16,
-                fontWeight: FontWeight.w600,
-                color: base.colorScheme.onSurface),
-        contentTextStyle: mobile ? null : desktopTextTheme(fluent).bodyMedium,
+        elevation: 24,
+        shadowColor: Colors.black.withOpacity(dark ? .52 : .18),
+        titleTextStyle: TextStyle(
+            fontFamily: desktopFontFamily,
+            fontFamilyFallback: desktopFontFallback,
+            letterSpacing: 0,
+            fontSize: 16,
+            fontWeight: FontWeight.w600,
+            color: base.colorScheme.onSurface),
+        contentTextStyle: desktopTextTheme(fluent).bodyMedium,
         backgroundColor: surface,
         surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(mobile ? 20 : 8),
-            side: mobile ? BorderSide.none : BorderSide(color: border))),
+            borderRadius: BorderRadius.circular(8),
+            side: BorderSide(color: border))),
     dividerTheme: DividerThemeData(
-        color: mobile ? base.dividerColor : fluent.divider,
-        thickness: 1,
-        space: 1),
+        color: fluent.divider, thickness: 1, space: 1),
     listTileTheme: ListTileThemeData(
         shape: RoundedRectangleBorder(borderRadius: radius),
-        selectedTileColor:
-            mobile ? accent.withOpacity(.08) : fluent.accentLight,
+        selectedTileColor: fluent.accentLight,
         selectedColor: accent),
-    navigationBarTheme: NavigationBarThemeData(
-        backgroundColor: surface,
-        surfaceTintColor: Colors.transparent,
-        elevation: 0,
-        height: 70,
-        indicatorColor: accent.withOpacity(.10)),
   );
 }
 
@@ -644,9 +563,6 @@ class FluentCard extends StatelessWidget {
   final EdgeInsetsGeometry? margin;
   @override
   Widget build(BuildContext context) {
-    if (ClientPlatform.isAndroid || ClientPlatform.isIOS) {
-      return Card(margin: margin, child: child);
-    }
     return Container(
         margin: margin ?? Theme.of(context).cardTheme.margin,
         decoration: BoxDecoration(

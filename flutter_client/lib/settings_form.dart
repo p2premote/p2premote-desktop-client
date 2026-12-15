@@ -53,11 +53,6 @@ class _SettingsFormState extends State<SettingsForm> {
               defaultValue: '1.14.1');
   String? saveMessage;
   bool get lanDirty => lan != savedLan || cidrs.text != savedCidrs;
-  bool get desktop =>
-      kIsWeb ||
-      ClientPlatform.isWindows ||
-      ClientPlatform.isMacOS ||
-      ClientPlatform.isLinux;
 
   @override
   void initState() {
@@ -92,21 +87,19 @@ class _SettingsFormState extends State<SettingsForm> {
           connectionPrefsLoaded = true;
         });
       }
-      Map? access;
-      if (desktop) {
-        access = await widget.bridge.value('GetWgvpnLanAccessConfig') as Map;
-        if (!ClientPlatform.isBrowserWeb) {
-          backgroundService =
-              await widget.bridge.value('GetBackgroundService') as Map;
-        }
-        final loginPreferences =
-            await widget.bridge.value('GetLoginPreferences') as Map;
-        autoStart = loginPreferences['auto_start'] == true;
+      final access =
+          await widget.bridge.value('GetWgvpnLanAccessConfig') as Map;
+      if (!ClientPlatform.isBrowserWeb) {
+        backgroundService =
+            await widget.bridge.value('GetBackgroundService') as Map;
       }
+      final loginPreferences =
+          await widget.bridge.value('GetLoginPreferences') as Map;
+      autoStart = loginPreferences['auto_start'] == true;
       if (!mounted) return;
       setState(() {
-        lan = access?['enabled'] == true;
-        cidrs.text = (access?['cidrs'] as List? ?? []).join('\n');
+        lan = access['enabled'] == true;
+        cidrs.text = (access['cidrs'] as List? ?? []).join('\n');
         savedLan = lan;
         savedCidrs = cidrs.text;
         // 读取成功后清除旧错误与重试标记。
@@ -128,32 +121,6 @@ class _SettingsFormState extends State<SettingsForm> {
         final current = await desktopWindow.invokeMethod<String>('GetVersion');
         if (mounted) setState(() => version = current?.split('+').first ?? '');
       } on MissingPluginException {/* Widget tests have no native runner. */}
-    }
-  }
-
-  Future<void> save() async {
-    if (!connectionPrefsLoaded) return;
-    setState(() {
-      loading = true;
-      error = null;
-    });
-    try {
-      await widget.bridge.command('SaveConnectionPreferences',
-          {'prefer_ipv6': ipv6, 'prefer_tcp': tcp, 'bypass_virtual_nic': bypassNic});
-      if (desktop) {
-        await widget.bridge.command('SaveWgvpnLanAccessConfig', {
-          'enabled': lan,
-          'cidrs': cidrs.text
-              .split(RegExp(r'[\s,]+'))
-              .where((item) => item.isNotEmpty)
-              .toList(),
-        });
-      }
-      if (mounted) Navigator.pop(context);
-    } catch (failure) {
-      if (mounted) setState(() => error = failure.toString());
-    } finally {
-      if (mounted) setState(() => loading = false);
     }
   }
 
@@ -244,147 +211,8 @@ class _SettingsFormState extends State<SettingsForm> {
     }
   }
 
-  Future<void> requestNotifications() async {
-    setState(() {
-      loading = true;
-      error = null;
-    });
-    try {
-      final granted =
-          await widget.bridge.value('RequestNotificationPermission');
-      if (mounted && granted != true) {
-        setState(() => error = context.tr('通知权限未开启'));
-      }
-    } catch (failure) {
-      if (mounted) setState(() => error = failure.toString());
-    } finally {
-      if (mounted) setState(() => loading = false);
-    }
-  }
-
   @override
-  Widget build(BuildContext context) {
-    if (desktop) return desktopSettings();
-    return AlertDialog(
-      title: Text(context.tr(desktop ? '设置' : '连接设置')),
-      content: SizedBox(
-          width: desktop ? 720 : 480,
-          height: desktop ? 420 : null,
-          child: settingsLayout(SingleChildScrollView(
-              child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (loading) const LinearProgressIndicator(),
-              if (error != null)
-                Column(mainAxisSize: MainAxisSize.min, children: [
-                  Text(error!,
-                      style: TextStyle(
-                          color: Theme.of(context).colorScheme.error)),
-                  // 偏好读取失败时提供显式重试按钮，与主线 NetworkSettings 对齐。
-                  if (loadFailed)
-                    TextButton(
-                        onPressed: loading ? null : load,
-                        child: Text(context.tr('重试'))),
-                ]),
-              if (ClientPlatform.isAndroid)
-                TextButton(
-                    onPressed: loading ? null : requestNotifications,
-                    child: Text(context.tr('启用连接通知'))),
-              if (!desktop || section == 1)
-                SwitchListTile(
-                    title: Text(context.tr('优先使用 IPv6')),
-                    subtitle: Text(context.tr(
-                        '优先尝试 IPv6，失败后自动回退 IPv4；连接较慢时可尝试关闭。仅由本机发起连接时生效。')),
-                    value: ipv6,
-                    onChanged: loading || !connectionPrefsLoaded
-                        ? null
-                        : (value) => setState(() => ipv6 = value)),
-              if (!desktop || section == 1)
-                SwitchListTile(
-                    title: Text(context.tr('优先使用 TCP')),
-                    subtitle: Text(context.tr(
-                        'UDP 受限或不稳定时可尝试开启，失败后自动回退 UDP。仅由本机发起连接时生效。')),
-                    value: tcp,
-                    onChanged: loading || !connectionPrefsLoaded
-                        ? null
-                        : (value) => setState(() => tcp = value)),
-              if (!desktop || section == 1)
-                SwitchListTile(
-                    title: Text(context.tr('绕过虚拟网卡')),
-                    subtitle: Text(context.tr(
-                        '忽略 Clash 等代理软件的 TUN 虚拟网卡，强制直连与打洞流量从物理网卡发出。仅对当前设备生效，主动端与被动端哪台开启了代理，就需在哪台设备上开启。')),
-                    value: bypassNic,
-                    onChanged: loading || !connectionPrefsLoaded
-                        ? null
-                        : (value) => setState(() => bypassNic = value)),
-              if (desktop) ...[
-                if (section == 0)
-                  SwitchListTile(
-                    title: Text(context.tr('开机自启动')),
-                    value: autoStart,
-                    onChanged: loading ? null : setAutoStart,
-                  ),
-                if (section == 0)
-                  TextButton(
-                      onPressed: loading
-                          ? null
-                          : () => showClientDialog<void>(
-                              context: context,
-                              builder: (_) =>
-                                  LogExportForm(bridge: widget.bridge)),
-                      child: Text(context.tr('导出日志'))),
-                if (section == 0)
-                  ListTile(
-                    title: Text(context.tr('后台服务')),
-                    subtitle: Text(context.tr(
-                        backgroundService?['running'] == true ? '运行中' : '已停止')),
-                    trailing: OutlinedButton(
-                        onPressed: loading
-                            ? null
-                            : () => setBackgroundService(
-                                backgroundService?['running'] != true),
-                        child: Text(context.tr(
-                            backgroundService?['running'] == true
-                                ? '停止并禁用'
-                                : '启用'))),
-                  ),
-                if (section == 2)
-                  TextButton(
-                      onPressed: loading
-                          ? null
-                          : () => showClientDialog<void>(
-                              context: context,
-                              builder: (_) =>
-                                  ServiceAccessForm(bridge: widget.bridge)),
-                      child: Text(context.tr('本机服务访问规则'))),
-                if (section == 1)
-                  SwitchListTile(
-                      title: Text(context.tr('开放本机局域网')),
-                      value: lan,
-                      onChanged: loading
-                          ? null
-                          : (value) => setState(() => lan = value)),
-                if (section == 1)
-                  TextField(
-                      controller: cidrs,
-                      minLines: 2,
-                      maxLines: 5,
-                      enabled: !loading,
-                      decoration: InputDecoration(
-                          labelText: context.tr('允许访问的网段'),
-                          hintText: '192.168.1.0/24')),
-              ],
-            ],
-          )))),
-      actions: [
-        TextButton(
-            onPressed: loading ? null : () => Navigator.pop(context),
-            child: Text(context.tr('关闭'))),
-        FilledButton(
-            onPressed: loading ? null : save, child: Text(context.tr('保存'))),
-      ],
-    );
-  }
+  Widget build(BuildContext context) => desktopSettings();
 
   Future<void> close() async {
     if (loading) return;
@@ -972,31 +800,5 @@ class _SettingsFormState extends State<SettingsForm> {
                     ])),
               ])),
         ));
-  }
-
-  Widget settingsLayout(Widget child) {
-    if (!desktop) return child;
-    final labels = ['偏好设置', '连接设置', '本机服务访问规则'];
-    final icons = [Icons.tune, Icons.lan_outlined, Icons.rule_outlined];
-    return Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      SizedBox(
-          width: 150,
-          child: Column(children: [
-            for (var index = 0; index < labels.length; index++)
-              Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: ListTile(
-                      dense: true,
-                      selected: section == index,
-                      leading: Icon(icons[index], size: 18),
-                      title: Text(context.tr(labels[index]),
-                          style: const TextStyle(fontSize: 12)),
-                      onTap: () => setState(() => section = index))),
-          ])),
-      const SizedBox(width: 16),
-      const VerticalDivider(),
-      const SizedBox(width: 16),
-      Expanded(child: child),
-    ]);
   }
 }

@@ -91,7 +91,7 @@ All of this traffic travels directly through the P2P tunnel without passing thro
 ## Repository Structure
 
 ```text
-flutter_client/ Flutter desktop client (Windows, macOS, Linux, Android) and Web management UI
+flutter_client/ Flutter desktop client (Windows, macOS, Linux) and Web management UI
 core/           Rust core library: authentication, devices, P2P tunnels, WireGuard, web administration
 service/ cli/ notifier/   Background service, CLI, and notification helper
 resources/      Shared runtime resources: default configuration, wintun.dll, icons, Web management assets

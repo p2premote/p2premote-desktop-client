@@ -1,6 +1,6 @@
 # p2pRemote Flutter 客户端
 
-桌面界面沿用原客户端的 Fluent 配色、功能侧栏、设备列表和详情分区，远程协助及隧道状态分别显示在独立工作区。设置使用左侧分组。Android 使用原手机端的浅蓝背景、设备卡片和“连接 / 设备 / 我的”底部导航。品牌图标复用桌面客户端资源。
+桌面界面沿用原客户端的 Fluent 配色、功能侧栏、设备列表和详情分区，远程协助及隧道状态分别显示在独立工作区。设置使用左侧分组。品牌图标复用桌面客户端资源。移动端（Android / iOS）在独立仓库 `p2premote-android-client` 中维护。
 
 Windows 的逐页对应、实时事件与启动流程见 [Windows 界面对照](../docs/flutter-windows-ui-parity.md)。Windows 使用持久 IPC 接收运行状态，设备资料每分钟刷新；后台服务断开时保留页面并显示重连提示。
 
@@ -8,9 +8,9 @@ Web 管理复用同一套 Flutter 业务页面，通过 HTTP 和 WebSocket 连�
 
 ## 开发环境
 
-Windows 7 SP1 x64 发行目标使用 Flutter 3.19.6、Dart 3.3.4 和 Rust 1.77.2。Android JNI 使用 Rust 1.94.1 和 Android NDK 27.0.12077973。Android 最低系统版本为 Android 10，支持 arm64-v8a 和 x86_64。
+Windows 7 SP1 x64 发行目标使用 Flutter 3.19.6、Dart 3.3.4 和 Rust 1.77.2。
 
-按桌面仓库的布局，在相邻目录准备 `p2premote-punch-rs` 和 `p2premote-wg-ffi`。Windows 构建需要 `resources/p2premote-wg.dll`，设置 `P2PREMOTE_WG_FFI_DIR` 指向 wg-ffi 仓库时由 core 的构建脚本生成。Android 需要从 WireGuard 仓库的 `build-android-aar.sh` 生成 `libwgmobile.aar`。
+按桌面仓库的布局，在相邻目录准备 `p2premote-punch-rs` 和 `p2premote-wg-ffi`。Windows 构建需要 `resources/p2premote-wg.dll`，设置 `P2PREMOTE_WG_FFI_DIR` 指向 wg-ffi 仓库时由 core 的构建脚本生成。
 
 ## 构建
 
@@ -35,18 +35,6 @@ Windows 图形入口为 `p2premote.exe`。服务、CLI、网络组件和 Web 管
 Windows 安装包保留独立的 `resources/p2premote-notifier.exe`。安装后启动通知代理，并为用户登录设置独立启动项；GUI 自启动关闭时仍保留通知代理。后台服务在被动隧道建立后向代理投递通知，因此无需启动 Flutter GUI 即可收到提醒。
 
 桌面启动时，对已登录账号刷新一次本机注册信息，沿用后台保存的设备身份。注册失败时，页面保留原因并提供重试。
-
-Android 构建脚本从 JNI 源码生成两个架构的打洞库和测速库，再构建 APK。
-
-```powershell
-.\build-android.ps1 -Flutter C:\sdk\flutter\bin\flutter.bat -WireGuardAar C:\deps\libwgmobile.aar
-# 正式签名包
-.\build-android.ps1 -Flutter C:\sdk\flutter\bin\flutter.bat -WireGuardAar C:\deps\libwgmobile.aar -Mode release -SigningProperties C:\keys\signing.properties
-```
-
-APK 位于 `build/app/outputs/flutter-apk`。正式签名通过 `android/signing.properties` 或 `ANDROID_KEYSTORE_PATH`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS` 和 `ANDROID_KEY_PASSWORD` 配置。正式包使用与现有 Android 客户端一致的签名，保留升级后的账号数据。
-
-当前版本为 `1.14.1+1014001`。Android 沿用 `top.p2premote.android` 和原存储键，设备列表、详情与连接状态分别呈现。隧道由 `WgvpnService` 持有，返回设备列表或关闭 Flutter 页面不会主动断开。
 
 Linux 使用 `FLUTTER=/path/to/flutter/bin/flutter bash build-linux.sh` 构建，需要 GTK 3、Ayatana AppIndicator、Rust 1.77.2、Go、Node.js 20 和 WireGuard 构建脚本所需的 musl 编译器等工具。脚本按构建机架构选择 x64 或 ARM64，产物分别位于 `build/linux/x64/release/bundle` 和 `build/linux/arm64/release/bundle`。ARM64 必须在 64 位 ARM Linux 上构建，并使用可在该环境运行的 Flutter SDK；Flutter 3.19.6 不支持从 Linux x64 交叉构建 Linux ARM64。
 
@@ -90,7 +78,7 @@ npm run build:web-admin
 
 ## 自测试
 
-Windows 测试使用 `测试环境.md` 中的 `win10-2` 虚拟机，包括 Flutter 静态分析、界面测试、Rust 桥接测试、程序运行和安装升级。本机负责构建、打包和远程调度。Android 的 JVM 测试和本机模拟器测试可继续在本机执行。
+Windows 测试使用 `测试环境.md` 中的 `win10-2` 虚拟机，包括 Flutter 静态分析、界面测试、Rust 桥接测试、程序运行和安装升级。本机负责构建、打包和远程调度。
 
 在测试环境的本目录执行 Flutter 静态分析和界面测试。在仓库根目录执行 Rust 桥接测试。
 
@@ -98,32 +86,21 @@ Windows 测试使用 `测试环境.md` 中的 `win10-2` 虚拟机，包括 Flutt
 flutter analyze
 flutter test
 cargo test -p p2premote-flutter --lib
-cd android
-gradlew :app:testDebugUnitTest
 ```
 
-运行验证包括桌面 IPC 状态读取、设备列表、连接任务、隧道内访问和断开清理，以及 Android VPN 授权、前台通知、切网和重新打开界面后的状态恢复。
+运行验证包括桌面 IPC 状态读取、设备列表、连接任务、隧道内访问和断开清理。
 
 在已安装本客户端的 Windows 测试虚拟机中，以管理员 PowerShell 执行 `integration_test/windows_native_bridge_test.ps1`，验证邀请解析、自启动切换和日志导出。脚本恢复原启动偏好、注册表启动项和服务启动方式。
 
 随后可运行 `integration_test/windows_target_upgrade_test.ps1 -NormalInstaller C:\test\windows-setup.exe -Win7Installer C:\test\win7-setup.exe`，验证两个发行目标之间的覆盖安装。脚本使用前一步生成的桥接测试程序，加载每次安装后的 DLL，检查账号、设备身份和远程桌面服务。测试结束时恢复普通 Windows 包。
 
-Android 后端的 JVM 测试覆盖 API 调用、会话保存、信令、协议兼容、网络恢复和健康帧。Linux 安装包在隔离测试系统安装后，可用 `sudo python3 integration_test/linux_package_smoke.py build/p2premote_1.14.1_amd64.deb` 验证覆盖安装。该测试会切换服务状态并写入测试配置，应在测试系统运行。
+Linux 安装包在隔离测试系统安装后，可用 `sudo python3 integration_test/linux_package_smoke.py build/p2premote_1.14.1_amd64.deb` 验证覆盖安装。该测试会切换服务状态并写入测试配置，应在测试系统运行。
 
 在隔离 Linux 测试系统运行 `desktop_backend_smoke.py` 时，可加 `--restart-service` 验证服务重启后的自动登录和设备身份保留。`linux_startup_smoke.py --library /opt/p2premote/gui/libp2premote_flutter.so` 验证图形自启动项、服务启动方式和保存的偏好是否同步，并确认关闭自启动不会停止正在运行的服务。这些测试需要 root 权限；Dart 设置页的成功和失败反馈另由组件测试覆盖。
 
 macOS 可用 `python3 integration_test/macos_native_bridge_test.py` 验证已安装应用的桥接库加载和中英文邀请解析。也可用 `--library` 指定应用包中 `Contents/MacOS/libp2premote_flutter.dylib` 的路径，WireGuard 库须位于同一应用包的 `Contents/Resources/resources/`。
 
 桌面原生通知可用 `integration_test/desktop_notification_probe.dart` 验证。执行 `flutter build windows --release --target integration_test/desktop_notification_probe.dart` 或 `flutter build linux --debug --target integration_test/desktop_notification_probe.dart`，在测试系统的图形会话运行生成的 bundle。点击 `Notify` 后关窗，再点击 Windows 通知正文或 Linux 通知中的 `p2pRemote` 按钮；窗口重新打开后应显示 `Approvals opened`。探针不访问账号或后台服务。
-
-Android 集成测试使用临时 JSON 文件传入 `P2P_TEST_IDENTIFIER` 和 `P2P_TEST_PASSWORD`，隧道测试还需传入 `P2P_TEST_PEER_DEVICE_ID`。JSON 文件放在仓库外，测试结束后删除。测试 APK 包含账号信息，测试后删除；分发 APK 必须重新运行普通 release 构建。
-
-测试账号需有可注册的设备名额。首次连接时，在模拟器中允许系统 VPN 授权。
-
-```text
-flutter test integration_test/android_backend_test.dart -d emulator-5554 --dart-define-from-file=/path/to/test-account.json
-flutter test integration_test/android_tunnel_test.dart -d emulator-5554 --dart-define-from-file=/path/to/test-account.json
-```
 
 ## 验证结果与待验证事项
 
@@ -133,17 +110,11 @@ Windows 验证使用 `win10-2`（Windows 10 LTSC，build 17763）。Flutter 分�
 
 普通 Windows 包与 Win7 目标包已在 `win10-2` 上完成双向覆盖安装。每次安装后加载对应的 Rust 桥接 DLL，账号和设备身份保持不变。安装器移除另一目标的 RustDeskTiny 服务和主程序，只保留当前目标的远程桌面组件。此项验证覆盖安装包组装和升级行为，Win7 兼容性仍需在 Win7 SP1 上验收。
 
-`win10-2` 与 Ubuntu 22.04 测试虚拟机的旧版 1.13.6 客户端已双向建连并通过健康检查。Windows 主动连接的测速结果为下载约 583 Mbps、上传约 505 Mbps。本机安卓模拟器连接 `win10-2` 的集成测试通过，覆盖 VPN 建连、隧道内 TCP 访问、双向测速和断开清理。测试结束后，Windows 活动会话为 0。
+`win10-2` 与 Ubuntu 22.04 测试虚拟机的旧版 1.13.6 客户端已双向建连并通过健康检查。Windows 主动连接的测速结果为下载约 583 Mbps、上传约 505 Mbps。
 
 Windows 主动端已通过远端 LAN 访问验证：协商并安装远端测试地址的路由，通过隧道访问 HTTP 服务，断开后释放路由。运行中的连接任务可取消，取消后无残留隧道。
 
-新版 Windows 与 Linux 后台在隧道回程流量中断 80 秒后可恢复原会话。中断期间显示网络异常，恢复流量后健康检查重新通过。Android 集成测试还覆盖关闭并重新打开 Flutter 页面：VPN 保持运行，列表顶部可进入原会话，恢复后的隧道访问和测速通过。
-
-Android 模拟器已验证蜂窝网络切换到 Wi-Fi，再切回蜂窝网络。后台自动重建隧道，健康检查恢复后测速下载约 32 Mbps、上传约 26 Mbps。系统 VPN 授权取消后，页面显示取消原因并保留连接入口；再次连接并允许授权后，隧道健康检查通过。
-
-正式签名 APK 已在模拟器验证登录、设备注册、实际隧道连接、测速，以及关闭和重新打开 Activity 后的会话恢复。release 测速下载约 49 Mbps、上传约 26 Mbps。JNI 和 gomobile 的入口及回调通过 R8 保留规则保持原名称。
-
-原生 Android 1.14.0-signing-check 使用相同签名覆盖升级到 Flutter 1.14.1 后，登录会话、设备 ID、设备 UUID 和已选对端保持不变。旧 Android 连接新版 Windows 的测速结果为下载约 50 Mbps、上传约 26 Mbps。新版 Android 连接旧版 Linux 1.13.6 后通过健康检查，测速结果为下载约 31 Mbps、上传约 26 Mbps。
+新版 Windows 与 Linux 后台在隧道回程流量中断 80 秒后可恢复原会话。中断期间显示网络异常，恢复流量后健康检查重新通过。
 
 Windows 交互会话已验证 RustDeskTiny 启动，并通过实际隧道连接 Linux 的隔离 X11 桌面。远端窗口画面可见，键盘输入的测试标记与 Linux 接收内容完全一致，`Ctrl+A` 和回车可用。测试使用独立的临时远程桌面配置，结束后断开隧道并恢复已安装的远程桌面服务。系统 RDP 在同一交互会话启动，生成的连接配置保留目标地址。
 
@@ -157,8 +128,6 @@ Linux 图形程序已在虚拟机的普通用户 X11 会话中验证启动、设
 
 macOS 14.8.9 测试虚拟机已完成 x86_64、arm64 的 Rust 桥接库、后台服务、CLI 和 WireGuard 库编译，并合并为 Universal 产物。x86_64 下的服务和 CLI 版本检查通过。桥接库按应用包目录布局加载，中英文邀请解析通过。Flutter 静态分析无问题，31 项页面测试通过。
 
-macOS 已接入系统连接请求通知和审批区定位。完整 GUI 和 PKG 构建需要完整 Xcode，当前测试环境仅有 Command Line Tools。GUI 运行、系统通知展示与点击、安装升级和 arm64 运行尚未验收。iOS 仍需接入 Packet Tunnel 扩展和原生隧道后端。
-
-Android 登录、设备注册、偏好读取和页面导航集成测试通过。Android 使用交换载荷上报的健康端口，未上报或为 0 时使用旧端口 48082。健康通道确认之前，界面显示“正在确认连接”，远端服务和测速入口保持禁用。与旧版 Linux 1.13.6 被动端互连时，健康连接超时会导致旧端销毁隧道，原会话无法恢复；被动端升级到本次后台后，中断恢复测试通过。
+macOS 已接入系统连接请求通知和审批区定位。完整 GUI 和 PKG 构建需要完整 Xcode，当前测试环境仅有 Command Line Tools。GUI 运行、系统通知展示与点击、安装升级和 arm64 运行尚未验收。
 
 不同账号之间的审批、拒绝实测按要求跳过。现有测试账号内的设备互连会自动放行。

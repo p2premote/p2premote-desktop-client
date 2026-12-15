@@ -77,7 +77,7 @@ void main() {
     await tester.binding.setSurfaceSize(const Size(1280, 900));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(MaterialApp(
-        theme: clientTheme(Brightness.light, mobile: false),
+        theme: clientTheme(Brightness.light),
         home: Scaffold(
             body: AssistanceForm(
           bridge: backend,

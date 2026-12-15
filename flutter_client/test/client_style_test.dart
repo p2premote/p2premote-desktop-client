@@ -18,8 +18,7 @@ void main() {
       (tester) async {
     for (final dark in [false, true]) {
       await tester.pumpWidget(MaterialApp(
-          theme: clientTheme(dark ? Brightness.dark : Brightness.light,
-              mobile: false),
+          theme: clientTheme(dark ? Brightness.dark : Brightness.light),
           home: Scaffold(
               body: Builder(
                   builder: (context) => Column(children: [
@@ -52,7 +51,7 @@ void main() {
       'Desktop buttons render primary secondary hover and disabled colors',
       (tester) async {
     await tester.pumpWidget(MaterialApp(
-        theme: clientTheme(Brightness.dark, mobile: false),
+        theme: clientTheme(Brightness.dark),
         home: Scaffold(
             body: Column(children: [
           FilledButton(onPressed: () {}, child: const Text('连接')),
@@ -79,7 +78,7 @@ void main() {
   testWidgets('Device actions and dialogs keep their own text styles',
       (tester) async {
     await tester.pumpWidget(MaterialApp(
-        theme: clientTheme(Brightness.dark, mobile: false),
+        theme: clientTheme(Brightness.dark),
         home: Scaffold(
             body: Column(children: [
           const ActionTile(label: '建立隧道', primary: true),
@@ -108,7 +107,7 @@ void main() {
       (tester) async {
     sidebarCollapsed.value = false;
     await tester.pumpWidget(MaterialApp(
-        theme: clientTheme(Brightness.light, mobile: false),
+        theme: clientTheme(Brightness.light),
         home: Scaffold(
             body: Row(children: [
           WorkspaceNavigation(selected: 0, onSelect: (_) {}),
