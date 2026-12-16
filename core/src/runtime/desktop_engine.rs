@@ -9,7 +9,7 @@ use std::{
 /// RustDeskTiny owns its listener and defaults to this direct-access port.
 /// A future per-device preference may override the connection target only; p2pRemote must never
 /// write the value into RustDeskTiny's configuration or manage its host lifecycle.
-pub(super) const DEFAULT_RUSTDESK_TINY_PORT: u16 = 21121;
+pub(super) const DEFAULT_RUSTDESK_TINY_PORT: u16 = 21118;
 
 #[cfg(windows)]
 const DETACHED_PROCESS: u32 = 0x00000008;
@@ -89,14 +89,14 @@ fn resolve_desktop_executable() -> Result<PathBuf> {
             .and_then(|path| path.parent().map(Path::to_path_buf))
             .ok_or_else(|| anyhow!("engine_path_resolution_failed"))?;
         let engine_dir = resources_dir.join("RustDeskTiny");
-        for executable_name in ["RustDeskTiny.exe", "RustDeskTinyLegacy.exe"] {
+        for executable_name in ["rustdesk.exe", "RustDeskTiny.exe", "RustDeskTinyLegacy.exe"] {
             let candidate = engine_dir.join(executable_name);
             if candidate.is_file() {
                 return Ok(candidate);
             }
         }
         Err(anyhow!(
-            "desktop_executable_not_found: expected RustDeskTiny.exe or RustDeskTinyLegacy.exe under {}",
+            "desktop_executable_not_found: expected rustdesk.exe, RustDeskTiny.exe, or RustDeskTinyLegacy.exe under {}",
             engine_dir.display()
         ))
     }
@@ -118,6 +118,6 @@ mod tests {
 
     #[test]
     fn default_port_matches_rustdesk_tiny_direct_access() {
-        assert_eq!(DEFAULT_RUSTDESK_TINY_PORT, 21121);
+        assert_eq!(DEFAULT_RUSTDESK_TINY_PORT, 21118);
     }
 }

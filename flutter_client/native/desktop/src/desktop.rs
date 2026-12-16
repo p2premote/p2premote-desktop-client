@@ -26,7 +26,7 @@ pub fn launch(
             session.peer_device_id == peer && session.is_active && !session.approval_pending
         })
         .ok_or_else(|| "请先连接并等待对端允许".to_owned())?;
-    let port = port.unwrap_or(21121);
+    let port = port.unwrap_or(21118);
     if port == 0 {
         return Err("远程桌面端口无效".into());
     }

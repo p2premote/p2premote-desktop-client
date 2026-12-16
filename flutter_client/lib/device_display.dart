@@ -1,4 +1,4 @@
-const rustdeskTinyDefaultPort = 21121;
+const rustdeskTinyDefaultPort = 21118;
 
 String deviceDisplayName(Map<String, dynamic> device) {
   final alias = device['device_alias']?.toString().trim() ?? '';

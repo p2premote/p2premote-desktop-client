@@ -3,8 +3,8 @@ const originalEnglish = <String, String>{
   "允许访问的服务": "Allowed services",
   "设置所有对端可访问的本机服务。": "Choose which local services peers can access.",
   "端口参考": "Port reference",
-  "常见 TCP 端口：远程桌面 3389、VNC 5900、p2pRemote 桌面 21121、隧道测速 48084。端口改过时填实际值。":
-      "Common TCP ports: RDP 3389, VNC 5900, p2pRemote desktop 21121, tunnel speed tests 48084. Use the actual port if changed.",
+  "常见 TCP 端口：远程桌面 3389、VNC 5900、p2pRemote 桌面 21118、隧道测速 48084。端口改过时填实际值。":
+      "Common TCP ports: RDP 3389, VNC 5900, p2pRemote desktop 21118, tunnel speed tests 48084. Use the actual port if changed.",
   "局域网设备的访问权限在“局域网访问”中设置。":
       "Set access to LAN devices separately under LAN access.",
   "访问模式": "Access mode",

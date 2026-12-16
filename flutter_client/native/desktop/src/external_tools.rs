@@ -217,9 +217,15 @@ pub fn load_and_sync(explicit_rustdesk_path: Option<&str>) -> Result<ExternalToo
             .iter_mut()
             .find(|t| t.id == MANAGED_RUSTDESK_TINY_ID)
         {
-            if existing.managed && existing.executable_path != tiny_path {
-                existing.executable_path = tiny_path;
-                mutated = true;
+            if existing.managed {
+                if existing.executable_path != tiny_path {
+                    existing.executable_path = tiny_path;
+                    mutated = true;
+                }
+                if existing.default_port == Some(21121) {
+                    existing.default_port = Some(21118);
+                    mutated = true;
+                }
             }
         } else {
             for tool in &mut cfg.tools {
@@ -234,7 +240,7 @@ pub fn load_and_sync(explicit_rustdesk_path: Option<&str>) -> Result<ExternalToo
                     order: 0,
                     name: "p2pRemote 桌面".to_string(),
                     executable_path: tiny_path,
-                    default_port: Some(21121),
+                    default_port: Some(21118),
                     args_template: vec!["--connect".to_string(), "{ip}:{port}".to_string()],
                     icon: ToolIcon {
                         kind: "preset".to_string(),
@@ -950,7 +956,7 @@ mod tests {
         assert_eq!(synced.tools.len(), 1);
         assert_eq!(synced.tools[0].id, MANAGED_RUSTDESK_TINY_ID);
         assert!(synced.tools[0].managed);
-        assert_eq!(synced.tools[0].default_port, Some(21121));
+        assert_eq!(synced.tools[0].default_port, Some(21118));
         assert!(cfg_path.is_file());
 
         // 2. 用户新增自定义工具 + 重命名 managed 工具后，再次同步保留用户自定义

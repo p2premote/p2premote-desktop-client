@@ -7,8 +7,8 @@
 set -u
 
 LABEL="top.p2premote.service"
-TINY_DAEMON_LABEL="com.carriez.RustDeskTiny_service"
-TINY_AGENT_LABEL="com.carriez.RustDeskTiny_server"
+TINY_DAEMON_LABEL="com.carriez.RustDesk_service"
+TINY_AGENT_LABEL="com.carriez.RustDesk_server"
 
 /usr/bin/pkill -x p2pRemote >/dev/null 2>&1 || true
 /bin/launchctl bootout "system/$LABEL" >/dev/null 2>&1 || true

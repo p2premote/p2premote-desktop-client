@@ -132,7 +132,7 @@ void main() {
     expect(isWindowsHomeEdition({'system_version': 'Windows 11 Home 23H2'}),
         isTrue);
     expect(isHeadlessDevice({'device_type': 'linux-headless'}), isTrue);
-    expect(rustdeskTinyAddress('100.64.0.2'), '100.64.0.2:21121');
+    expect(rustdeskTinyAddress('100.64.0.2'), '100.64.0.2:21118');
   });
 
   testWidgets(
@@ -274,8 +274,8 @@ void main() {
     await tester.pump();
     await tester.tap(find.widgetWithText(FilledButton, '继续连接'));
     await tester.pumpAndSettle();
-    expect(clipboardText, '100.64.9.2:21121');
-    expect(find.textContaining('地址已复制：100.64.9.2:21121'), findsOneWidget);
+    expect(clipboardText, '100.64.9.2:21118');
+    expect(find.textContaining('地址已复制：100.64.9.2:21118'), findsOneWidget);
 
     // Second tap skips headless prompt because "本次运行不再提示" was checked
     await tester.tap(find.widgetWithText(OutlinedButton, '连接 p2pRemote 桌面'));

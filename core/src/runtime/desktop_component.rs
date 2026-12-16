@@ -209,39 +209,78 @@ pub fn default_manifest() -> HashMap<String, ComponentArtifact> {
     map.insert(
         "linux-amd64-deb".to_string(),
         ComponentArtifact {
-            version: "1.5.2".to_string(),
-            filename: "RustDeskTiny-1.5.1.deb".to_string(),
-            size_bytes: 23_272_836,
-            sha256: "e9e615d4d8c3576d3ba10e41701ca98ba7ecd2d341bf8307407856526efa8e8a".to_string(),
+            version: "1.5.5".to_string(),
+            filename: "rustdesk-1.5.5-x86_64.deb".to_string(),
+            size_bytes: 25_610_132,
+            sha256: "3716e948c1be1c8c998411c250c807a8ec6490b0939bee90282d8b8105a86470".to_string(),
             urls: build_urls(
-                "rustdesktiny/1.5.2/RustDeskTiny-1.5.1.deb",
-                "https://github.com/p2premote/rustdeskTiny/releases/download/1.5.2/RustDeskTiny-1.5.1.deb",
+                "rustdesktiny/1.5.5/rustdesk-1.5.5-x86_64.deb",
+                "https://github.com/p2premote/RustDeskTiny/releases/download/1.5.5/rustdesk-1.5.5-x86_64.deb",
+            ),
+        },
+    );
+    map.insert(
+        "linux-arm64-deb".to_string(),
+        ComponentArtifact {
+            version: "1.5.5".to_string(),
+            filename: "rustdesk-1.5.5-aarch64.deb".to_string(),
+            size_bytes: 23_844_668,
+            sha256: "88a1d920112253d8e61b20e1b4995de82b9032dc1a358b1c6ede3a4d6de93b87".to_string(),
+            urls: build_urls(
+                "rustdesktiny/1.5.5/rustdesk-1.5.5-aarch64.deb",
+                "https://github.com/p2premote/RustDeskTiny/releases/download/1.5.5/rustdesk-1.5.5-aarch64.deb",
+            ),
+        },
+    );
+    map.insert(
+        "linux-amd64-rpm".to_string(),
+        ComponentArtifact {
+            version: "1.5.5".to_string(),
+            filename: "rustdesk-1.5.5-0.x86_64.rpm".to_string(),
+            size_bytes: 34_740_030,
+            sha256: "290b24bacf9097613e3664e8e8b2ed0b6226b165d22bd89328279764f86ce0e7".to_string(),
+            urls: build_urls(
+                "rustdesktiny/1.5.5/rustdesk-1.5.5-0.x86_64.rpm",
+                "https://github.com/p2premote/RustDeskTiny/releases/download/1.5.5/rustdesk-1.5.5-0.x86_64.rpm",
+            ),
+        },
+    );
+    map.insert(
+        "linux-arm64-rpm".to_string(),
+        ComponentArtifact {
+            version: "1.5.5".to_string(),
+            filename: "rustdesk-1.5.5-0.aarch64.rpm".to_string(),
+            size_bytes: 33_867_093,
+            sha256: "aae18ca5513d656c728141188b5d7964823db1b923167555f6dff742b9f0cfaf".to_string(),
+            urls: build_urls(
+                "rustdesktiny/1.5.5/rustdesk-1.5.5-0.aarch64.rpm",
+                "https://github.com/p2premote/RustDeskTiny/releases/download/1.5.5/rustdesk-1.5.5-0.aarch64.rpm",
             ),
         },
     );
     map.insert(
         "macos-x86_64".to_string(),
         ComponentArtifact {
-            version: "1.5.2".to_string(),
-            filename: "RustDeskTiny-macos-x86_64.zip".to_string(),
-            size_bytes: 34_665_868,
-            sha256: "8d7ca5d017dd502bd091621ceba93adb733da8ebe4143d41ba84ed1a73f21b56".to_string(),
+            version: "1.5.5".to_string(),
+            filename: "rustdesk-1.5.5-x86_64.dmg".to_string(),
+            size_bytes: 37_471_913,
+            sha256: "4b91030da9494772fa07d6b875d55d62b28b3e43003886f26eae395de40dec56".to_string(),
             urls: build_urls(
-                "rustdesktiny/1.5.2/RustDeskTiny-macos-x86_64.zip",
-                "https://github.com/p2premote/rustdeskTiny/releases/download/1.5.2/RustDeskTiny-macos-x86_64.zip",
+                "rustdesktiny/1.5.5/rustdesk-1.5.5-x86_64.dmg",
+                "https://github.com/p2premote/RustDeskTiny/releases/download/1.5.5/rustdesk-1.5.5-x86_64.dmg",
             ),
         },
     );
     map.insert(
         "macos-aarch64".to_string(),
         ComponentArtifact {
-            version: "1.5.2".to_string(),
-            filename: "RustDeskTiny-macos-aarch64.zip".to_string(),
-            size_bytes: 27_965_999,
-            sha256: "f761914da30ba17d63139f4b92cb77d813f77bf4a2793a8d14bcaba396384eed".to_string(),
+            version: "1.5.5".to_string(),
+            filename: "rustdesk-1.5.5-aarch64.dmg".to_string(),
+            size_bytes: 30_981_320,
+            sha256: "8af0a675778427157ff4bdb1786ecd4a08b9d3984654ed2a4cfc70a473fe56a9".to_string(),
             urls: build_urls(
-                "rustdesktiny/1.5.2/RustDeskTiny-macos-aarch64.zip",
-                "https://github.com/p2premote/rustdeskTiny/releases/download/1.5.2/RustDeskTiny-macos-aarch64.zip",
+                "rustdesktiny/1.5.5/rustdesk-1.5.5-aarch64.dmg",
+                "https://github.com/p2premote/RustDeskTiny/releases/download/1.5.5/rustdesk-1.5.5-aarch64.dmg",
             ),
         },
     );
@@ -467,7 +506,7 @@ fn check_linux_glibc_floor() -> Option<String> {
 fn probe_service_running() -> bool {
     #[cfg(windows)]
     {
-        for name in ["RustDeskTiny", "RustDeskTinyLegacy"] {
+        for name in ["RustDesk", "RustDeskTiny", "RustDeskTinyLegacy"] {
             if let Ok(output) = Command::new("sc").args(["query", name]).output() {
                 let stdout = String::from_utf8_lossy(&output.stdout);
                 if stdout.contains("RUNNING") {
@@ -480,7 +519,7 @@ fn probe_service_running() -> bool {
     #[cfg(target_os = "linux")]
     {
         Command::new("systemctl")
-            .args(["is-active", "--quiet", "rustdesktiny.service"])
+            .args(["is-active", "--quiet", "rustdesk.service"])
             .status()
             .map(|status| status.success())
             .unwrap_or(false)
@@ -488,7 +527,7 @@ fn probe_service_running() -> bool {
     #[cfg(target_os = "macos")]
     {
         Command::new("/bin/launchctl")
-            .args(["print", "system/com.carriez.RustDeskTiny_service"])
+            .args(["print", "system/com.carriez.RustDesk_service"])
             .output()
             .map(|output| output.status.success())
             .unwrap_or(false)
@@ -968,11 +1007,11 @@ fn install_platform_package(_target: &str, installer_path: &Path) -> Result<()> 
 
 #[cfg(windows)]
 fn uninstall_platform_component() -> Result<()> {
-    for service in ["RustDeskTiny", "RustDeskTinyLegacy"] {
+    for service in ["RustDesk", "RustDeskTiny", "RustDeskTinyLegacy"] {
         let _ = Command::new("sc").args(["stop", service]).output();
         let _ = Command::new("sc").args(["delete", service]).output();
     }
-    for exe in ["RustDeskTiny.exe", "RustDeskTinyLegacy.exe"] {
+    for exe in ["rustdesk.exe", "RustDeskTiny.exe", "RustDeskTinyLegacy.exe"] {
         let _ = Command::new("taskkill").args(["/F", "/IM", exe, "/T"]).output();
     }
     let install_dir = install_root_dir().join("resources").join("RustDeskTiny");
@@ -1035,10 +1074,10 @@ fn install_platform_package(target: &str, pkg_path: &Path) -> Result<()> {
             stdout.trim()
         ));
     }
-    let _ = std::fs::remove_file("/usr/bin/rustdesktiny");
-    let _ = std::os::unix::fs::symlink("/usr/share/rustdesktiny/rustdesktiny", "/usr/bin/rustdesktiny");
-    let unit_src = Path::new("/usr/share/rustdesktiny/files/systemd/rustdesk.service");
-    let unit_dst = Path::new("/lib/systemd/system/rustdesktiny.service");
+    let _ = std::fs::remove_file("/usr/bin/rustdesk");
+    let _ = std::os::unix::fs::symlink("/usr/share/rustdesk/rustdesk", "/usr/bin/rustdesk");
+    let unit_src = Path::new("/usr/share/rustdesk/files/systemd/rustdesk.service");
+    let unit_dst = Path::new("/lib/systemd/system/rustdesk.service");
     if unit_src.is_file() {
         if let Ok(content) = std::fs::read_to_string(unit_src) {
             let patched = content.replace("pkill", "/usr/bin/pkill");
@@ -1046,7 +1085,7 @@ fn install_platform_package(target: &str, pkg_path: &Path) -> Result<()> {
         }
         let _ = Command::new("systemctl").arg("daemon-reload").status();
         let _ = Command::new("systemctl")
-            .args(["enable", "--now", "rustdesktiny.service"])
+            .args(["enable", "--now", "rustdesk.service"])
             .status();
     }
     Ok(())
@@ -1070,7 +1109,7 @@ fn run_component_command(command: &mut Command, action: &str) -> Result<()> {
 fn uninstall_platform_component() -> Result<()> {
     if detect_linux_package_format() == "rpm" {
         let mut installed = None;
-        for package in ["rustdesktiny", "RustDeskTiny"] {
+        for package in ["rustdesk", "RustDesk", "rustdesktiny", "RustDeskTiny"] {
             if Command::new("rpm")
                 .args(["-q", package])
                 .output()
@@ -1099,26 +1138,49 @@ fn uninstall_platform_component() -> Result<()> {
                 "卸载 RustDeskTiny RPM 失败",
             )?;
         }
-    } else if Command::new("apt-get").arg("--version").output().is_ok() {
-        run_component_command(
-            Command::new("apt-get")
-                .env("DEBIAN_FRONTEND", "noninteractive")
-                .args(["remove", "-y", "rustdesktiny"]),
-            "卸载 RustDeskTiny DEB 失败",
-        )?;
     } else {
-        run_component_command(
-            Command::new("dpkg").args(["-r", "rustdesktiny"]),
-            "卸载 RustDeskTiny DEB 失败",
-        )?;
+        let mut installed = None;
+        for package in ["rustdesk", "rustdesktiny"] {
+            if Command::new("dpkg-query")
+                .args(["-W", "-f=${Status}", package])
+                .output()
+                .ok()
+                .is_some_and(|out| {
+                    out.status.success()
+                        && String::from_utf8_lossy(&out.stdout).contains("installed")
+                })
+            {
+                installed = Some(package);
+                break;
+            }
+        }
+        let package = installed.unwrap_or("rustdesk");
+        if Command::new("apt-get").arg("--version").output().is_ok() {
+            run_component_command(
+                Command::new("apt-get")
+                    .env("DEBIAN_FRONTEND", "noninteractive")
+                    .args(["remove", "-y", package]),
+                "卸载 RustDeskTiny DEB 失败",
+            )?;
+        } else {
+            run_component_command(
+                Command::new("dpkg").args(["-r", package]),
+                "卸载 RustDeskTiny DEB 失败",
+            )?;
+        }
     }
-    if Path::new("/lib/systemd/system/rustdesktiny.service").is_file() {
-        run_component_command(
-            Command::new("systemctl").args(["disable", "--now", "rustdesktiny.service"]),
-            "停止组件服务失败",
-        )?;
+    for service in ["rustdesk.service", "rustdesktiny.service"] {
+        let unit_path = format!("/lib/systemd/system/{service}");
+        if Path::new(&unit_path).is_file() {
+            let _ = Command::new("systemctl")
+                .args(["disable", "--now", service])
+                .output();
+        }
     }
     for path in [
+        "/lib/systemd/system/rustdesk.service",
+        "/usr/lib/systemd/system/rustdesk.service",
+        "/usr/bin/rustdesk",
         "/lib/systemd/system/rustdesktiny.service",
         "/usr/bin/rustdesktiny",
     ] {
@@ -1136,39 +1198,76 @@ fn uninstall_platform_component() -> Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-fn install_platform_package(_target: &str, zip_path: &Path) -> Result<()> {
-    let stage = install_data_dir().join("downloads").join("rustdesktiny-stage");
+fn install_platform_package(_target: &str, pkg_path: &Path) -> Result<()> {
+    let stage = install_data_dir().join("downloads").join("rustdesk-stage");
     let _ = std::fs::remove_dir_all(&stage);
-    std::fs::create_dir_all(&stage).context("创建 macOS 解压目录失败")?;
+    std::fs::create_dir_all(&stage).context("创建 macOS 暂存目录失败")?;
 
-    let unpack = Command::new("/usr/bin/ditto")
-        .args(["-x", "-k"])
-        .arg(zip_path)
-        .arg(&stage)
-        .output()
-        .context("解压 RustDeskTiny.app 失败")?;
-    if !unpack.status.success() {
+    let is_dmg = pkg_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("dmg"));
+    let mut mounted_dir: Option<PathBuf> = None;
+
+    let extracted_app = if is_dmg {
+        let mount_point = stage.join("mnt");
+        std::fs::create_dir_all(&mount_point).context("创建 DMG 挂载目录失败")?;
+        let attach = Command::new("/usr/bin/hdiutil")
+            .args(["attach", "-nobrowse", "-readonly", "-mountpoint"])
+            .arg(&mount_point)
+            .arg(pkg_path)
+            .output()
+            .context("挂载 RustDesk.dmg 失败")?;
+        if !attach.status.success() {
+            let _ = std::fs::remove_dir_all(&stage);
+            return Err(anyhow!(
+                "hdiutil 挂载失败: {}",
+                String::from_utf8_lossy(&attach.stderr).trim()
+            ));
+        }
+        mounted_dir = Some(mount_point.clone());
+        mount_point.join("RustDesk.app")
+    } else {
+        let unpack = Command::new("/usr/bin/ditto")
+            .args(["-x", "-k"])
+            .arg(pkg_path)
+            .arg(&stage)
+            .output()
+            .context("解压 RustDesk.app 失败")?;
+        if !unpack.status.success() {
+            let _ = std::fs::remove_dir_all(&stage);
+            return Err(anyhow!(
+                "ditto 解压失败: {}",
+                String::from_utf8_lossy(&unpack.stderr).trim()
+            ));
+        }
+        stage.join("RustDesk.app")
+    };
+
+    let cleanup = |mounted: &Option<PathBuf>| {
+        if let Some(dir) = mounted {
+            let _ = Command::new("/usr/bin/hdiutil")
+                .args(["detach", "-force"])
+                .arg(dir)
+                .output();
+        }
         let _ = std::fs::remove_dir_all(&stage);
-        return Err(anyhow!(
-            "ditto 解压失败: {}",
-            String::from_utf8_lossy(&unpack.stderr).trim()
-        ));
-    }
+    };
 
-    let extracted_app = stage.join("RustDeskTiny.app");
-    if !extracted_app.join("Contents/MacOS/RustDeskTiny").is_file()
+    if !extracted_app.join("Contents/MacOS/RustDesk").is_file()
         || !extracted_app.join("Contents/MacOS/service").is_file()
     {
-        let _ = std::fs::remove_dir_all(&stage);
-        return Err(anyhow!("解压后的 RustDeskTiny.app 缺少核心可执行文件"));
+        cleanup(&mounted_dir);
+        return Err(anyhow!("解压后的 RustDesk.app 缺少核心可执行文件"));
     }
 
-    let target_app = Path::new("/Applications/RustDeskTiny.app");
+    let target_app = Path::new("/Applications/RustDesk.app");
     let console = Command::new("/usr/bin/stat")
         .args(["-f", "%u", "/dev/console"])
         .output()
         .context("查询 macOS 控制台用户失败")?;
     if !console.status.success() {
+        cleanup(&mounted_dir);
         return Err(anyhow!("查询 macOS 控制台用户失败"));
     }
     let uid = String::from_utf8_lossy(&console.stdout).trim().to_string();
@@ -1177,22 +1276,25 @@ fn install_platform_package(_target: &str, zip_path: &Path) -> Result<()> {
     } else {
         None
     };
-    let mut services = vec!["system/com.carriez.RustDeskTiny_service".to_string()];
+    let mut services = vec!["system/com.carriez.RustDesk_service".to_string()];
     if let Some(uid) = &console_uid {
-        services.push(format!("gui/{uid}/com.carriez.RustDeskTiny_server"));
+        services.push(format!("gui/{uid}/com.carriez.RustDesk_server"));
     }
     for service in services {
         if Command::new("/bin/launchctl")
             .args(["print", &service])
             .output()
-            .context("查询 RustDeskTiny 服务失败")?
+            .context("查询 RustDesk 服务失败")?
             .status
             .success()
         {
-            run_component_command(
+            if let Err(err) = run_component_command(
                 Command::new("/bin/launchctl").args(["bootout", &service]),
-                "停止 RustDeskTiny 服务失败",
-            )?;
+                "停止 RustDesk 服务失败",
+            ) {
+                cleanup(&mounted_dir);
+                return Err(err);
+            }
         }
     }
     let _ = std::fs::remove_dir_all(target_app);
@@ -1200,28 +1302,28 @@ fn install_platform_package(_target: &str, zip_path: &Path) -> Result<()> {
         .arg(&extracted_app)
         .arg(target_app)
         .output()
-        .context("安装 RustDeskTiny.app 到 /Applications 失败")?;
-    let _ = std::fs::remove_dir_all(&stage);
+        .context("安装 RustDesk.app 到 /Applications 失败")?;
+    cleanup(&mounted_dir);
     if !copy.status.success() {
         return Err(anyhow!(
-            "拷贝 RustDeskTiny.app 失败: {}",
+            "拷贝 RustDesk.app 失败: {}",
             String::from_utf8_lossy(&copy.stderr).trim()
         ));
     }
     let _ = Command::new("/usr/bin/xattr")
-        .args(["-dr", "com.apple.quarantine", "/Applications/RustDeskTiny.app"])
+        .args(["-dr", "com.apple.quarantine", "/Applications/RustDesk.app"])
         .output();
 
-    let daemon_plist = "/Library/LaunchDaemons/com.carriez.RustDeskTiny_service.plist";
-    let agent_plist = "/Library/LaunchAgents/com.carriez.RustDeskTiny_server.plist";
+    let daemon_plist = "/Library/LaunchDaemons/com.carriez.RustDesk_service.plist";
+    let agent_plist = "/Library/LaunchAgents/com.carriez.RustDesk_server.plist";
     let daemon_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
     <dict>
         <key>Label</key>
-        <string>com.carriez.RustDeskTiny_service</string>
+        <string>com.carriez.RustDesk_service</string>
         <key>AssociatedBundleIdentifiers</key>
-        <string>top.p2premote.rustdesktiny</string>
+        <string>com.carriez.rustdesk</string>
         <key>KeepAlive</key>
         <true/>
         <key>ThrottleInterval</key>
@@ -1230,16 +1332,16 @@ fn install_platform_package(_target: &str, zip_path: &Path) -> Result<()> {
         <array>
             <string>/bin/sh</string>
             <string>-c</string>
-            <string>/Applications/RustDeskTiny.app/Contents/MacOS/service</string>
+            <string>/Applications/RustDesk.app/Contents/MacOS/service</string>
         </array>
         <key>RunAtLoad</key>
         <true/>
         <key>WorkingDirectory</key>
-        <string>/Applications/RustDeskTiny.app/Contents/MacOS/</string>
+        <string>/Applications/RustDesk.app/Contents/MacOS/</string>
         <key>StandardErrorPath</key>
-        <string>/var/log/rustdesktiny_service.err</string>
+        <string>/var/log/rustdesk_service.err</string>
         <key>StandardOutPath</key>
-        <string>/var/log/rustdesktiny_service.out</string>
+        <string>/var/log/rustdesk_service.out</string>
     </dict>
 </plist>
 "#;
@@ -1248,9 +1350,9 @@ fn install_platform_package(_target: &str, zip_path: &Path) -> Result<()> {
 <plist version="1.0">
     <dict>
         <key>Label</key>
-        <string>com.carriez.RustDeskTiny_server</string>
+        <string>com.carriez.RustDesk_server</string>
         <key>AssociatedBundleIdentifiers</key>
-        <string>top.p2premote.rustdesktiny</string>
+        <string>com.carriez.rustdesk</string>
         <key>LimitLoadToSessionType</key>
         <array>
             <string>LoginWindow</string>
@@ -1269,11 +1371,11 @@ fn install_platform_package(_target: &str, zip_path: &Path) -> Result<()> {
         <true/>
         <key>ProgramArguments</key>
         <array>
-            <string>/Applications/RustDeskTiny.app/Contents/MacOS/RustDeskTiny</string>
+            <string>/Applications/RustDesk.app/Contents/MacOS/RustDesk</string>
             <string>--server</string>
         </array>
         <key>WorkingDirectory</key>
-        <string>/Applications/RustDeskTiny.app/Contents/MacOS/</string>
+        <string>/Applications/RustDesk.app/Contents/MacOS/</string>
         <key>ProcessType</key>
         <string>Interactive</string>
     </dict>
@@ -1290,7 +1392,7 @@ fn install_platform_package(_target: &str, zip_path: &Path) -> Result<()> {
         "设置组件权限失败",
     )?;
     run_component_command(
-        Command::new("/bin/launchctl").args(["enable", "system/com.carriez.RustDeskTiny_service"]),
+        Command::new("/bin/launchctl").args(["enable", "system/com.carriez.RustDesk_service"]),
         "启用组件服务失败",
     )?;
     run_component_command(
@@ -1304,7 +1406,7 @@ fn install_platform_package(_target: &str, zip_path: &Path) -> Result<()> {
                 &uid,
                 "/bin/launchctl",
                 "enable",
-                &format!("gui/{uid}/com.carriez.RustDeskTiny_server"),
+                &format!("gui/{uid}/com.carriez.RustDesk_server"),
             ]),
             "启用组件用户服务失败",
         )?;
@@ -1325,31 +1427,44 @@ fn install_platform_package(_target: &str, zip_path: &Path) -> Result<()> {
 
 #[cfg(target_os = "macos")]
 fn uninstall_platform_component() -> Result<()> {
-    let _ = Command::new("/bin/launchctl")
-        .args(["bootout", "system/com.carriez.RustDeskTiny_service"])
-        .output();
+    for daemon in [
+        "system/com.carriez.RustDesk_service",
+        "system/com.carriez.RustDeskTiny_service",
+    ] {
+        let _ = Command::new("/bin/launchctl")
+            .args(["bootout", daemon])
+            .output();
+    }
     if let Ok(out) = Command::new("/usr/bin/stat")
         .args(["-f", "%u", "/dev/console"])
         .output()
     {
         let uid = String::from_utf8_lossy(&out.stdout).trim().to_string();
         if !uid.is_empty() && uid != "0" {
-            let _ = Command::new("/bin/launchctl")
-                .args([
-                    "asuser",
-                    &uid,
-                    "/bin/launchctl",
-                    "bootout",
-                    &format!("gui/{uid}/com.carriez.RustDeskTiny_server"),
-                ])
-                .output();
+            for agent in ["com.carriez.RustDesk_server", "com.carriez.RustDeskTiny_server"] {
+                let _ = Command::new("/bin/launchctl")
+                    .args([
+                        "asuser",
+                        &uid,
+                        "/bin/launchctl",
+                        "bootout",
+                        &format!("gui/{uid}/{agent}"),
+                    ])
+                    .output();
+            }
         }
     }
-    let _ = std::fs::remove_file("/Library/LaunchDaemons/com.carriez.RustDeskTiny_service.plist");
-    let _ = std::fs::remove_file("/Library/LaunchAgents/com.carriez.RustDeskTiny_server.plist");
-    let target_app = Path::new("/Applications/RustDeskTiny.app");
+    for plist in [
+        "/Library/LaunchDaemons/com.carriez.RustDesk_service.plist",
+        "/Library/LaunchAgents/com.carriez.RustDesk_server.plist",
+        "/Library/LaunchDaemons/com.carriez.RustDeskTiny_service.plist",
+        "/Library/LaunchAgents/com.carriez.RustDeskTiny_server.plist",
+    ] {
+        let _ = std::fs::remove_file(plist);
+    }
+    let target_app = Path::new("/Applications/RustDesk.app");
     if target_app.exists() {
-        std::fs::remove_dir_all(target_app).context("删除 /Applications/RustDeskTiny.app 失败")?;
+        std::fs::remove_dir_all(target_app).context("删除 /Applications/RustDesk.app 失败")?;
     }
     Ok(())
 }
@@ -1406,6 +1521,9 @@ mod tests {
             "windows-x64",
             "windows-win7-x64",
             "linux-amd64-deb",
+            "linux-arm64-deb",
+            "linux-amd64-rpm",
+            "linux-arm64-rpm",
             "macos-x86_64",
             "macos-aarch64",
         ] {

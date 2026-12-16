@@ -521,7 +521,7 @@ class _AssistanceFormState extends State<AssistanceForm> {
                       if (result?['remote_protocol'] == 'rdp') ...[
                         const SizedBox(height: 10),
                         Text(
-                            '${context.tr('如果你使用 VNC、RustDesk 等其他远程工具，可复制地址后把端口 ')}${address.split(':').last}${context.tr(' 改成对应服务端口，例如 RustDesk 直连端口为 ')}21121。',
+                            '${context.tr('如果你使用 VNC、RustDesk 等其他远程工具，可复制地址后把端口 ')}${address.split(':').last}${context.tr(' 改成对应服务端口，例如 RustDesk 直连端口为 ')}21118。',
                             style: TextStyle(
                                 fontSize: 12,
                                 height: 1.6,

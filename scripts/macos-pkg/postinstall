@@ -25,12 +25,12 @@ ROOT="/Library/Application Support/p2pRemote"
 LABEL="top.p2premote.service"
 PLIST="/Library/LaunchDaemons/top.p2premote.service.plist"
 
-TINY_APP="/Applications/RustDeskTiny.app"
-TINY_DAEMON_LABEL="com.carriez.RustDeskTiny_service"
-TINY_AGENT_LABEL="com.carriez.RustDeskTiny_server"
+TINY_APP="/Applications/RustDesk.app"
+TINY_DAEMON_LABEL="com.carriez.RustDesk_service"
+TINY_AGENT_LABEL="com.carriez.RustDesk_server"
 TINY_DAEMON_PLIST="/Library/LaunchDaemons/${TINY_DAEMON_LABEL}.plist"
 TINY_AGENT_PLIST="/Library/LaunchAgents/${TINY_AGENT_LABEL}.plist"
-TINY_PREFS_DIR="Library/Preferences/com.carriez.RustDeskTiny"
+TINY_PREFS_DIR="Library/Preferences/com.carriez.RustDesk"
 
 BUNDLE_RESOURCES="$APP/Contents/Resources/resources"
 for artifact in p2premote-service libp2premote-wg.dylib; do
@@ -74,7 +74,7 @@ chmod 700 "$ROOT/data"
 echo "postinstall: p2pRemote background service installed and started"
 
 # ---- RustDeskTiny 被控端 ----
-BUNDLED_TINY="$BUNDLE_RESOURCES/RustDeskTiny.app"
+BUNDLED_TINY="$BUNDLE_RESOURCES/RustDesk.app"
 if [[ -d "$BUNDLED_TINY" ]]; then
   # ditto 保留代码签名与元数据；先删旧拷贝保证升级幂等。
   rm -rf "$TINY_APP"
@@ -87,9 +87,9 @@ if [[ -d "$BUNDLED_TINY" ]]; then
 <plist version="1.0">
     <dict>
         <key>Label</key>
-        <string>com.carriez.RustDeskTiny_service</string>
+        <string>com.carriez.RustDesk_service</string>
         <key>AssociatedBundleIdentifiers</key>
-        <string>top.p2premote.rustdesktiny</string>
+        <string>com.carriez.rustdesk</string>
         <key>KeepAlive</key>
         <true/>
         <key>ThrottleInterval</key>
@@ -98,16 +98,16 @@ if [[ -d "$BUNDLED_TINY" ]]; then
         <array>
             <string>/bin/sh</string>
             <string>-c</string>
-            <string>/Applications/RustDeskTiny.app/Contents/MacOS/service</string>
+            <string>/Applications/RustDesk.app/Contents/MacOS/service</string>
         </array>
         <key>RunAtLoad</key>
         <true/>
         <key>WorkingDirectory</key>
-        <string>/Applications/RustDeskTiny.app/Contents/MacOS/</string>
+        <string>/Applications/RustDesk.app/Contents/MacOS/</string>
         <key>StandardErrorPath</key>
-        <string>/var/log/rustdesktiny_service.err</string>
+        <string>/var/log/rustdesk_service.err</string>
         <key>StandardOutPath</key>
-        <string>/var/log/rustdesktiny_service.out</string>
+        <string>/var/log/rustdesk_service.out</string>
     </dict>
 </plist>
 PLIST
@@ -117,9 +117,9 @@ PLIST
 <plist version="1.0">
     <dict>
         <key>Label</key>
-        <string>com.carriez.RustDeskTiny_server</string>
+        <string>com.carriez.RustDesk_server</string>
         <key>AssociatedBundleIdentifiers</key>
-        <string>top.p2premote.rustdesktiny</string>
+        <string>com.carriez.rustdesk</string>
         <key>LimitLoadToSessionType</key>
         <array>
             <string>LoginWindow</string>
@@ -138,11 +138,11 @@ PLIST
         <true/>
         <key>ProgramArguments</key>
         <array>
-            <string>/Applications/RustDeskTiny.app/Contents/MacOS/RustDeskTiny</string>
+            <string>/Applications/RustDesk.app/Contents/MacOS/RustDesk</string>
             <string>--server</string>
         </array>
         <key>WorkingDirectory</key>
-        <string>/Applications/RustDeskTiny.app/Contents/MacOS/</string>
+        <string>/Applications/RustDesk.app/Contents/MacOS/</string>
         <key>ProcessType</key>
         <string>Interactive</string>
     </dict>
@@ -159,16 +159,16 @@ PLIST
     root_prefs="/var/root/$TINY_PREFS_DIR"
     if [[ -d "$user_prefs" ]]; then
       mkdir -p "$root_prefs"
-      for config_file in RustDeskTiny.toml RustDeskTiny2.toml; do
+      for config_file in RustDesk.toml RustDesk2.toml; do
         [[ -f "$user_prefs/$config_file" ]] && cp -f "$user_prefs/$config_file" "$root_prefs/$config_file" || true
       done
     fi
   fi
 
-  # RustDeskTiny 托盘"停止服务"/卸载流程会把 stop-service 写成 'Y'，direct
-  # server（21121）随之禁用。安装/升级即代表用户要被控可用，复位为 'N'。
+  # RustDesk 托盘"停止服务"/卸载流程会把 stop-service 写成 'Y'，direct
+  # server（21118）随之禁用。安装/升级即代表用户要被控可用，复位为 'N'。
   for prefs_dir in "/Users/$CONSOLE_USER/$TINY_PREFS_DIR" "/var/root/$TINY_PREFS_DIR"; do
-    options_file="$prefs_dir/RustDeskTiny2.toml"
+    options_file="$prefs_dir/RustDesk2.toml"
     if [[ -f "$options_file" ]]; then
       sed -i '' -e "s/^stop-service *= *'Y'/stop-service = 'N'/" "$options_file" || true
     fi

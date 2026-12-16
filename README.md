@@ -56,7 +56,7 @@ For product documentation, see [docs/client-product-spec.md](docs/client-product
 | 48082 | TCP | `0.0.0.0` | Health-check port for compatibility with older clients. Listens alongside the new port |
 | 48084 | TCP | `0.0.0.0` | Built-in speed-test server (riperf3 protocol). Listens only during speed tests |
 | 41118 | UDP | The Windows userspace engine binds to `127.0.0.1` (loopback) and receives data from the outer NAT traversal tunnel. Linux kernel WireGuard uses this port as its `ListenPort` | WireGuard data-plane port, exchanged with the peer during connection setup (51820 in older versions) |
-| 21121 | TCP | — | RustDeskTiny's direct-connection listener. Remote control connects to this port on the peer's virtual IP address |
+| 21118 | TCP | — | RustDeskTiny's direct-connection listener. Remote control connects to this port on the peer's virtual IP address |
 | Dynamic | UDP | — | The outer encrypted NAT traversal tunnel and probe sockets for each round use ephemeral ports assigned by the operating system |
 
 The GUI communicates with the background service through Windows named pipes or Unix domain sockets, without using network ports.
@@ -83,7 +83,7 @@ Once the tunnel is established, the local client can initiate connections to ser
 
 - Health checks: 41119.
 - Speed tests: 48084.
-- Remote desktop: 21121.
+- Remote desktop: 21118.
 - RDP, SSH, and other TCP services exposed by the user.
 
 All of this traffic travels directly through the P2P tunnel without passing through the server.

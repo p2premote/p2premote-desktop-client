@@ -52,7 +52,7 @@ class _RemoteToolsBackend extends WidgetBackend {
             'name': 'p2pRemote 桌面',
             'executable_path':
                 '/opt/p2premote/resources/RustDeskTiny/RustDeskTiny.exe',
-            'default_port': 21121,
+            'default_port': 21118,
             'args_template': ['--connect', '{ip}:{port}'],
             'icon': {'type': 'preset', 'value': 'rustdesk-tiny'},
             'copy_address_on_launch': true,
@@ -259,7 +259,7 @@ void main() {
               'enabled': true,
               'name': 'p2pRemote 桌面',
               'executable_path': '/usr/share/rustdesktiny/rustdesktiny',
-              'default_port': 21121,
+              'default_port': 21118,
               'icon': {'type': 'preset', 'value': 'rustdesk-tiny'},
               'target_platforms': <String>[],
               'executable_exists': true,

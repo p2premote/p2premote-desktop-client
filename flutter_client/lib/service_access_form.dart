@@ -204,7 +204,7 @@ class ServiceAccessFormState extends State<ServiceAccessForm> {
                 children: [
                   Text(
                       context.tr(
-                          '常见 TCP 端口：远程桌面 3389、VNC 5900、p2pRemote 桌面 21121、隧道测速 48084。端口改过时填实际值。'),
+                          '常见 TCP 端口：远程桌面 3389、VNC 5900、p2pRemote 桌面 21118、隧道测速 48084。端口改过时填实际值。'),
                       style: Theme.of(context).textTheme.bodySmall),
                   const SizedBox(height: 6),
                   Text(context.tr('局域网设备的访问权限在“局域网访问”中设置。'),

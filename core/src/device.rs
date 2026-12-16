@@ -15,7 +15,7 @@ pub const CAPABILITY_RUSTDESK_TINY: &str = "rustdesk_tiny";
 pub const CAPABILITY_STRUCTURED_TUNNEL_STOP_REASON: &str = "structured_tunnel_stop_reason";
 
 #[cfg(target_os = "linux")]
-pub const LINUX_RUSTDESK_TINY_EXECUTABLE: &str = "/usr/share/rustdesktiny/rustdesktiny";
+pub const LINUX_RUSTDESK_TINY_EXECUTABLE: &str = "/usr/share/rustdesk/rustdesk";
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn rustdesk_tiny_executable_installed(path: &std::path::Path) -> bool {
@@ -41,7 +41,7 @@ pub fn rustdesk_tiny_executable_path() -> Option<std::path::PathBuf> {
         }
         for root in roots {
             let engine_dir = root.join("resources").join("RustDeskTiny");
-            for name in ["RustDeskTiny.exe", "RustDeskTinyLegacy.exe"] {
+            for name in ["rustdesk.exe", "RustDeskTiny.exe", "RustDeskTinyLegacy.exe"] {
                 let candidate = engine_dir.join(name);
                 if candidate.is_file() {
                     return Some(candidate);
@@ -52,19 +52,19 @@ pub fn rustdesk_tiny_executable_path() -> Option<std::path::PathBuf> {
     }
     #[cfg(target_os = "linux")]
     {
-        let path = std::path::PathBuf::from(LINUX_RUSTDESK_TINY_EXECUTABLE);
-        if rustdesk_tiny_executable_installed(&path) {
-            Some(path)
-        } else {
-            None
+        for candidate in [LINUX_RUSTDESK_TINY_EXECUTABLE, "/usr/bin/rustdesk"] {
+            let path = std::path::PathBuf::from(candidate);
+            if rustdesk_tiny_executable_installed(&path) {
+                return Some(path);
+            }
         }
+        None
     }
     #[cfg(target_os = "macos")]
     {
-        // 正式布局：按需安装与旧版 pkg postinstall 均把 RustDeskTiny.app 放在 /Applications。
-        let installed_in_applications = std::path::PathBuf::from(
-            "/Applications/RustDeskTiny.app/Contents/MacOS/RustDeskTiny",
-        );
+        // 正式布局：按需安装与 pkg postinstall 均把 RustDesk.app 放在 /Applications。
+        let installed_in_applications =
+            std::path::PathBuf::from("/Applications/RustDesk.app/Contents/MacOS/RustDesk");
         if rustdesk_tiny_executable_installed(&installed_in_applications) {
             return Some(installed_in_applications);
         }
@@ -73,7 +73,7 @@ pub fn rustdesk_tiny_executable_path() -> Option<std::path::PathBuf> {
             .and_then(|service| {
                 service
                     .parent()
-                    .map(|resources| resources.join("RustDeskTiny.app/Contents/MacOS/RustDeskTiny"))
+                    .map(|resources| resources.join("RustDesk.app/Contents/MacOS/RustDesk"))
             })
             .filter(|executable| rustdesk_tiny_executable_installed(executable))
     }
