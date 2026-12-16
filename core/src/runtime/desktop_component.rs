@@ -28,9 +28,21 @@ use tokio::io::AsyncWriteExt;
 use tracing::{info, warn};
 
 const COMPONENT_STATE_FILE: &str = "desktop-component.json";
+const REMOTE_MANIFEST_CACHE_FILE: &str = "desktop-component-manifest-cache.json";
+const REMOTE_MANIFEST_TTL: Duration = Duration::from_secs(300);
 const DOWNLOAD_PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 
 static ACTIVE_TASK: Lazy<Mutex<Option<ActiveComponentTask>>> = Lazy::new(|| Mutex::new(None));
+static REMOTE_MANIFEST: Lazy<Mutex<RemoteManifestCache>> =
+    Lazy::new(|| Mutex::new(RemoteManifestCache::default()));
+
+#[derive(Default)]
+struct RemoteManifestCache {
+    manifest: Option<ComponentManifestFile>,
+    fetched_at: Option<Instant>,
+    refreshing: bool,
+    disk_loaded: bool,
+}
 
 struct ActiveComponentTask {
     cancel: Arc<AtomicBool>,
@@ -55,7 +67,14 @@ struct InstalledComponentRecord {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 struct ComponentManifestFile {
     #[serde(default)]
+    mirrors: Vec<String>,
+    #[serde(default)]
     rustdesk_tiny: HashMap<String, ComponentArtifact>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RemoteManifestEnvelope {
+    data: Option<ComponentManifestFile>,
 }
 
 /// 检测当前 Linux 宿主机的原生包管理器格式（"deb" 或 "rpm"）。
@@ -229,7 +248,133 @@ pub fn default_manifest() -> HashMap<String, ComponentArtifact> {
     map
 }
 
-/// 加载生效的组件清单（支持通过环境变量 P2PREMOTE_COMPONENT_MANIFEST_FILE 覆盖，便于内网镜像或测试）。
+fn apply_mirrors_to_artifact(artifact: &mut ComponentArtifact, mirrors: &[String]) {
+    if mirrors.is_empty() {
+        return;
+    }
+    let mut merged = Vec::new();
+    let mut push_unique = |url: String| {
+        if !url.is_empty() && !merged.iter().any(|existing| existing == &url) {
+            merged.push(url);
+        }
+    };
+    for origin in &artifact.urls {
+        if origin.starts_with("https://github.com/") {
+            for mirror in mirrors {
+                let m = mirror.trim();
+                if m.is_empty() {
+                    continue;
+                }
+                let mirrored = if m.contains("{url}") {
+                    m.replace("{url}", origin)
+                } else {
+                    format!("{}/{}", m.trim_end_matches('/'), origin)
+                };
+                push_unique(mirrored);
+            }
+        }
+    }
+    for origin in &artifact.urls {
+        push_unique(origin.clone());
+    }
+    artifact.urls = merged;
+}
+
+fn remote_manifest_cache_path() -> PathBuf {
+    install_data_dir().join(REMOTE_MANIFEST_CACHE_FILE)
+}
+
+fn cached_remote_manifest() -> Option<ComponentManifestFile> {
+    let mut guard = REMOTE_MANIFEST.lock();
+    if !guard.disk_loaded {
+        guard.disk_loaded = true;
+        if let Ok(raw) = std::fs::read_to_string(remote_manifest_cache_path()) {
+            if let Ok(parsed) = serde_json::from_str::<ComponentManifestFile>(&raw) {
+                guard.manifest = Some(parsed);
+            }
+        }
+    }
+    guard.manifest.clone()
+}
+
+/// 从服务端拉取最新组件清单（含最新 GitHub Release 与后台配置的镜像加速站）。
+pub async fn fetch_remote_manifest(server_url: &str) -> Result<()> {
+    let endpoint = format!(
+        "{}/api/v1/client/component-manifest",
+        server_url.trim_end_matches('/')
+    );
+    let resp = crate::http::shared_client()
+        .get(&endpoint)
+        .timeout(Duration::from_secs(8))
+        .send()
+        .await
+        .with_context(|| format!("请求组件清单失败: {endpoint}"))?;
+    if !resp.status().is_success() {
+        return Err(anyhow!("组件清单接口返回异常状态码: {}", resp.status()));
+    }
+    let envelope: RemoteManifestEnvelope = resp
+        .json()
+        .await
+        .context("解析服务端组件清单 JSON 失败")?;
+    let manifest = envelope.data.unwrap_or_default();
+    if let Err(err) = atomic_write_json(&remote_manifest_cache_path(), &manifest) {
+        warn!(error = %err, "[DesktopComponent] failed to persist remote component manifest cache");
+    }
+    let mut guard = REMOTE_MANIFEST.lock();
+    guard.manifest = Some(manifest);
+    guard.fetched_at = Some(Instant::now());
+    guard.disk_loaded = true;
+    Ok(())
+}
+
+fn trigger_background_manifest_refresh(shared: &Arc<Mutex<SharedRuntimeState>>) {
+    let should_refresh = {
+        let mut guard = REMOTE_MANIFEST.lock();
+        if guard.refreshing {
+            false
+        } else if guard
+            .fetched_at
+            .is_some_and(|ts| ts.elapsed() < REMOTE_MANIFEST_TTL)
+        {
+            false
+        } else {
+            guard.refreshing = true;
+            true
+        }
+    };
+    if !should_refresh {
+        return;
+    }
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        REMOTE_MANIFEST.lock().refreshing = false;
+        return;
+    };
+    let shared_clone = Arc::clone(shared);
+    handle.spawn(async move {
+        let server_url = load_machine_config()
+            .map(|c| c.server_url)
+            .unwrap_or_default();
+        if !server_url.trim().is_empty() {
+            match fetch_remote_manifest(&server_url).await {
+                Ok(()) => {
+                    if ACTIVE_TASK.lock().is_none() {
+                        let fresh = probe_status();
+                        set_component_status(&shared_clone, fresh);
+                    }
+                }
+                Err(err) => {
+                    warn!(error = %err, "[DesktopComponent] remote manifest refresh failed; keeping cached/default manifest");
+                }
+            }
+        }
+        REMOTE_MANIFEST.lock().refreshing = false;
+    });
+}
+
+/// 加载生效的组件清单：
+/// 1. 环境变量 P2PREMOTE_COMPONENT_MANIFEST_FILE 指定的本地覆盖清单；
+/// 2. 服务端下发的最新 GitHub Release 清单（已附带后台配置的镜像加速站）；
+/// 3. 内置 default_manifest() 兜底（若服务端下发了 mirrors，也会自动用于加速兜底包）。
 pub fn resolve_artifact(target: &str) -> Option<ComponentArtifact> {
     let legacy_alias = match target {
         "linux-amd64-deb" => Some("linux-amd64"),
@@ -250,10 +395,29 @@ pub fn resolve_artifact(target: &str) -> Option<ComponentArtifact> {
             }
         }
     }
+    let remote = cached_remote_manifest();
+    if let Some(ref parsed) = remote {
+        if let Some(entry) = parsed.rustdesk_tiny.get(target) {
+            let mut artifact = entry.clone();
+            apply_mirrors_to_artifact(&mut artifact, &parsed.mirrors);
+            return Some(artifact);
+        }
+        if let Some(alias) = legacy_alias {
+            if let Some(entry) = parsed.rustdesk_tiny.get(alias) {
+                let mut artifact = entry.clone();
+                apply_mirrors_to_artifact(&mut artifact, &parsed.mirrors);
+                return Some(artifact);
+            }
+        }
+    }
     let mut manifest = default_manifest();
-    manifest
+    let mut artifact = manifest
         .remove(target)
-        .or_else(|| legacy_alias.and_then(|alias| manifest.remove(alias)))
+        .or_else(|| legacy_alias.and_then(|alias| manifest.remove(alias)))?;
+    if let Some(ref parsed) = remote {
+        apply_mirrors_to_artifact(&mut artifact, &parsed.mirrors);
+    }
+    Some(artifact)
 }
 
 fn component_record_path() -> PathBuf {
@@ -442,6 +606,7 @@ pub fn current_or_probe_status(shared: &Arc<Mutex<SharedRuntimeState>>) -> Deskt
             return existing;
         }
     }
+    trigger_background_manifest_refresh(shared);
     let fresh = probe_status();
     set_component_status(shared, fresh.clone());
     fresh
@@ -490,10 +655,22 @@ pub fn start_install(shared: &Arc<Mutex<SharedRuntimeState>>) -> Result<DesktopC
     let shared_clone = Arc::clone(shared);
     let target_name = starting.target.clone();
     tokio::spawn(async move {
+        let mut active_artifact = artifact;
+        if REMOTE_MANIFEST.lock().fetched_at.is_none() {
+            if let Ok(config) = load_machine_config() {
+                if !config.server_url.trim().is_empty()
+                    && fetch_remote_manifest(&config.server_url).await.is_ok()
+                {
+                    if let Some(updated) = resolve_artifact(&target_name) {
+                        active_artifact = updated;
+                    }
+                }
+            }
+        }
         let outcome = run_install_pipeline(
             &shared_clone,
             &target_name,
-            &artifact,
+            &active_artifact,
             &cancel,
             &can_cancel,
         )
@@ -503,7 +680,7 @@ pub fn start_install(shared: &Arc<Mutex<SharedRuntimeState>>) -> Result<DesktopC
 
         match outcome {
             Ok(()) => {
-                if let Err(err) = write_installed_record(&artifact.version, &target_name) {
+                if let Err(err) = write_installed_record(&active_artifact.version, &target_name) {
                     warn!(error = %err, "[DesktopComponent] failed to persist installed version record");
                 }
                 let mut done = probe_status();
@@ -1284,5 +1461,32 @@ mod tests {
             status.state.as_str(),
             "installed" | "not_installed" | "unsupported"
         ));
+    }
+
+    #[test]
+    fn apply_mirrors_prepends_configured_mirrors_and_preserves_origin_fallback() {
+        let origin = "https://github.com/p2premote/RustDeskTiny/releases/download/1.5.2/RustDeskTiny-install.exe";
+        let mut artifact = ComponentArtifact {
+            version: "1.5.2".to_string(),
+            filename: "RustDeskTiny-install.exe".to_string(),
+            size_bytes: 1024,
+            sha256: "a".repeat(64),
+            urls: vec![origin.to_string()],
+        };
+        let mirrors = vec![
+            "https://gh-proxy.com/".to_string(),
+            "https://ghfast.top".to_string(),
+            "https://custom.mirror/{url}".to_string(),
+        ];
+        apply_mirrors_to_artifact(&mut artifact, &mirrors);
+        assert_eq!(
+            artifact.urls,
+            vec![
+                format!("https://gh-proxy.com/{origin}"),
+                format!("https://ghfast.top/{origin}"),
+                format!("https://custom.mirror/{origin}"),
+                origin.to_string(),
+            ]
+        );
     }
 }
