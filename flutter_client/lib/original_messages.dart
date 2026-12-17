@@ -181,7 +181,7 @@ const originalEnglish = <String, String>{
       "The previous connection is still shutting down. Try again shortly.",
   "打开设置": "Open settings",
   "常规": "General",
-  "账户与产品": "Account & product",
+  "账号": "Account",
   "关于与支持": "About & support",
   "登录系统时启动 p2pRemote": "Launch p2pRemote when you sign in",
   "允许后台网络服务运行": "Allow the background network service",

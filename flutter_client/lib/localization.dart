@@ -11,6 +11,14 @@ extension ClientTranslation on BuildContext {
 }
 
 final english = {
+  '登录设备管理': 'Manage signed-in devices',
+  '当前登录': 'Current session',
+  '退出其他所有设备': 'Sign out all other devices',
+  '退出该登录并断开相关远程连接？': 'Sign out this session and disconnect its remote connections?',
+  '仅保留当前登录，退出其他所有设备并断开相关远程连接？': 'Keep only this session and disconnect all other sessions?',
+  '登录时间': 'Signed in',
+  '无法更新登录设备，请重试': 'Could not update sessions. Try again.',
+  '未命名设备': 'Unnamed device',
   ...originalEnglish,
   ...formsEnglish,
   '设置 Web 管理安全码': 'Set up Web management security code',

@@ -1731,6 +1731,8 @@ fn flutter_web_command_allowed(data: &Data) -> bool {
             | Data::TryAutoLogin
             | Data::ResumeSavedSession { .. }
             | Data::GetUserProfile
+            | Data::GetLoginSessions
+            | Data::RevokeLoginSession { .. }
             | Data::GetInviteInfo
             | Data::SaveLoginSettings { .. }
             | Data::GetSavedLogin

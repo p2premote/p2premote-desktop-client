@@ -794,6 +794,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
         next['last_error'] != null &&
         !sessionExpiredNotified) {
       sessionExpiredNotified = true;
+      Navigator.of(context).popUntil((route) => route.isFirst);
       _showSnack(
           '${context.tr('登录已失效')}：${context.tr('登录凭证已过期或失效，请重新登录。')}');
     } else if (next['logged_in'] == true) {

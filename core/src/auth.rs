@@ -78,6 +78,7 @@ fn current_locale() -> Option<String> {
 
 #[derive(Debug, Serialize)]
 struct LoginRequest<'a> {
+    device_name: String,
     identifier: &'a str,
     password: &'a str,
 }
@@ -193,6 +194,10 @@ pub async fn login(server_url: &str, identifier: &str, password: &str) -> Result
     let response = client
         .post(url)
         .json(&LoginRequest {
+            device_name: hostname::get()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
             identifier,
             password,
         })
@@ -219,6 +224,42 @@ pub async fn refresh_with_config(config: &mut MachineConfig) -> Result<AuthBundl
     apply_auth_bundle(config, &bundle);
     persist_auth_credentials(config)?;
     Ok(bundle)
+}
+
+pub async fn login_sessions(config: &mut MachineConfig) -> Result<serde_json::Value> {
+    let url = format!(
+        "{}/api/v1/auth/sessions",
+        config.server_url.trim_end_matches('/')
+    );
+    let client = shared_client();
+    let response = send_authed(config, |token| client.get(&url).bearer_auth(token)).await?;
+    let mut envelope: ApiResponse<serde_json::Value> = serde_json::from_str(&response.body)?;
+    if !response.status.is_success() || envelope.code != 0 {
+        return Err(anyhow!(
+            envelope.localized_error_message(config.locale.as_deref())
+        ));
+    }
+    Ok(envelope.data["sessions"].take())
+}
+
+pub async fn revoke_current(config: &mut MachineConfig) -> Result<()> {
+    revoke_session(config, "current").await
+}
+
+pub async fn revoke_session(config: &mut MachineConfig, id: &str) -> Result<()> {
+    if !matches!(id, "current" | "others") {
+        uuid::Uuid::parse_str(id)?;
+    }
+    let url = format!(
+        "{}/api/v1/auth/sessions/{id}/revoke",
+        config.server_url.trim_end_matches('/')
+    );
+    let client = shared_client();
+    let response = send_authed(config, |token| client.post(&url).bearer_auth(token)).await?;
+    if !response.status.is_success() {
+        return Err(anyhow!("logout failed: {}", response.status));
+    }
+    Ok(())
 }
 
 pub async fn refresh(server_url: &str, refresh_token: &str) -> Result<AuthBundle> {

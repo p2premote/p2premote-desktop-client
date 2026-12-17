@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'client_bridge.dart';
 import 'client_style.dart';
 import 'localization.dart';
+import 'login_sessions.dart';
 import 'service_access_form.dart';
 import 'published_services_form.dart';
 import 'log_export_form.dart';
@@ -516,7 +517,7 @@ class _SettingsFormState extends State<SettingsForm> {
       2: '局域网访问',
       8: '快捷服务',
       3: '安全',
-      if (widget.loggedIn) 4: '账户与产品',
+      if (widget.loggedIn) 4: '账号',
       5: '关于与支持',
       if (ClientPlatform.isBrowserWeb) 7: 'Web 管理',
     };
@@ -762,7 +763,12 @@ class _SettingsFormState extends State<SettingsForm> {
                             bridge: widget.bridge,
                             embedded: true),
                         scrollSection([
-                          heading('账户与产品'),
+                          heading('账号'),
+                          actionRow(
+                              '登录设备管理',
+                              () => showDialog<void>(
+                                  context: context,
+                                  builder: (_) => LoginSessions(bridge: widget.bridge))),
                           actionRow('邀请好友', showInvite),
                           actionRow(
                               '会员',

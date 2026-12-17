@@ -41,6 +41,8 @@ pub enum WsSendType {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", content = "payload")]
 pub enum WsMessage {
+    #[serde(rename = "session_revoked")]
+    SessionRevoked,
     #[serde(rename = "p2p_start")]
     P2PStart {
         #[serde(default)]
@@ -106,6 +108,7 @@ pub enum WsMessage {
 
 #[derive(Debug, Clone)]
 pub enum WsEvent {
+    SessionRevoked,
     Connected,
     Disconnected,
     P2PStart {
@@ -620,6 +623,10 @@ impl ServiceWsClient {
                                     }
                                 };
                                 match message {
+                                    WsMessage::SessionRevoked => {
+                                        let _ = event_tx.send(WsEvent::SessionRevoked);
+                                        break;
+                                    }
                                     WsMessage::P2PStart {
                                         source_user_id,
                                         source_username,

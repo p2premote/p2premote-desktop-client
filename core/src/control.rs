@@ -344,6 +344,8 @@ pub enum Data {
     },
     /// 获取用户资料：service 调 /auth/profile（走 send_authed 自动刷新）
     GetUserProfile,
+    GetLoginSessions,
+    RevokeLoginSession { id: String },
     /// 获取邀请信息：service 调 /auth/invite
     GetInviteInfo,
 

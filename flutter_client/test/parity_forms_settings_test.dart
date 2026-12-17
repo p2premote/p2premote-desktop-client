@@ -172,8 +172,7 @@ void main() {
     await tester.pumpWidget(MaterialApp(
         home: Scaffold(body: SettingsForm(bridge: backend, loggedIn: true))));
     await tester.pumpAndSettle();
-    await tester.tap(
-        find.widgetWithText(TextButton, 'Account & product').first);
+    await tester.tap(find.widgetWithText(TextButton, 'Account').first);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Invite a friend'));
     await tester.pumpAndSettle();

@@ -754,6 +754,12 @@ pub async fn run_service_foreground() -> Result<()> {
                                 s.last_error = None;
                             });
                         }
+                        WsEvent::SessionRevoked => {
+                            ws_client.disconnect().await;
+                            if let Err(err) = invalidate_saved_session(&shared).await {
+                                error!("Failed to clear revoked session: {}", err);
+                            }
+                        }
                         WsEvent::Disconnected => {
                             info!("[ServiceRuntime] WebSocket disconnected");
                             if ws_client.is_connected().await { continue; }
@@ -1163,9 +1169,11 @@ fn is_auth_session_error(error: &anyhow::Error) -> bool {
     .any(|needle| error.contains(needle))
 }
 
-fn invalidate_saved_session(shared: &Arc<Mutex<SharedRuntimeState>>) -> Result<()> {
+async fn invalidate_saved_session(shared: &Arc<Mutex<SharedRuntimeState>>) -> Result<()> {
+    crate::traversal::cancel_ws_sessions();
     cancel_all_active_tunnel_jobs(shared);
-    crate::config::clear_persisted_credentials()?;
+    cancel_all_wgvpn_jobs(shared).await;
+    let cleared = crate::config::clear_persisted_credentials();
     {
         let mut state = shared.lock();
         state.login_session_enabled = false;
@@ -1189,7 +1197,7 @@ fn invalidate_saved_session(shared: &Arc<Mutex<SharedRuntimeState>>) -> Result<(
             &[],
         ));
     });
-    Ok(())
+    cleared
 }
 
 async fn handle_bootstrap_error(
@@ -1204,7 +1212,7 @@ async fn handle_bootstrap_error(
 
     warn!("[ServiceRuntime] saved session is no longer valid; signing out");
     ws_client.disconnect().await;
-    match invalidate_saved_session(shared) {
+    match invalidate_saved_session(shared).await {
         Ok(()) => {}
         Err(clear_err) => error!(
             "[ServiceRuntime] failed to clear invalid saved credentials: {}",

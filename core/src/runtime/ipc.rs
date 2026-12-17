@@ -330,6 +330,8 @@ pub(super) fn data_variant(data: &Data) -> &'static str {
         Data::TryAutoLogin => "TryAutoLogin",
         Data::ResumeSavedSession { .. } => "ResumeSavedSession",
         Data::GetUserProfile => "GetUserProfile",
+        Data::GetLoginSessions => "GetLoginSessions",
+        Data::RevokeLoginSession { .. } => "RevokeLoginSession",
         Data::GetInviteInfo => "GetInviteInfo",
         Data::SaveLoginSettings { .. } => "SaveLoginSettings",
         Data::GetSavedLogin => "GetSavedLogin",
@@ -827,7 +829,7 @@ pub(super) async fn handle_data(
                 Ok(data) => Some(cmd_response_with_data(true, "ok", None, data)),
                 Err(err) if is_invalid_saved_session(&err) => {
                     warn!("[ServiceRuntime] saved auto-login session expired");
-                    match invalidate_saved_session(shared) {
+                    match invalidate_saved_session(shared).await {
                         Ok(()) => Some(cmd_response_with_data(
                             true,
                             "session expired",
@@ -852,7 +854,7 @@ pub(super) async fn handle_data(
                 Ok(data) => Some(cmd_response_with_data(true, "ok", None, data)),
                 Err(err) if is_invalid_saved_session(&err) => {
                     warn!("[ServiceRuntime] manually resumed saved session expired");
-                    match invalidate_saved_session(shared) {
+                    match invalidate_saved_session(shared).await {
                         Ok(()) => Some(cmd_response(false, "saved_session_expired", None)),
                         Err(clear_err) => Some(cmd_response(
                             false,
@@ -863,6 +865,26 @@ pub(super) async fn handle_data(
                 }
                 Err(err) => Some(cmd_response(false, &err.to_string(), None)),
             }
+        }
+        Data::GetLoginSessions => {
+            let mut config = match load_config_or_err() {
+                Ok(c) => c,
+                Err(resp) => return Some(resp),
+            };
+            Some(response_from_result(
+                crate::auth::login_sessions(&mut config).await,
+                |rows| rows,
+            ))
+        }
+        Data::RevokeLoginSession { id } => {
+            let mut config = match load_config_or_err() {
+                Ok(c) => c,
+                Err(resp) => return Some(resp),
+            };
+            Some(response_from_result(
+                crate::auth::revoke_session(&mut config, &id).await,
+                |_| serde_json::Value::Null,
+            ))
         }
         Data::GetUserProfile => {
             let mut config = match load_config_or_err() {
@@ -1326,8 +1348,14 @@ pub(super) async fn handle_data(
             }))
         }
         Data::Logout => {
+            crate::traversal::cancel_ws_sessions();
             cancel_all_active_tunnel_jobs(shared);
             cancel_all_wgvpn_jobs(shared).await;
+            if let Ok(mut config) = load_config_or_err() {
+                if !matches!(tokio::time::timeout(std::time::Duration::from_secs(4), crate::auth::revoke_current(&mut config)).await, Ok(Ok(()))) {
+                    warn!("Could not confirm server logout");
+                }
+            }
             // 登出：清除凭据（token/登录标识/设备绑定），下次启动不会自动登录。
             // "记住密码/自动登录"是登录偏好，保留——静默清除会让用户的
             // 无人值守配置在登出后失效。
