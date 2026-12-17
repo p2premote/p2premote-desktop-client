@@ -497,7 +497,7 @@ class _RemoteToolsFormState extends State<RemoteToolsForm> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(context.tr('远程控制工具'),
+                Text(context.tr('外部客户端'),
                     style: desktopHeadingStyle(context, 16)),
                 const SizedBox(height: 4),
                 Text(

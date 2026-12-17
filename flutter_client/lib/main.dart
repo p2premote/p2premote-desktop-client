@@ -1274,7 +1274,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
       final capabilities = device['capabilities'] as List? ?? [];
       if (!capabilities.contains('rustdesk_tiny')) {
         _showSnack(context.tr(
-            '对端设备尚未安装远程桌面组件，请在对端「设置 → 远程控制工具」中一键安装，或使用其他外置远程工具'));
+            '对端设备尚未安装远程桌面组件，请在对端「设置 → 外部客户端」中一键安装，或使用其他外置远程工具'));
         return;
       }
       if (!await confirmHeadlessIfNeeded(device)) return;
@@ -1337,7 +1337,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
     final capabilities = device['capabilities'] as List? ?? [];
     if (!capabilities.contains('rustdesk_tiny')) {
       _showSnack(context.tr(
-          '对端设备尚未安装远程桌面组件，请在对端「设置 → 远程控制工具」中一键安装，或使用其他外置远程工具'));
+          '对端设备尚未安装远程桌面组件，请在对端「设置 → 外部客户端」中一键安装，或使用其他外置远程工具'));
       return;
     }
     final desktopComp = status['desktop_component'];
@@ -1348,7 +1348,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
         final reason = desktopComp['unsupported_reason']?.toString().trim();
         _showSnack(reason != null && reason.isNotEmpty
             ? reason
-            : context.tr('当前平台暂不支持自动下载 RustDeskTiny，请在「设置 → 远程控制工具」中配置外置工具'));
+            : context.tr('当前平台暂不支持自动下载 RustDeskTiny，请在「设置 → 外部客户端」中配置外置工具'));
         return;
       }
       final installedNow = await showClientDialog<bool>(

@@ -511,11 +511,11 @@ class _SettingsFormState extends State<SettingsForm> {
     final groups = {
       0: '常规',
       1: '隧道选项',
+      if (!ClientPlatform.isBrowserWeb) 6: '外部客户端',
       2: '局域网访问',
       3: '安全',
       if (widget.loggedIn) 4: '账户与产品',
       5: '关于与支持',
-      if (!ClientPlatform.isBrowserWeb) 6: '远程控制工具',
       if (ClientPlatform.isBrowserWeb) 7: 'Web 管理',
     };
     return PopScope(

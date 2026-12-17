@@ -13,8 +13,8 @@ const formsEnglish = <String, String>{
   '修改后自动保存。已建立的隧道需断开重连后才会按新设置生效。':
       'Saved automatically. Reconnect any existing tunnel for changes to take effect.',
   '允许访问的局域网网段或主机': 'Allowed LAN subnets or hosts',
-  // 远程控制工具（按需下载 RustDeskTiny + 外置工具配置）。
-  '远程控制工具': 'Remote Control Tools',
+  // 外部客户端（按需下载 RustDeskTiny + 外置工具配置）。
+  '外部客户端': 'External Clients',
   '管理工具': 'Manage tools',
   '支持按需下载官方 RustDeskTiny，也可自由配置已安装的其他远程桌面或终端工具。配置保存在用户目录 external_tools.json 中。':
       'Download official RustDeskTiny on demand or configure any external remote desktop/terminal tool in external_tools.json.',
@@ -85,10 +85,10 @@ const formsEnglish = <String, String>{
   '下载并启动': 'Download & Launch',
   '首次使用需按需下载': 'On-demand download on first use',
   '请在外置工具中配置': 'Configure in External Tools',
-  '当前平台暂不支持自动下载 RustDeskTiny，请在「设置 → 远程控制工具」中配置外置工具':
-      'Automatic RustDeskTiny download is not supported on this platform. Configure an external tool in Settings → Remote Control Tools.',
-  '对端设备尚未安装远程桌面组件，请在对端「设置 → 远程控制工具」中一键安装，或使用其他外置远程工具':
-      'The remote device does not have the p2pRemote Remote Desktop (RustDeskTiny) component installed yet. Install it under Settings → Remote Control Tools on the peer, or use another external tool.',
+  '当前平台暂不支持自动下载 RustDeskTiny，请在「设置 → 外部客户端」中配置外置工具':
+      'Automatic RustDeskTiny download is not supported on this platform. Configure an external tool in Settings → External Clients.',
+  '对端设备尚未安装远程桌面组件，请在对端「设置 → 外部客户端」中一键安装，或使用其他外置远程工具':
+      'The remote device does not have the p2pRemote Remote Desktop (RustDeskTiny) component installed yet. Install it under Settings → External Clients on the peer, or use another external tool.',
   '已启动「{name}」，地址已复制：{address}':
       'Launched "{name}". Address copied: {address}',
   '已启动「{name}」': 'Launched "{name}"',
