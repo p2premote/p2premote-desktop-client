@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'widget_backend.dart';
@@ -144,13 +146,15 @@ void main() {
     await tester.pumpAndSettle();
     final desktop = find.text('p2pRemote Desktop');
     expect(desktop, findsOneWidget);
-    expect(find.text('RDP 远程桌面'), findsOneWidget);
+    expect(find.text('RDP 远程桌面'),
+        Platform.isWindows ? findsOneWidget : findsNothing);
     await tester.tap(desktop);
     await tester.pumpAndSettle();
     backend.desktopAvailable = true;
     await tester.tap(find.text('Refresh'));
     await tester.pumpAndSettle();
-    expect(find.text('RDP 远程桌面'), findsOneWidget);
+    expect(find.text('RDP 远程桌面'),
+        Platform.isWindows ? findsOneWidget : findsNothing);
     expect(desktop, findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
