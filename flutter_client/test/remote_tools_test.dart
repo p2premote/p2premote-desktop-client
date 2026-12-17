@@ -49,7 +49,7 @@ class _RemoteToolsBackend extends WidgetBackend {
             'managed': true,
             'enabled': true,
             'order': 0,
-            'name': 'p2pRemote 桌面',
+            'name': 'RustDesk',
             'executable_path':
                 '/opt/p2premote/resources/RustDeskTiny/RustDeskTiny.exe',
             'default_port': 21118,
@@ -257,7 +257,7 @@ void main() {
               'id': 'rustdesk-tiny',
               'managed': true,
               'enabled': true,
-              'name': 'p2pRemote 桌面',
+              'name': 'RustDesk',
               'executable_path': '/usr/share/rustdesktiny/rustdesktiny',
               'default_port': 21118,
               'icon': {'type': 'preset', 'value': 'rustdesk-tiny'},
@@ -306,7 +306,7 @@ void main() {
     ));
     await tester.pumpAndSettle();
 
-    expect(find.text('p2pRemote 桌面'), findsOneWidget);
+    expect(find.text('RustDesk'), findsOneWidget);
     expect(find.text('TigerVNC'), findsOneWidget);
     expect(find.text('WinOnlyTool'), findsNothing);
 
@@ -333,7 +333,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('首次点击按需下载'), findsOneWidget);
-    await tester.tap(find.text('p2pRemote 桌面'));
+    await tester.tap(find.text('RustDesk'));
     await tester.pumpAndSettle();
 
     expect(find.text('下载远程桌面组件'), findsOneWidget);
@@ -394,7 +394,7 @@ void main() {
     ));
     await tester.pumpAndSettle();
 
-    expect(find.text('连接 p2pRemote 桌面'), findsNothing);
+    expect(find.text('RustDesk'), findsNothing);
     expect(find.text('首次使用需按需下载'), findsNothing);
   });
 }

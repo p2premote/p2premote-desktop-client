@@ -246,7 +246,7 @@ pub fn load_and_sync(explicit_rustdesk_path: Option<&str>) -> Result<ExternalToo
                     managed: true,
                     enabled: true,
                     order: 0,
-                    name: "p2pRemote 桌面".to_string(),
+                    name: "RustDesk".to_string(),
                     executable_path: tiny_path,
                     default_port: Some(21118),
                     args_template: vec!["--connect".to_string(), "{ip}:{port}".to_string()],
@@ -1070,6 +1070,7 @@ mod tests {
         let synced = load_and_sync(Some(fake_tiny.to_str().unwrap())).unwrap();
         assert_eq!(synced.tools.len(), 1);
         assert_eq!(synced.tools[0].id, MANAGED_RUSTDESK_TINY_ID);
+        assert_eq!(synced.tools[0].name, "RustDesk");
         assert!(synced.tools[0].managed);
         assert_eq!(synced.tools[0].default_port, Some(21118));
         assert!(cfg_path.is_file());

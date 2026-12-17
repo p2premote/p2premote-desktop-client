@@ -16,8 +16,8 @@ const formsEnglish = <String, String>{
   // 外部客户端（按需下载 RustDeskTiny + 外置工具配置）。
   '外部客户端': 'External Clients',
   '管理工具': 'Manage tools',
-  '支持按需下载官方 RustDeskTiny，也可自由配置已安装的其他远程桌面或终端工具。配置保存在用户目录 external_tools.json 中。':
-      'Download official RustDeskTiny on demand or configure any external remote desktop/terminal tool in external_tools.json.',
+  '按需安装 RustDeskTiny，或添加其他远程桌面与终端工具。':
+      'Install RustDeskTiny on demand, or add custom remote desktop and terminal tools.',
   '内置远程桌面组件（RustDeskTiny）': 'Built-in Remote Desktop Component (RustDeskTiny)',
   '当前平台暂不支持自动下载 RustDeskTiny':
       'Automatic RustDeskTiny download is not supported on this platform',
@@ -94,7 +94,7 @@ const formsEnglish = <String, String>{
   '已启动「{name}」': 'Launched "{name}"',
   '「{name}」未能自动启动，地址已复制：{address}，请手动打开并粘贴':
       'Could not launch "{name}". Address copied: {address} — paste it manually.',
-  'p2pRemote 桌面': 'p2pRemote Desktop',
+  'RustDesk': 'RustDesk',
   '远程桌面': 'Remote Desktop',
   'VNC 远程控制': 'VNC Viewer',
   '串流 / Moonlight': 'Streaming / Moonlight',

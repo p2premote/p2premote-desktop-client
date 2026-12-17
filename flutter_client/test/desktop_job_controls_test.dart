@@ -144,7 +144,7 @@ void main() {
     final backend = SessionBackend();
     await tester.pumpWidget(ClientApp(bridge: backend));
     await tester.pumpAndSettle();
-    final desktop = find.text('p2pRemote Desktop');
+    final desktop = find.text('RustDesk');
     expect(desktop, findsOneWidget);
     expect(find.text('RDP 远程桌面'),
         Platform.isWindows ? findsOneWidget : findsNothing);

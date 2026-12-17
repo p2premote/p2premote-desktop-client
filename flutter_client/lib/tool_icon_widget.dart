@@ -13,7 +13,7 @@ Widget buildToolIcon(
 
 /// 预设图标列表（设置页图标选择器使用）。
 const toolPresetIcons = <String, String>{
-  'rustdesk-tiny': 'p2pRemote 桌面',
+  'rustdesk-tiny': 'RustDesk',
   'desktop': '远程桌面',
   'vnc': 'VNC 远程控制',
   'moonlight': '串流 / Moonlight',

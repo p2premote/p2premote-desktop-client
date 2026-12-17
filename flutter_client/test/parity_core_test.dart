@@ -267,7 +267,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('192.168.10.0/24'), findsOneWidget);
 
-    await tester.tap(find.text('p2pRemote 桌面'));
+    await tester.tap(find.text('RustDesk'));
     await tester.pumpAndSettle();
     expect(find.text('连接前请准备远程桌面服务'), findsOneWidget);
     await tester.tap(find.text('本次运行不再提示'));
@@ -278,7 +278,7 @@ void main() {
     expect(find.textContaining('地址已复制：100.64.9.2:21118'), findsOneWidget);
 
     // Second tap skips headless prompt because "本次运行不再提示" was checked
-    await tester.tap(find.text('p2pRemote 桌面'));
+    await tester.tap(find.text('RustDesk'));
     await tester.pumpAndSettle();
     expect(find.text('连接前请准备远程桌面服务'), findsNothing);
     await tester.pumpWidget(const SizedBox());

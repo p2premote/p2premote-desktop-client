@@ -349,8 +349,8 @@ const originalEnglish = <String, String>{
   "连接远程桌面": "Connect Remote Desktop",
   "通过隧道连接 Windows 远程桌面。":
       "Connect to Windows Remote Desktop through the tunnel.",
-  "连接 p2pRemote 桌面": "Connect p2pRemote desktop",
-  "通过隧道连接 p2pRemote 桌面。": "Connect to p2pRemote desktop through the tunnel.",
+  "连接 RustDesk": "Connect RustDesk",
+  "通过隧道连接 RustDesk。": "Connect to RustDesk through the tunnel.",
   "设备详情": "Device details",
   "更多设备信息": "More device information",
   "收起设备信息": "Show less",

@@ -559,7 +559,7 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
                 !hasManagedTiny &&
                 !componentUnsupportedEdition)
               SplitActionTile(
-                label: context.tr('p2pRemote 桌面'),
+                label: 'RustDesk',
                 subtitle: !componentInstalled
                     ? context
                         .tr(componentSupported ? '首次点击按需下载' : '请在外置工具中配置')
@@ -567,7 +567,7 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
                 tag: !componentInstalled
                     ? context.tr(componentSupported ? '需下载' : '需配置')
                     : null,
-                tooltip: context.tr('通过隧道连接 p2pRemote 桌面。'),
+                tooltip: context.tr('通过隧道连接 RustDesk。'),
                 icon: 'Connection',
                 primary: !showRdp && activeReady,
                 onTap: activeReady ? widget.onRemote : null,
@@ -614,10 +614,7 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
                   }
                   final broken = tool['executable_exists'] == false;
                   return SplitActionTile(
-                    label: isRustDesk &&
-                            tool['name']?.toString() == 'p2pRemote 桌面'
-                        ? context.tr('p2pRemote 桌面')
-                        : '${tool['name'] ?? ''}',
+                    label: '${tool['name'] ?? ''}',
                     subtitle: broken
                         ? context.tr('点击前往重新选择程序路径')
                         : (toolAddr.isNotEmpty
