@@ -953,6 +953,14 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
     return currentAppVersion;
   }
 
+  String _resolveUpdateDownloadUrl(Map? info) {
+    final url = info?['download_url']?.toString().trim() ?? '';
+    if (url.startsWith('http://') || url.startsWith('https://')) {
+      return url;
+    }
+    return 'https://www.p2premote.top/#download';
+  }
+
   Future<bool> checkForUpdates({bool beforeLogin = false}) async {
     try {
       final version = await resolveCurrentAppVersion();
@@ -965,7 +973,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
         _syncGlobalOverlay();
         if (beforeLogin) {
           _showSnack(context.tr('当前版本过低，无法登录，请升级客户端'));
-          unawaited(openExternal('https://www.p2premote.top/#download'));
+          unawaited(openExternal(_resolveUpdateDownloadUrl(result)));
         }
         return false;
       }
@@ -998,7 +1006,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                   ],
                 ));
         if (go == true && mounted) {
-          unawaited(openExternal('https://www.p2premote.top/#download'));
+          unawaited(openExternal(_resolveUpdateDownloadUrl(result)));
         }
       }
       return true;
@@ -1999,7 +2007,8 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                                                     overlayContext.tr('退出程序'))),
                                           FilledButton(
                                               onPressed: () => openExternal(
-                                                  'https://www.p2premote.top/#download'),
+                                                  _resolveUpdateDownloadUrl(
+                                                      info)),
                                               child: Text(overlayContext
                                                   .tr('前往官网下载'))),
                                         ])),

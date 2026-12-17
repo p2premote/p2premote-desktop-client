@@ -367,8 +367,15 @@ class _SettingsFormState extends State<SettingsForm> {
                         child: Text(context.tr('关闭'))),
                     if (value['has_update'] == true)
                       FilledButton(
-                          onPressed: () =>
-                              external('https://www.p2premote.top/#download'),
+                          onPressed: () {
+                            final rawUrl =
+                                value['download_url']?.toString().trim() ?? '';
+                            final downloadUrl = (rawUrl.startsWith('http://') ||
+                                    rawUrl.startsWith('https://'))
+                                ? rawUrl
+                                : 'https://www.p2premote.top/#download';
+                            external(downloadUrl);
+                          },
                           child: Text(context.tr('下载新版本')))
                   ]));
     } catch (failure) {

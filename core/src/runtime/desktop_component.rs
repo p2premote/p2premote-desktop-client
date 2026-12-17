@@ -1592,7 +1592,7 @@ mod tests {
             urls: vec![origin.to_string()],
         };
         let mirrors = vec![
-            "https://gh-proxy.com/".to_string(),
+            "https://gh-proxy.org/".to_string(),
             "https://ghfast.top".to_string(),
             "https://custom.mirror/{url}".to_string(),
         ];
@@ -1600,7 +1600,7 @@ mod tests {
         assert_eq!(
             artifact.urls,
             vec![
-                format!("https://gh-proxy.com/{origin}"),
+                format!("https://gh-proxy.org/{origin}"),
                 format!("https://ghfast.top/{origin}"),
                 format!("https://custom.mirror/{origin}"),
                 origin.to_string(),

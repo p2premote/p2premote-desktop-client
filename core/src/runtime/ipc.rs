@@ -797,6 +797,7 @@ pub(super) async fn handle_data(
                             "current": current_version,
                             "latest": data.latest_version,
                             "min_supported": data.min_supported_version,
+                            "download_url": data.download_url,
                             "release_notes": data.release_notes,
                             "error": null,
                         }),

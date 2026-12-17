@@ -5,6 +5,8 @@ pub struct VersionPolicyData {
     pub latest_version: String,
     pub min_supported_version: String,
     #[serde(default)]
+    pub download_url: String,
+    #[serde(default)]
     pub release_notes: String,
 }
 
@@ -222,6 +224,7 @@ mod tests {
         let mut policy = VersionPolicyData {
             latest_version: "2.0.0".to_string(),
             min_supported_version: "1.5.0".to_string(),
+            download_url: String::new(),
             release_notes: String::new(),
         };
         assert_eq!(evaluate_version_policy("1.4.0", &policy).mode, "force");
