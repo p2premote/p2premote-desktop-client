@@ -167,6 +167,25 @@ pub(super) async fn handle_p2p_notify(
             };
             let use_ws_signal = signal_selection.as_ref().map(|s| s.selected.as_str())
                 == Some(p2premote_punch::easyp2p::signal::WS_TRANSPORT);
+            if !use_ws_signal || traversal_negotiation.is_none() {
+                send_p2p_attempt_message(
+                    ws_client,
+                    connection_id,
+                    source_device_id,
+                    access_grant,
+                    P2PAttemptMessage::AttemptFailed {
+                        protocol_version: 1,
+                        attempt_id,
+                        stage: "signal_negotiation".into(),
+                        error: P2PAttemptErrorPayload::new(
+                            ErrorCode::SignalTransportSelectPeerUpgradeRequired.as_str(),
+                            "peer_upgrade_required",
+                        ),
+                    },
+                )
+                .await?;
+                return Ok(());
+            }
             info!(
                 "[ServiceRuntime] passive attempt start: source_device_id={}, attempt={}/{}, attempt_id={}, source_user_id={}, source_username_present={}, source_email_present={}",
                 source_device_id,
@@ -360,6 +379,12 @@ pub(super) async fn handle_p2p_notify(
                 drop(state);
             }
             if let Some(negotiation) = &traversal_negotiation {
+                let local_device_id = config.device_id.ok_or_else(|| {
+                    coded(
+                        ErrorCode::RuntimeDeviceNotRegistered,
+                        "missing_signal_device_id",
+                    )
+                })?;
                 crate::traversal::register_with_signal(
                     punch_token.clone(),
                     attempt_id.clone(),
@@ -369,15 +394,7 @@ pub(super) async fn handle_p2p_notify(
                     ws_client.clone(),
                     false,
                     negotiation.clone(),
-                    if use_ws_signal {
-                        Some(
-                            config
-                                .device_id
-                                .ok_or_else(|| anyhow!("missing_signal_device_id"))?,
-                        )
-                    } else {
-                        None
-                    },
+                    Some(local_device_id),
                 )?;
             }
             let start_result = start_wgvpn_job(
@@ -711,64 +728,114 @@ mod tests {
     }
 
     fn ready() -> serde_json::Value {
-        serde_json::json!({"type":"attempt_ready","protocol_version":1,
-            "attempt_id":"handler-test-ready","stage":"ready","rdp_enabled":false,"rdp_port":3390})
+        serde_json::json!({
+            "type": "attempt_ready",
+            "protocol_version": 1,
+            "error_contract_version": crate::error::CONTRACT_VERSION,
+            "attempt_id": "handler-test-ready",
+            "stage": "ready",
+            "rdp_enabled": false,
+            "rdp_port": 3390
+        })
     }
 
     #[tokio::test]
-    async fn legacy_and_current_ready_reach_actual_waiter_without_native_or_network() {
-        for version in [None, Some(0), Some(1)] {
-            for approval in [false, true] {
-                let shared = state();
-                let (tx, mut rx) = mpsc::unbounded_channel();
-                shared.lock().p2p_attempt_waiters.insert("handler-test-ready".into(), tx);
-                let mut wire = ready();
-                wire["approval_required"] = approval.into();
-                if let Some(version) = version { wire["error_contract_version"] = version.into(); }
-                dispatch(&shared, wire).await.unwrap();
-                match rx.try_recv().unwrap() {
-                    P2PAttemptEvent::Ready { rdp_port, approval_required, traversal_negotiation, signal_transport } => {
-                        assert_eq!(rdp_port, 3390);
-                        assert_eq!(approval_required, approval);
-                        assert!(traversal_negotiation.is_none());
-                        assert!(signal_transport.is_none());
-                    }
-                    event => panic!("unexpected {event:?}"),
-                }
-                assert!(rx.try_recv().is_err());
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn unsupported_ready_fails_waiter_with_upgrade_code() {
-        let shared = state();
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        shared.lock().p2p_attempt_waiters.insert("handler-test-ready".into(), tx);
-        let mut wire = ready();
-        wire["error_contract_version"] = 2.into();
-        dispatch(&shared, wire).await.unwrap();
-        match rx.try_recv().unwrap() {
-            P2PAttemptEvent::Failed { error_code, message } => {
-                assert_eq!(error_code, "connection.compatibility.client_upgrade_required");
-                assert!(!message.is_empty());
-            }
-            event => panic!("unexpected {event:?}"),
-        }
-        assert!(rx.try_recv().is_err());
-    }
-
-    #[tokio::test]
-    async fn transitional_start_reaches_traversal_validation_before_any_side_effect() {
-        for version in [None, Some(0), Some(1)] {
+    async fn current_ready_reaches_actual_waiter_without_native_or_network() {
+        for approval in [false, true] {
             let shared = state();
-            let mut wire = serde_json::json!({"type":"attempt_start","protocol_version":1,
-                "client_job_id":"j","attempt_id":"invalid-traversal-handler-test",
-                "attempt":1,"max_attempts":3,"punch_token":"synthetic-token",
-                "traversal_negotiation":{"version":1,"preferences":{}}});
-            if let Some(version) = version { wire["error_contract_version"] = version.into(); }
-            let error = dispatch(&shared, wire).await.unwrap_err();
-            assert_eq!(code_of(&error), ErrorCode::TraversalCapabilityExchangeInvalidPayload);
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            shared.lock().p2p_attempt_waiters.insert("handler-test-ready".into(), tx);
+            let mut wire = ready();
+            wire["approval_required"] = approval.into();
+            dispatch(&shared, wire).await.unwrap();
+            match rx.try_recv().unwrap() {
+                P2PAttemptEvent::Ready { rdp_port, approval_required, traversal_negotiation, signal_transport } => {
+                    assert_eq!(rdp_port, 3390);
+                    assert_eq!(approval_required, approval);
+                    assert!(traversal_negotiation.is_none());
+                    assert!(signal_transport.is_none());
+                }
+                event => panic!("unexpected {event:?}"),
+            }
+            assert!(rx.try_recv().is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn missing_and_unsupported_ready_fail_waiter_with_upgrade_code() {
+        for version in [None, Some(0), Some(2)] {
+            let shared = state();
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            shared.lock().p2p_attempt_waiters.insert("handler-test-ready".into(), tx);
+            let mut wire = ready();
+            match version {
+                Some(version) => wire["error_contract_version"] = version.into(),
+                None => {
+                    wire.as_object_mut().unwrap().remove("error_contract_version");
+                }
+            }
+            dispatch(&shared, wire).await.unwrap();
+            match rx.try_recv().unwrap() {
+                P2PAttemptEvent::Failed { error_code, message } => {
+                    assert_eq!(error_code, "connection.compatibility.client_upgrade_required");
+                    assert!(!message.is_empty());
+                }
+                event => panic!("unexpected {event:?}"),
+            }
+            assert!(rx.try_recv().is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn current_start_reaches_traversal_validation_before_any_side_effect() {
+        let shared = state();
+        let wire = serde_json::json!({
+            "type": "attempt_start",
+            "protocol_version": 1,
+            "error_contract_version": crate::error::CONTRACT_VERSION,
+            "client_job_id": "j",
+            "attempt_id": "invalid-traversal-handler-test",
+            "attempt": 1,
+            "max_attempts": 3,
+            "punch_token": "synthetic-token",
+            "traversal_negotiation": {"version": 1, "preferences": {}}
+        });
+        let error = dispatch(&shared, wire).await.unwrap_err();
+        assert_eq!(code_of(&error), ErrorCode::TraversalCapabilityExchangeInvalidPayload);
+        let state = shared.lock();
+        assert!(state.passive_p2p_attempts.is_empty());
+        assert!(state.wgvpn_job_cancels.is_empty());
+        assert!(state.pending_inbound_approval.is_none());
+    }
+
+    #[tokio::test]
+    async fn missing_contract_or_mqtt_only_start_is_rejected_without_side_effect() {
+        for wire in [
+            serde_json::json!({
+                "type": "attempt_start",
+                "protocol_version": 1,
+                "client_job_id": "j",
+                "attempt_id": "legacy-no-contract",
+                "attempt": 1,
+                "max_attempts": 3,
+                "punch_token": "synthetic-token"
+            }),
+            serde_json::json!({
+                "type": "attempt_start",
+                "protocol_version": 1,
+                "error_contract_version": crate::error::CONTRACT_VERSION,
+                "client_job_id": "j",
+                "attempt_id": "legacy-mqtt-only",
+                "attempt": 1,
+                "max_attempts": 3,
+                "punch_token": "synthetic-token",
+                "traversal_negotiation": {"version": 2, "preferences": {"prefer_ipv6": true, "prefer_tcp": false}},
+                "signal_transport": {"version": 1, "supported": ["mqtt-legacy"]}
+            }),
+        ] {
+            let shared = state();
+            // 未连 WS 时发送 AttemptFailed 会返回信令发送错误，但绝不写入被动任务或触发 native。
+            let _ = dispatch(&shared, wire).await;
             let state = shared.lock();
             assert!(state.passive_p2p_attempts.is_empty());
             assert!(state.wgvpn_job_cancels.is_empty());

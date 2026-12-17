@@ -4,8 +4,8 @@ pub use p2premote_punch::error::{AppError, ErrorCode};
 pub const CONTRACT_VERSION: u8 = p2premote_punch::error_codes::ERROR_CONTRACT_VERSION;
 
 pub fn require_contract(version: u8) -> anyhow::Result<()> {
-    // 1.14 is transitional: absent declarations decode as zero for legacy peers.
-    if version != 0 && version != CONTRACT_VERSION {
+    // 1.15 起要求对端显式声明当前错误契约版本，拒绝缺失或旧版本连接。
+    if version != CONTRACT_VERSION {
         return Err(coded(
             ErrorCode::ConnectionCompatibilityClientUpgradeRequired,
             "peer error contract is unsupported; upgrade required",
@@ -77,10 +77,10 @@ pub fn deserialize_code<'de, D: serde::Deserializer<'de>>(
 mod tests {
     use super::*;
     #[test]
-    fn transitional_contract_checks_every_wire_version() {
+    fn contract_requires_current_wire_version() {
         for version in 0..=u8::MAX {
             let result = require_contract(version);
-            if version == 0 || version == CONTRACT_VERSION {
+            if version == CONTRACT_VERSION {
                 assert!(result.is_ok(), "version {version}");
             } else {
                 assert_eq!(code_of(&result.unwrap_err()), ErrorCode::ConnectionCompatibilityClientUpgradeRequired);

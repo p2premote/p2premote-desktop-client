@@ -7,7 +7,7 @@
 #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 use p2premote_punch as _;
 
-use crate::error::AppError;
+use crate::error::{coded, AppError, ErrorCode};
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 #[cfg(not(target_os = "linux"))]
@@ -618,14 +618,17 @@ pub async fn start_udp_tunnel_native_with_signal(
     request: &UdpTunnelRequest,
     call: Option<std::sync::Arc<p2premote_punch::easyp2p::signal::SignalCall>>,
 ) -> Result<UdpTunnelResult> {
+    let Some(call) = call else {
+        return Err(coded(
+            ErrorCode::SignalReceiveContextMismatch,
+            "missing ws signal context for udp tunnel",
+        ));
+    };
     let budget = Duration::from_secs(request.timeout_secs.saturating_add(10));
-    let result = match call {
-        Some(call) => {
-            p2premote_punch::api::start_udp_tunnel_with_signal(request.into(), budget, call).await
-        }
-        None => p2premote_punch::api::start_udp_tunnel(request.into(), budget).await,
-    }
-    .map_err(|failure| {
+    let result =
+        p2premote_punch::api::start_udp_tunnel_with_signal(request.into(), budget, call)
+            .await
+            .map_err(|failure| {
         let mut result = failure.tunnel_result.unwrap_or_default();
         result.error_code = failure.error.code().as_str().to_owned();
         result.error = failure.error.to_string();
@@ -847,6 +850,12 @@ pub async fn exchange_payload_native_with_signal(
     if timeout.is_zero() {
         return Err(anyhow!("exchange timeout must be greater than zero"));
     }
+    let Some(call) = call else {
+        return Err(coded(
+            ErrorCode::SignalReceiveContextMismatch,
+            "missing ws signal context for payload exchange",
+        ));
+    };
     let request = p2premote_punch::ExchangeInput {
         token: token.to_string(),
         exmode: mode.as_int(),
@@ -854,11 +863,9 @@ pub async fn exchange_payload_native_with_signal(
         role_hint: String::new(),
         timeout_secs: timeout.as_secs().min(i32::MAX as u64) as i32,
     };
-    let result = match call {
-        Some(call) => p2premote_punch::api::exchange_with_signal(request, timeout, call).await,
-        None => p2premote_punch::api::exchange(request, timeout).await,
-    }
-    .map_err(|error| anyhow!(error))?;
+    let result = p2premote_punch::api::exchange_with_signal(request, timeout, call)
+        .await
+        .map_err(|error| anyhow!(error))?;
     if !result.ok {
         let error = if result.error.is_empty() {
             "exchange failed".to_string()
@@ -897,5 +904,28 @@ mod tests {
     #[test]
     fn statically_linked_punch_library_needs_no_runtime_file() {
         validate_punch_library_available(Path::new("missing-libp2premote-punch.a")).unwrap();
+    }
+
+    #[tokio::test]
+    async fn native_entry_without_ws_signal_context_is_rejected() {
+        let req = UdpTunnelRequest::wgvpn("tok", "active", 51820);
+        let tunnel_err = start_udp_tunnel_native(&req).await.unwrap_err();
+        assert_eq!(
+            crate::error::code_of(&tunnel_err),
+            ErrorCode::SignalReceiveContextMismatch
+        );
+
+        let exchange_err = exchange_payload_native(
+            "tok",
+            ExchangeMode::Mutual,
+            "payload",
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            crate::error::code_of(&exchange_err),
+            ErrorCode::SignalReceiveContextMismatch
+        );
     }
 }

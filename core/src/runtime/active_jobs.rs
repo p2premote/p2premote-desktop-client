@@ -911,41 +911,48 @@ pub(super) async fn start_wgvpn_active_with_notify(
 
     let use_ws_signal = signal_offer
         .validate_selection(signal_transport.as_ref(), traversal_negotiation.is_some())
-        .map_err(|e| anyhow!(e.to_string()))?;
-    if let Some(negotiation) = traversal_negotiation {
-        negotiation.validate()?;
-        if negotiation.preferences
-            != (crate::traversal_policy::Preferences {
-                prefer_ipv6: config.prefer_ipv6,
-                prefer_tcp: config.prefer_tcp,
-            })
-        {
-            return Err(coded(
-                ErrorCode::TraversalPlanNegotiationMismatch,
-                "traversal_preference_mismatch",
-            ));
-        }
-        crate::traversal::register_with_signal(
-            punch_token.clone(),
-            attempt_id.clone(),
-            opened.connection_id.clone(),
-            peer_device_id,
-            opened.access_grant.clone(),
-            ws_client.clone(),
-            true,
-            negotiation,
-            if use_ws_signal {
-                Some(config.device_id.ok_or_else(|| {
-                    coded(
-                        ErrorCode::RuntimeDeviceNotRegistered,
-                        "missing_signal_device_id",
-                    )
-                })?)
-            } else {
-                None
-            },
-        )?;
+        .map_err(anyhow::Error::new)?;
+    if !use_ws_signal {
+        return Err(coded(
+            ErrorCode::SignalTransportSelectPeerUpgradeRequired,
+            "peer_upgrade_required",
+        ));
     }
+    let Some(negotiation) = traversal_negotiation else {
+        return Err(coded(
+            ErrorCode::SignalTransportSelectPeerUpgradeRequired,
+            "peer_upgrade_required",
+        ));
+    };
+    negotiation.validate()?;
+    if negotiation.preferences
+        != (crate::traversal_policy::Preferences {
+            prefer_ipv6: config.prefer_ipv6,
+            prefer_tcp: config.prefer_tcp,
+        })
+    {
+        return Err(coded(
+            ErrorCode::TraversalPlanNegotiationMismatch,
+            "traversal_preference_mismatch",
+        ));
+    }
+    let local_device_id = config.device_id.ok_or_else(|| {
+        coded(
+            ErrorCode::RuntimeDeviceNotRegistered,
+            "missing_signal_device_id",
+        )
+    })?;
+    crate::traversal::register_with_signal(
+        punch_token.clone(),
+        attempt_id.clone(),
+        opened.connection_id.clone(),
+        peer_device_id,
+        opened.access_grant.clone(),
+        ws_client.clone(),
+        true,
+        negotiation,
+        Some(local_device_id),
+    )?;
     let blocking_config = config.clone();
     let runtime_handle = tokio::runtime::Handle::current();
     let progress_shared = shared.clone();

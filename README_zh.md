@@ -65,11 +65,12 @@ GUI 与后台服务通过 Windows 命名管道或 Unix 域套接字通信，不�
 
 | 目标 | 端口 | 用途 |
 | --- | --- | --- |
-| `cli.p2premote.top` | 443/TCP | 账号认证、设备管理、连接信令等服务端 API |
+| `cli.p2premote.top` | 443/TCP | 账号认证、设备管理与服务端 WebSocket 信令（`ws-v1`，用于交换加密配置和打洞地址，不承载业务流量） |
 | `www.p2premote.top` | 443/TCP | 版本更新检查、官网跳转 |
-| 公共 MQTT broker（HiveMQ、EMQX、Mosquitto 和 `mqtt.gonc.cc`） | 1883/TCP | 建立连接时，通过加密通道与对端交换 WireGuard 公钥和隧道参数。可用 `P2PREMOTE_MQTT_BROKERS` 覆盖服务器列表 |
 | STUN 服务器（`stun.gonc.cc`、`stun.hitv.com`、Cloudflare、Google 和 Twilio） | UDP 3478 / 19302、TCP 80、UDP 53 | 探测 NAT 类型和公网地址，可用 `P2PREMOTE_STUN_SERVERS` 覆盖服务器列表 |
 | 对端公网地址 | 动态 UDP（TCP 作为后备方案） | 打洞成功后，通过 AES 加密的外层隧道传输数据 |
+
+自 1.15 起，连接协商仅使用服务端 WebSocket 信令（`ws-v1`），不再使用公共 MQTT broker，也不兼容 1.15 之前的旧版本客户端。
 
 隧道建立后，本机可主动访问对端虚拟 IP（`100.99.71.0/24` 网段）上的服务：
 

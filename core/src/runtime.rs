@@ -1430,7 +1430,7 @@ mod tests {
                 };
                 assert_eq!(
                     crate::error::require_contract(version).is_ok(),
-                    version <= 1
+                    version == crate::error::CONTRACT_VERSION
                 );
             }
             for invalid in [
@@ -1494,7 +1494,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_contract_is_accepted_and_explicit_null_transport_is_invalid() {
+    fn missing_contract_is_rejected_and_explicit_null_transport_is_invalid() {
         let legacy = r#"{"type":"attempt_ready","protocol_version":1,"attempt_id":"a","stage":"ready","rdp_enabled":false,"rdp_port":3389}"#;
         let P2PAttemptMessage::AttemptReady {
             error_contract_version,
@@ -1503,7 +1503,8 @@ mod tests {
         else {
             panic!("expected ready")
         };
-        assert!(crate::error::require_contract(error_contract_version).is_ok());
+        assert_eq!(error_contract_version, 0);
+        assert!(crate::error::require_contract(error_contract_version).is_err());
         assert!(crate::error::require_contract(1).is_ok());
         assert!(crate::error::require_contract(2).is_err());
         let explicit = legacy.trim_end_matches('}').to_owned() + ",\"signal_transport\":null}";

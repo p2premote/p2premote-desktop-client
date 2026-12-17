@@ -8,9 +8,8 @@ use p2premote_punch::easyp2p::signal::{
 use std::{sync::Arc, time::Instant};
 
 pub fn local_offer() -> TransportOffer {
-    // The transition build can disable WS for a new attempt before negotiation.
-    // A selected WS attempt never falls back to MQTT on a transport error.
-    TransportOffer::local(std::env::var("P2PREMOTE_SIGNAL_TRANSPORT").as_deref() != Ok("mqtt"))
+    // 1.15 起仅使用服务端 WebSocket 信令，不通过环境变量启用或回退 MQTT。
+    TransportOffer::local(true)
 }
 
 struct WsSender {
@@ -228,5 +227,45 @@ mod tests {
         }
         server.abort();
         let _ = server.await;
+    }
+
+    #[test]
+    fn local_offer_is_ws_only_and_rejects_legacy_peers() {
+        use p2premote_punch::easyp2p::signal::{
+            TransportSelection, MQTT_TRANSPORT, WS_TRANSPORT,
+        };
+
+        let offer = local_offer();
+        assert_eq!(offer.version, 1);
+        assert_eq!(offer.supported, vec![WS_TRANSPORT.to_string()]);
+
+        // 缺失对端 offer 或仅支持 MQTT 时均返回升级错误。
+        let missing = offer.select(None, true).unwrap_err();
+        assert_eq!(missing.code(), ErrorCode::SignalTransportSelectPeerUpgradeRequired);
+
+        let mqtt_only = TransportOffer {
+            version: 1,
+            supported: vec![MQTT_TRANSPORT.to_string()],
+        };
+        let legacy = offer.select(Some(&mqtt_only), true).unwrap_err();
+        assert_eq!(legacy.code(), ErrorCode::SignalTransportSelectPeerUpgradeRequired);
+
+        // 校验对端 selection：缺失或选择 MQTT 均拒绝，仅允许 ws-v1。
+        let missing_sel = offer.validate_selection(None, true).unwrap_err();
+        assert_eq!(
+            missing_sel.code(),
+            ErrorCode::SignalTransportSelectPeerUpgradeRequired
+        );
+        let mqtt_sel = TransportSelection {
+            version: 1,
+            selected: MQTT_TRANSPORT.to_string(),
+        };
+        assert!(offer.validate_selection(Some(&mqtt_sel), true).is_err());
+
+        let ws_sel = TransportSelection {
+            version: 1,
+            selected: WS_TRANSPORT.to_string(),
+        };
+        assert!(offer.validate_selection(Some(&ws_sel), true).unwrap());
     }
 }
