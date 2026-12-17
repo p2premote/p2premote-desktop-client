@@ -13,9 +13,34 @@ struct _MyApplication {
   char** dart_entrypoint_arguments;
   AppIndicator* indicator;
   FlMethodChannel* window_channel;
+  GtkWindow* main_window;
+  GtkWidget* open_item;
+  GtkWidget* logout_item;
+  GtkWidget* close_ui_item;
+  GtkWidget* quit_all_item;
+  gboolean english;
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
+
+static void update_tray_labels(MyApplication* self) {
+  if (self->open_item != nullptr) {
+    gtk_menu_item_set_label(GTK_MENU_ITEM(self->open_item),
+                            self->english ? "Open p2pRemote" : "打开 p2pRemote");
+  }
+  if (self->logout_item != nullptr) {
+    gtk_menu_item_set_label(GTK_MENU_ITEM(self->logout_item),
+                            self->english ? "Sign out" : "退出登录");
+  }
+  if (self->close_ui_item != nullptr) {
+    gtk_menu_item_set_label(GTK_MENU_ITEM(self->close_ui_item),
+                            self->english ? "Close UI" : "关闭 UI");
+  }
+  if (self->quit_all_item != nullptr) {
+    gtk_menu_item_set_label(GTK_MENU_ITEM(self->quit_all_item),
+                            self->english ? "Quit completely" : "完全关闭");
+  }
+}
 
 static void show_client(GtkMenuItem*, gpointer data) {
   GtkWindow* window = GTK_WINDOW(data);
@@ -23,8 +48,33 @@ static void show_client(GtkMenuItem*, gpointer data) {
   gtk_window_present(window);
 }
 
-static void quit_client(GtkMenuItem*, gpointer data) {
-  g_application_quit(G_APPLICATION(data));
+static void dispatch_tray_action(MyApplication* self, const gchar* action) {
+  gboolean was_hidden =
+      self->main_window != nullptr &&
+      !gtk_widget_get_visible(GTK_WIDGET(self->main_window));
+  if (self->main_window != nullptr) {
+    gtk_widget_show(GTK_WIDGET(self->main_window));
+    gtk_window_present(self->main_window);
+  }
+  if (self->window_channel != nullptr) {
+    g_autoptr(FlValue) args = fl_value_new_map();
+    fl_value_set_string_take(args, "action", fl_value_new_string(action));
+    fl_value_set_string_take(args, "was_hidden", fl_value_new_bool(was_hidden));
+    fl_method_channel_invoke_method(self->window_channel, "TrayAction",
+                                   args, nullptr, nullptr, nullptr);
+  }
+}
+
+static void request_logout(GtkMenuItem*, gpointer data) {
+  dispatch_tray_action(MY_APPLICATION(data), "logout");
+}
+
+static void request_close_ui(GtkMenuItem*, gpointer data) {
+  dispatch_tray_action(MY_APPLICATION(data), "close_ui");
+}
+
+static void request_quit_all(GtkMenuItem*, gpointer data) {
+  dispatch_tray_action(MY_APPLICATION(data), "quit_all");
 }
 
 static gboolean hide_client(GtkWidget* window, GdkEvent*, gpointer) {
@@ -44,8 +94,31 @@ static void open_approvals(GSimpleAction*, GVariant*, gpointer data) {
 static void window_method_call(FlMethodChannel*, FlMethodCall* call,
                                gpointer data) {
   MyApplication* self = MY_APPLICATION(data);
+  const gchar* method = fl_method_call_get_name(call);
   FlValue* arguments = fl_method_call_get_args(call);
-  if (g_strcmp0(fl_method_call_get_name(call), "NotifyApproval") != 0 ||
+  if (g_strcmp0(method, "SetWindowLocale") == 0) {
+    if (arguments != nullptr &&
+        fl_value_get_type(arguments) == FL_VALUE_TYPE_STRING) {
+      const gchar* locale = fl_value_get_string(arguments);
+      self->english = locale != nullptr && g_str_has_prefix(locale, "en");
+      update_tray_labels(self);
+    }
+    fl_method_call_respond_success(call, nullptr, nullptr);
+    return;
+  }
+  if (g_strcmp0(method, "QuitInterface") == 0) {
+    fl_method_call_respond_success(call, nullptr, nullptr);
+    g_application_quit(G_APPLICATION(self));
+    return;
+  }
+  if (g_strcmp0(method, "HideWindow") == 0) {
+    if (self->main_window != nullptr) {
+      gtk_widget_hide(GTK_WIDGET(self->main_window));
+    }
+    fl_method_call_respond_success(call, nullptr, nullptr);
+    return;
+  }
+  if (g_strcmp0(method, "NotifyApproval") != 0 ||
       arguments == nullptr || fl_value_get_type(arguments) != FL_VALUE_TYPE_STRING) {
     fl_method_call_respond_not_implemented(call, nullptr);
     return;
@@ -71,6 +144,7 @@ static void my_application_activate(GApplication* application) {
   }
   GtkWindow* window =
       GTK_WINDOW(gtk_application_window_new(GTK_APPLICATION(application)));
+  self->main_window = window;
 
   // Use a header bar when running in GNOME as this is the common style used
   // by applications and is the setup most users will be using (e.g. Ubuntu
@@ -137,12 +211,21 @@ static void my_application_activate(GApplication* application) {
       "category", "ApplicationStatus", nullptr));
   app_indicator_set_title(self->indicator, "p2pRemote");
   GtkWidget* menu = gtk_menu_new();
-  GtkWidget* open = gtk_menu_item_new_with_label("Open p2pRemote");
-  g_signal_connect(open, "activate", G_CALLBACK(show_client), window);
-  gtk_menu_shell_append(GTK_MENU_SHELL(menu), open);
-  GtkWidget* quit = gtk_menu_item_new_with_label("Quit");
-  g_signal_connect(quit, "activate", G_CALLBACK(quit_client), application);
-  gtk_menu_shell_append(GTK_MENU_SHELL(menu), quit);
+  self->open_item = gtk_menu_item_new_with_label("打开 p2pRemote");
+  g_signal_connect(self->open_item, "activate", G_CALLBACK(show_client), window);
+  gtk_menu_shell_append(GTK_MENU_SHELL(menu), self->open_item);
+  gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
+  self->logout_item = gtk_menu_item_new_with_label("退出登录");
+  g_signal_connect(self->logout_item, "activate", G_CALLBACK(request_logout), self);
+  gtk_menu_shell_append(GTK_MENU_SHELL(menu), self->logout_item);
+  gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
+  self->close_ui_item = gtk_menu_item_new_with_label("关闭 UI");
+  g_signal_connect(self->close_ui_item, "activate", G_CALLBACK(request_close_ui), self);
+  gtk_menu_shell_append(GTK_MENU_SHELL(menu), self->close_ui_item);
+  self->quit_all_item = gtk_menu_item_new_with_label("完全关闭");
+  g_signal_connect(self->quit_all_item, "activate", G_CALLBACK(request_quit_all), self);
+  gtk_menu_shell_append(GTK_MENU_SHELL(menu), self->quit_all_item);
+  update_tray_labels(self);
   gtk_widget_show_all(menu);
   app_indicator_set_menu(self->indicator, GTK_MENU(menu));
   app_indicator_set_status(self->indicator, APP_INDICATOR_STATUS_ACTIVE);

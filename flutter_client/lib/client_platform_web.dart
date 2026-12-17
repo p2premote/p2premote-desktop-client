@@ -65,6 +65,24 @@ Future<void> notifyClientApproval(String message) async {
   flashClientTitle();
 }
 
+Future<void> syncClientWindowLocale(String languageCode) async {
+  if (ClientPlatform.isNativeWebHost) {
+    await invokeNativeWebHost('setWindowLocale', languageCode);
+  }
+}
+
+Future<void> quitClientInterface() async {
+  if (ClientPlatform.isNativeWebHost) {
+    await invokeNativeWebHost('quitInterface');
+  }
+}
+
+Future<void> hideClientWindow() async {
+  if (ClientPlatform.isNativeWebHost) {
+    await invokeNativeWebHost('hideWindow');
+  }
+}
+
 void Function() registerClientOpenApprovalsHandler(
     Future<void> Function() handler) {
   if (!ClientPlatform.isNativeWebHost) return () {};
@@ -74,6 +92,24 @@ void Function() registerClientOpenApprovalsHandler(
   }));
   return () {
     js_util.setProperty(html.window, '__p2premoteOnOpenApprovals', null);
+  };
+}
+
+void Function() registerClientTrayActionHandler(
+    Future<void> Function(String action, bool wasHidden) handler) {
+  if (!ClientPlatform.isNativeWebHost) return () {};
+  js_util.setProperty(html.window, '__p2premoteOnTrayAction',
+      js_util.allowInterop((Object? payload) {
+    if (payload == null) return;
+    final action = js_util.hasProperty(payload, 'action')
+        ? js_util.getProperty<Object?>(payload, 'action')?.toString() ?? ''
+        : payload.toString();
+    final wasHidden = js_util.hasProperty(payload, 'was_hidden') &&
+        js_util.getProperty<Object?>(payload, 'was_hidden') == true;
+    unawaited(handler(action, wasHidden));
+  }));
+  return () {
+    js_util.setProperty(html.window, '__p2premoteOnTrayAction', null);
   };
 }
 

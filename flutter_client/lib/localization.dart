@@ -19,6 +19,20 @@ final english = {
   '登录时间': 'Signed in',
   '无法更新登录设备，请重试': 'Could not update sessions. Try again.',
   '未命名设备': 'Unnamed device',
+  '关闭 UI': 'Close UI',
+  '完全关闭': 'Quit completely',
+  '当前尚未登录账号。': 'You are not signed in.',
+  '确定要退出登录吗？退出后将断开当前所有远程连接，需要重新登录才能继续使用。':
+      'Are you sure you want to sign out? All active remote connections will be disconnected and you will need to sign in again.',
+  '确定要关闭客户端界面吗？关闭后后台服务仍会继续运行，远程连接不受影响。':
+      'Are you sure you want to close the client UI? The background service will keep running and remote connections will not be affected.',
+  '确定要完全关闭 p2pRemote 吗？这将关闭客户端界面并停止后台服务，所有远程连接都会断开，本机在重新启动前将无法被远程访问。':
+      'Are you sure you want to completely quit p2pRemote? This will close the UI and stop the background service. All remote connections will be disconnected and this device will be unreachable until started again.',
+  '正在退出登录…': 'Signing out…',
+  '正在停止后台服务…': 'Stopping background service…',
+  '退出登录失败：{error}': 'Failed to sign out: {error}',
+  '关闭界面失败：{error}': 'Failed to close the UI: {error}',
+  '完全关闭失败：{error}': 'Failed to quit completely: {error}',
   ...originalEnglish,
   ...formsEnglish,
   '设置 Web 管理安全码': 'Set up Web management security code',

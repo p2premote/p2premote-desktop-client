@@ -185,6 +185,16 @@ bool FlutterWindow::OnCreate() {
       result->Success();
       return;
     }
+    if (method == "QuitInterface") {
+      result->Success();
+      PostMessage(GetHandle(), WM_APP + 2, 0, 0);
+      return;
+    }
+    if (method == "HideWindow") {
+      if (tray_registered_) ShowWindow(GetHandle(), SW_HIDE);
+      result->Success();
+      return;
+    }
     if (method == "Minimize" || method == "ToggleMaximize" || method == "Close") {
       if (method == "Close") PostMessage(GetHandle(), WM_CLOSE, 0, 0);
       else ShowWindow(GetHandle(), method == "Minimize" ? SW_MINIMIZE :
@@ -251,6 +261,92 @@ void FlutterWindow::OnDestroy() {
 void FlutterWindow::QuitInterface() {
   SetPropW(GetHandle(), L"p2pRemote.Closing", reinterpret_cast<HANDLE>(1));
   DestroyWindow(GetHandle());
+}
+
+void FlutterWindow::DispatchTrayAction(HWND hwnd, const char* action) {
+  if (first_frame_rendered_ && window_channel_) {
+    const bool was_hidden = !IsWindowVisible(hwnd);
+    ShowClient(hwnd);
+    window_channel_->InvokeMethod(
+        "TrayAction",
+        std::make_unique<flutter::EncodableValue>(flutter::EncodableMap{
+            {flutter::EncodableValue("action"),
+             flutter::EncodableValue(std::string(action))},
+            {flutter::EncodableValue("was_hidden"),
+             flutter::EncodableValue(was_hidden)},
+        }));
+    return;
+  }
+  HandleTrayActionFallback(hwnd, action);
+}
+
+void FlutterWindow::HandleTrayActionFallback(HWND hwnd, const char* action) {
+  if (std::string(action) == "logout") {
+    ShowClient(hwnd);
+    return;
+  }
+  if (std::string(action) == "close_ui") {
+    const int answer = MessageBoxW(
+        hwnd,
+        english_
+            ? L"Are you sure you want to close the client UI? The background service will keep running and remote connections will not be affected."
+            : L"确定要关闭客户端界面吗？关闭后后台服务仍会继续运行，远程连接不受影响。",
+        english_ ? L"Close UI" : L"关闭 UI",
+        MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2);
+    if (answer == IDYES) {
+      QuitInterface();
+    }
+    return;
+  }
+  if (std::string(action) == "quit_all") {
+    const int answer = MessageBoxW(
+        hwnd,
+        english_
+            ? L"Are you sure you want to completely quit p2pRemote? This will close the UI and stop the background service. All remote connections will be disconnected."
+            : L"确定要完全关闭 p2pRemote 吗？这将关闭客户端界面并停止后台服务，所有远程连接都会断开，本机在重新启动前将无法被远程访问。",
+        english_ ? L"Quit completely" : L"完全关闭",
+        MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
+    if (answer != IDYES) {
+      return;
+    }
+    bool shutdown_ok = false;
+    HMODULE bridge = GetModuleHandleW(L"p2premote_flutter.dll");
+    bool loaded_here = false;
+    if (!bridge) {
+      bridge = LoadLibraryW(L"p2premote_flutter.dll");
+      loaded_here = bridge != nullptr;
+    }
+    if (bridge) {
+      using CommandFn = char* (*)(const char*);
+      using FreeFn = void (*)(char*);
+      auto command = reinterpret_cast<CommandFn>(
+          GetProcAddress(bridge, "p2premote_command"));
+      auto release = reinterpret_cast<FreeFn>(
+          GetProcAddress(bridge, "p2premote_free"));
+      if (command && release) {
+        if (char* raw = command("{\"t\":\"ShutdownAll\"}")) {
+          std::string response(raw);
+          release(raw);
+          shutdown_ok = response.find("\"response\"") != std::string::npos &&
+                        response.find("\"error\"") == std::string::npos;
+        }
+      }
+      if (loaded_here) {
+        FreeLibrary(bridge);
+      }
+    }
+    if (shutdown_ok) {
+      QuitInterface();
+    } else {
+      MessageBoxW(
+          hwnd,
+          english_
+              ? L"Failed to stop the background service. Please try again."
+              : L"停止后台服务失败，请重试。",
+          english_ ? L"Quit completely" : L"完全关闭",
+          MB_OK | MB_ICONERROR);
+    }
+  }
 }
 
 void FlutterWindow::RegisterTrayIcon() {
@@ -360,16 +456,20 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       ShowClient(hwnd);
     } else if (event == WM_CONTEXTMENU) {
       HMENU menu = CreatePopupMenu();
-      AppendMenuW(menu, MF_STRING, 1, english_ ? L"Open p2pRemote" : L"打开 p2pRemote");
-      AppendMenuW(menu, MF_STRING, 2, english_ ? L"Quit interface" : L"退出界面");
+      AppendMenuW(menu, MF_STRING, 1, english_ ? L"Sign out" : L"退出登录");
+      AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+      AppendMenuW(menu, MF_STRING, 2, english_ ? L"Close UI" : L"关闭 UI");
+      AppendMenuW(menu, MF_STRING, 3, english_ ? L"Quit completely" : L"完全关闭");
       POINT point;
       GetCursorPos(&point);
       SetForegroundWindow(hwnd);
       UINT selection = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON,
           point.x, point.y, 0, hwnd, nullptr);
       DestroyMenu(menu);
-      if (selection == 1) ShowClient(hwnd);
-      if (selection == 2) QuitInterface();
+      PostMessage(hwnd, WM_NULL, 0, 0);
+      if (selection == 1) DispatchTrayAction(hwnd, "logout");
+      if (selection == 2) DispatchTrayAction(hwnd, "close_ui");
+      if (selection == 3) DispatchTrayAction(hwnd, "quit_all");
     }
     return 0;
   }

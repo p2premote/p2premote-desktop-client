@@ -292,6 +292,12 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
   Set<String> knownApprovals = {};
   static const windowChannel = MethodChannel('top.p2premote/window');
   void Function()? openApprovalsDisposer;
+  void Function()? trayActionDisposer;
+  String? pendingTrayAction;
+  bool trayActionWasHidden = false;
+  bool trayActionBusy = false;
+  String? trayActionError;
+  bool shuttingDownAll = false;
 
   Future<void> _openApprovalsFromHost() async {
     if (!mounted) return;
@@ -326,10 +332,22 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
         if (call.method == 'OpenApprovals') {
           await _openApprovalsFromHost();
         }
+        if (call.method == 'TrayAction') {
+          final args = call.arguments;
+          if (args is Map) {
+            final action = args['action']?.toString() ?? '';
+            final wasHidden = args['was_hidden'] == true;
+            await _handleTrayAction(action, wasHidden: wasHidden);
+          } else if (args is String) {
+            await _handleTrayAction(args);
+          }
+        }
       });
     }
     openApprovalsDisposer =
         registerClientOpenApprovalsHandler(_openApprovalsFromHost);
+    trayActionDisposer = registerClientTrayActionHandler(
+        (action, wasHidden) => _handleTrayAction(action, wasHidden: wasHidden));
     if (!ClientPlatform.isBrowserWeb) {
       unawaited(loadExternalTools());
     }
@@ -427,6 +445,9 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
         break;
       case 'connection':
         final connected = data['connected'] == true;
+        if (shuttingDownAll && !connected) {
+          break;
+        }
         final wasDown = wasConnectionUnavailable;
         setState(() => serviceConnected = connected);
         if (connected && wasDown && !connectionUnavailable && startupReady) {
@@ -522,6 +543,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
     timer?.cancel();
     clientLocale.removeListener(syncWindowLocale);
     openApprovalsDisposer?.call();
+    trayActionDisposer?.call();
     windowChannel.setMethodCallHandler(null);
     workspaceScrollController.dispose();
     identifier.dispose();
@@ -541,7 +563,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
   }
 
   Future<void> refresh() async {
-    if (refreshing || busy) return;
+    if (refreshing || busy || shuttingDownAll) return;
     if (ClientPlatform.isWindows && (!startupReady || !serviceConnected)) {
       return;
     }
@@ -660,10 +682,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
   }
 
   Future<void> syncWindowLocale() async {
-    if (ClientPlatform.isWindows) {
-      await windowChannel.invokeMethod<void>(
-          'SetWindowLocale', clientLocale.value.languageCode);
-    }
+    await syncClientWindowLocale(clientLocale.value.languageCode);
   }
 
   Map? sessionFor(dynamic peer) => (status['wgvpn_sessions'] as List? ?? [])
@@ -701,6 +720,10 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
   void _syncGlobalOverlay() {
     final host = widget.overlayHost;
     if (host == null || !mounted) return;
+    if (pendingTrayAction != null) {
+      host.value = (ctx) => trayActionOverlay(ctx);
+      return;
+    }
     if (forceUpdateInfo != null) {
       host.value = (ctx) => forceUpdateOverlay(ctx);
       return;
@@ -2059,6 +2082,241 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                                                           request, true),
                                               child: Text(
                                                   overlayContext.tr('允许连接'))),
+                                        ])),
+                              ])))))),
+    ]);
+  }
+
+  Future<void> _handleTrayAction(String action, {bool wasHidden = false}) async {
+    if (!mounted || trayActionBusy) return;
+    if (action != 'logout' && action != 'close_ui' && action != 'quit_all') {
+      return;
+    }
+    setState(() {
+      pendingTrayAction = action;
+      trayActionWasHidden = wasHidden;
+      trayActionError = null;
+    });
+    _syncGlobalOverlay();
+  }
+
+  void _dismissTrayAction({bool restoreHidden = true}) {
+    if (trayActionBusy || !mounted) return;
+    final shouldHide = restoreHidden && trayActionWasHidden;
+    setState(() {
+      pendingTrayAction = null;
+      trayActionWasHidden = false;
+      trayActionError = null;
+    });
+    _syncGlobalOverlay();
+    if (shouldHide) {
+      unawaited(hideClientWindow());
+    }
+  }
+
+  Future<void> _confirmTrayAction() async {
+    final action = pendingTrayAction;
+    if (!mounted || trayActionBusy || action == null) return;
+    if (action == 'logout') {
+      if (status['logged_in'] != true) {
+        _dismissTrayAction();
+        return;
+      }
+      setState(() {
+        trayActionBusy = true;
+        trayActionError = null;
+      });
+      _syncGlobalOverlay();
+      manualLoggingOut = true;
+      try {
+        await perform('Logout');
+        if (!mounted) return;
+        if (error != null) {
+          setState(() {
+            trayActionBusy = false;
+            trayActionError = context
+                .tr('退出登录失败：{error}')
+                .replaceAll('{error}', error!);
+          });
+          _syncGlobalOverlay();
+          return;
+        }
+        Navigator.of(context).popUntil((route) => route.isFirst);
+        setState(() {
+          pendingTrayAction = null;
+          trayActionWasHidden = false;
+          trayActionBusy = false;
+          trayActionError = null;
+        });
+        _syncGlobalOverlay();
+      } finally {
+        manualLoggingOut = false;
+      }
+      return;
+    }
+    if (action == 'close_ui') {
+      setState(() {
+        trayActionBusy = true;
+        trayActionError = null;
+      });
+      _syncGlobalOverlay();
+      try {
+        await quitClientInterface();
+      } catch (failure) {
+        if (!mounted) return;
+        setState(() {
+          trayActionBusy = false;
+          trayActionError = context
+              .tr('关闭界面失败：{error}')
+              .replaceAll('{error}', failure.toString());
+        });
+        _syncGlobalOverlay();
+      }
+      return;
+    }
+    if (action == 'quit_all') {
+      setState(() {
+        trayActionBusy = true;
+        trayActionError = null;
+        shuttingDownAll = true;
+      });
+      _syncGlobalOverlay();
+      try {
+        await bridge.command('ShutdownAll');
+        await quitClientInterface();
+      } catch (failure) {
+        if (!mounted) return;
+        setState(() {
+          trayActionBusy = false;
+          shuttingDownAll = false;
+          trayActionError = context
+              .tr('完全关闭失败：{error}')
+              .replaceAll('{error}', failure.toString());
+        });
+        _syncGlobalOverlay();
+      }
+    }
+  }
+
+  Widget trayActionOverlay(BuildContext overlayContext) {
+    final action = pendingTrayAction!;
+    final palette = FluentPalette.of(overlayContext);
+    final isLoggedIn = status['logged_in'] == true;
+    final String title;
+    final String description;
+    final String confirmLabel;
+    final bool danger;
+    final bool infoOnly;
+    final String? busyLabel;
+    switch (action) {
+      case 'logout':
+        title = overlayContext.tr('退出登录');
+        if (!isLoggedIn) {
+          description = overlayContext.tr('当前尚未登录账号。');
+          confirmLabel = overlayContext.tr('知道了');
+          danger = false;
+          infoOnly = true;
+          busyLabel = null;
+        } else {
+          description = overlayContext.tr(
+              '确定要退出登录吗？退出后将断开当前所有远程连接，需要重新登录才能继续使用。');
+          confirmLabel = overlayContext.tr('退出登录');
+          danger = false;
+          infoOnly = false;
+          busyLabel = overlayContext.tr('正在退出登录…');
+        }
+        break;
+      case 'close_ui':
+        title = overlayContext.tr('关闭 UI');
+        description = overlayContext
+            .tr('确定要关闭客户端界面吗？关闭后后台服务仍会继续运行，远程连接不受影响。');
+        confirmLabel = overlayContext.tr('关闭 UI');
+        danger = false;
+        infoOnly = false;
+        busyLabel = null;
+        break;
+      case 'quit_all':
+      default:
+        title = overlayContext.tr('完全关闭');
+        description = overlayContext.tr(
+            '确定要完全关闭 p2pRemote 吗？这将关闭客户端界面并停止后台服务，所有远程连接都会断开，本机在重新启动前将无法被远程访问。');
+        confirmLabel = overlayContext.tr('完全关闭');
+        danger = true;
+        infoOnly = false;
+        busyLabel = overlayContext.tr('正在停止后台服务…');
+        break;
+    }
+    return Stack(children: [
+      const ModalBarrier(dismissible: false, color: Colors.black54),
+      Center(
+          child: SizedBox(
+              width: 440,
+              child: Material(
+                  color: Colors.transparent,
+                  child: FluentCard(
+                      child: Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(title,
+                                    style: desktopHeadingStyle(
+                                        overlayContext, 18)),
+                                const SizedBox(height: 12),
+                                Text(description),
+                                if (trayActionBusy && busyLabel != null) ...[
+                                  const SizedBox(height: 14),
+                                  Row(children: [
+                                    const SizedBox(
+                                        width: 16,
+                                        height: 16,
+                                        child: CircularProgressIndicator(
+                                            strokeWidth: 2)),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                        child: Text(busyLabel,
+                                            style: Theme.of(overlayContext)
+                                                .textTheme
+                                                .bodySmall)),
+                                  ]),
+                                ],
+                                if (trayActionError != null) ...[
+                                  const SizedBox(height: 12),
+                                  Text(trayActionError!,
+                                      style: TextStyle(
+                                          fontSize: 13, color: palette.danger)),
+                                ],
+                                const SizedBox(height: 20),
+                                SizedBox(
+                                    width: double.infinity,
+                                    child: Wrap(
+                                        alignment: WrapAlignment.end,
+                                        spacing: 10,
+                                        runSpacing: 8,
+                                        children: [
+                                          if (!infoOnly)
+                                            OutlinedButton(
+                                                onPressed: trayActionBusy
+                                                    ? null
+                                                    : () =>
+                                                        _dismissTrayAction(),
+                                                child: Text(
+                                                    overlayContext.tr('取消'))),
+                                          FilledButton(
+                                              style: danger
+                                                  ? FilledButton.styleFrom(
+                                                      backgroundColor:
+                                                          palette.danger,
+                                                      foregroundColor:
+                                                          Colors.white)
+                                                  : null,
+                                              onPressed: trayActionBusy
+                                                  ? null
+                                                  : () => infoOnly
+                                                      ? _dismissTrayAction()
+                                                      : _confirmTrayAction(),
+                                              child: Text(confirmLabel)),
                                         ])),
                               ])))))),
     ]);

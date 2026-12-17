@@ -261,6 +261,19 @@ private final class WebViewFallbackViewController: NSViewController, WKScriptMes
     }
   }
 
+  func dispatchTrayAction(_ action: String, wasHidden: Bool) {
+    guard let encoded = encodeJSONLiteral([
+      "action": action,
+      "was_hidden": wasHidden,
+    ]) else { return }
+    DispatchQueue.main.async { [weak self] in
+      self?.webView?.evaluateJavaScript(
+        "window.__p2premoteOnTrayAction && window.__p2premoteOnTrayAction(\(encoded));",
+        completionHandler: nil
+      )
+    }
+  }
+
   func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
     guard message.name == Self.handlerName,
           let body = message.body as? [String: Any],
@@ -283,6 +296,19 @@ private final class WebViewFallbackViewController: NSViewController, WKScriptMes
     case "openExternal":
       let opened = openExternalURL(payload)
       resolveCall(id: requestId, payload: opened ? "true" : "false")
+    case "setWindowLocale":
+      (NSApp.delegate as? AppDelegate)?.updateLocale(english: payload.lowercased().hasPrefix("en"))
+      resolveCall(id: requestId, payload: "true")
+    case "quitInterface":
+      resolveCall(id: requestId, payload: "true")
+      DispatchQueue.main.async {
+        NSApp.terminate(nil)
+      }
+    case "hideWindow":
+      DispatchQueue.main.async { [weak self] in
+        self?.view.window?.orderOut(nil)
+      }
+      resolveCall(id: requestId, payload: "true")
     default:
       rejectCall(id: requestId, message: "Unsupported native action: \(action)")
     }
@@ -430,12 +456,31 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
         binaryMessenger: flutterViewController.engine.binaryMessenger
       )
       channel.setMethodCallHandler { [weak self] call, result in
-        guard call.method == "NotifyApproval", let message = call.arguments as? String else {
+        switch call.method {
+        case "SetWindowLocale":
+          let locale = (call.arguments as? String)?.lowercased() ?? ""
+          (NSApp.delegate as? AppDelegate)?.updateLocale(english: locale.hasPrefix("en"))
+          result(nil)
+        case "QuitInterface":
+          result(nil)
+          DispatchQueue.main.async {
+            NSApp.terminate(nil)
+          }
+        case "HideWindow":
+          DispatchQueue.main.async { [weak self] in
+            self?.orderOut(nil)
+          }
+          result(nil)
+        case "NotifyApproval":
+          guard let message = call.arguments as? String else {
+            result(FlutterMethodNotImplemented)
+            return
+          }
+          self?.sendApprovalNotification(message: message) { delivered in
+            result(delivered)
+          }
+        default:
           result(FlutterMethodNotImplemented)
-          return
-        }
-        self?.sendApprovalNotification(message: message) { delivered in
-          result(delivered)
         }
       }
       windowChannel = channel
@@ -460,6 +505,17 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
       return
     }
     windowChannel?.invokeMethod("OpenApprovals", arguments: nil)
+  }
+
+  func dispatchTrayAction(_ action: String, wasHidden: Bool) {
+    if let fallback = webViewFallbackController {
+      fallback.dispatchTrayAction(action, wasHidden: wasHidden)
+      return
+    }
+    windowChannel?.invokeMethod("TrayAction", arguments: [
+      "action": action,
+      "was_hidden": wasHidden,
+    ])
   }
 
   /// 检测是否需要启用 WKWebView 回退渲染：支持通过环境变量强制切换，默认按 Metal 设备与命令队列可用性自动决定。

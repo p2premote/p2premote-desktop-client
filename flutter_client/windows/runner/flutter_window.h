@@ -42,6 +42,8 @@ class FlutterWindow : public Win32Window {
   POINT resize_origin_{};
   UINT taskbar_created_ = RegisterWindowMessageW(L"TaskbarCreated");
   void RegisterTrayIcon();
+  void DispatchTrayAction(HWND hwnd, const char* action);
+  void HandleTrayActionFallback(HWND hwnd, const char* action);
   void QuitInterface();
 };
 

@@ -709,6 +709,9 @@ pub async fn run_service_foreground() -> Result<()> {
                 );
             }
             _ = wake.notified() => {
+                if shared.lock().shutdown_requested || EXTERNAL_SHUTDOWN_REQUESTED.load(Ordering::SeqCst) {
+                    continue;
+                }
                 debug!("[ServiceRuntime] wake received, running bootstrap");
                 spawn_bootstrap_maintenance(
                     shared.clone(), ws_client.clone(), event_tx.clone(), maintenance_lock.clone(), "wake"

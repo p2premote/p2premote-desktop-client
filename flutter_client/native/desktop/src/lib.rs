@@ -100,6 +100,12 @@ fn execute(request: &str) -> Result<String, String> {
                 );
             }
         }
+        Some("ShutdownAll") => {
+            shutdown_all(runtime()?)?;
+            return Ok(
+                serde_json::json!({"t": "CommandResponse", "c": {"ok": true}}).to_string(),
+            );
+        }
         Some("ExportLogs") => {
             let destination = value["c"]["destination"]
                 .as_str()
@@ -259,6 +265,110 @@ fn execute(request: &str) -> Result<String, String> {
     serde_json::to_string(&response).map_err(|error| error.to_string())
 }
 
+fn send_graceful_shutdown_ipc(runtime: &tokio::runtime::Runtime) -> bool {
+    runtime
+        .block_on(async {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                send_command(Data::ShutdownGracefully),
+            )
+            .await
+        })
+        .ok()
+        .and_then(Result::ok)
+        .map(|response| {
+            matches!(
+                response,
+                Data::CommandResponse { ok: true, .. }
+            )
+        })
+        .unwrap_or(false)
+}
+
+#[cfg(windows)]
+fn send_notifier_shutdown_to(addr: std::net::SocketAddr) {
+    use std::io::Write;
+    let timeout = std::time::Duration::from_millis(500);
+    if let Ok(mut stream) = std::net::TcpStream::connect_timeout(&addr, timeout) {
+        let _ = stream.set_write_timeout(Some(timeout));
+        let _ = stream.write_all(br#"{"command":"shutdown"}"#);
+    }
+}
+
+#[cfg(windows)]
+fn wait_for_windows_service_stopped(timeout: std::time::Duration) -> bool {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match p2premote_core::service_control::query_service_status() {
+            Ok(status) if !status.installed || !status.running => return true,
+            _ => {}
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}
+
+/// 停止后台服务（以及 Windows 上的通知代理），用于托盘"完全关闭"操作。
+/// 不修改开机自启配置，以便用户下次打开客户端或重启后正常恢复。
+fn shutdown_all(runtime: &tokio::runtime::Runtime) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let graceful_sent = send_graceful_shutdown_ipc(runtime);
+        let status = p2premote_core::service_control::query_service_status()
+            .map_err(|error| error.to_string())?;
+        if status.installed && status.running {
+            let stopped_gracefully = graceful_sent
+                && wait_for_windows_service_stopped(std::time::Duration::from_secs(10));
+            if !stopped_gracefully {
+                p2premote_core::service_control::stop_service()
+                    .map_err(|error| error.to_string())?;
+                if !wait_for_windows_service_stopped(std::time::Duration::from_secs(10)) {
+                    return Err("停止后台服务超时，请稍后重试".to_owned());
+                }
+            }
+        }
+        if let Ok(addr) = "127.0.0.1:48086".parse() {
+            send_notifier_shutdown_to(addr);
+        }
+        Ok(())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let status = p2premote_core::service_control::query_service_status()
+            .map_err(|error| error.to_string())?;
+        if status.installed && status.running {
+            if p2premote_core::service_control::stop_service().is_err() {
+                let result = std::process::Command::new("pkexec")
+                    .args(["/usr/bin/systemctl", "stop", "p2premote-service.service"])
+                    .output()
+                    .map_err(|error| format!("无法停止后台服务：{error}"))?;
+                if !result.status.success() {
+                    return Err(format!(
+                        "停止后台服务失败：{}",
+                        String::from_utf8_lossy(&result.stderr).trim()
+                    ));
+                }
+            }
+        } else {
+            let _ = send_graceful_shutdown_ipc(runtime);
+        }
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let status = p2premote_core::service_control::query_service_status()
+            .map_err(|error| error.to_string())?;
+        if status.installed && status.running {
+            p2premote_core::service_control::stop_service().map_err(|error| error.to_string())?;
+        } else {
+            let _ = send_graceful_shutdown_ipc(runtime);
+        }
+        Ok(())
+    }
+}
+
 /// The caller supplies a UTF-8, NUL-terminated request and releases the returned
 /// buffer with p2premote_free after copying it.
 ///
@@ -365,5 +475,22 @@ mod tests {
             p2premote_free(response);
             assert_eq!(value["error"], "Empty request");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn notifier_shutdown_sends_expected_json_payload() {
+        use std::io::Read;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut body = String::new();
+            stream.read_to_string(&mut body).unwrap();
+            body
+        });
+        send_notifier_shutdown_to(addr);
+        let received = server.join().unwrap();
+        assert_eq!(received, r#"{"command":"shutdown"}"#);
     }
 }
