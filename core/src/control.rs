@@ -373,6 +373,14 @@ pub enum Data {
     SaveServiceAccessPolicy {
         policy: crate::service_access::ServiceAccessPolicy,
     },
+    /// 读取本机快捷服务目录及关联的入站/LAN 策略快照。
+    GetPublishedServices,
+    /// 保存本机快捷服务目录，可选执行已确认的入站规则或 LAN 网段联动。
+    SavePublishedServices {
+        services: Vec<crate::published_services::PublishedService>,
+        #[serde(default)]
+        adjustment: crate::published_services::RuleAdjustment,
+    },
     GetConnectionPreferences,
     SaveConnectionPreferences {
         prefer_ipv6: bool,

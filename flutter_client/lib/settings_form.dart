@@ -6,6 +6,7 @@ import 'client_bridge.dart';
 import 'client_style.dart';
 import 'localization.dart';
 import 'service_access_form.dart';
+import 'published_services_form.dart';
 import 'log_export_form.dart';
 import 'remote_tools_form.dart';
 import 'desktop_titlebar.dart';
@@ -513,6 +514,7 @@ class _SettingsFormState extends State<SettingsForm> {
       1: '隧道选项',
       if (!ClientPlatform.isBrowserWeb) 6: '外部客户端',
       2: '局域网访问',
+      8: '快捷服务',
       3: '安全',
       if (widget.loggedIn) 4: '账户与产品',
       5: '关于与支持',
@@ -796,7 +798,19 @@ class _SettingsFormState extends State<SettingsForm> {
                         else
                           const SizedBox.shrink(),
                         if (ClientPlatform.isBrowserWeb)
-                          scrollSection([const WebAdminSettings()]),
+                          scrollSection([const WebAdminSettings()])
+                        else
+                          const SizedBox.shrink(),
+                        if (section == 8)
+                          PublishedServicesForm(
+                            bridge: widget.bridge,
+                            onPolicyChanged: () {
+                              load();
+                              serviceKey.currentState?.load();
+                            },
+                          )
+                        else
+                          const SizedBox.shrink(),
                       ])),
                     ])),
               ])),

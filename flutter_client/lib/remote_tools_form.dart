@@ -27,6 +27,8 @@ String previewToolCommand(
   final address = portStr.isNotEmpty ? '$sampleIp:$portStr' : sampleIp;
   final resolved = argsTemplate.map((a) => a
       .replaceAll('{address}', address)
+      .replaceAll('{user_host}', 'root@$sampleIp')
+      .replaceAll('{username}', 'root')
       .replaceAll('{ip}', sampleIp)
       .replaceAll('{port}', portStr)
       .replaceAll('{rdp_port}', '3389')
@@ -703,6 +705,7 @@ class _ExternalToolEditorDialogState extends State<_ExternalToolEditorDialog> {
   late Map<String, dynamic> icon;
   late bool copyOnLaunch;
   late Set<String> targetPlatforms;
+  late Set<String> protocols;
   String? validationError;
 
   @override
@@ -727,6 +730,10 @@ class _ExternalToolEditorDialogState extends State<_ExternalToolEditorDialog> {
         : {'type': 'preset', 'value': 'desktop'};
     copyOnLaunch = init?['copy_address_on_launch'] != false;
     targetPlatforms = (init?['target_platforms'] as List? ?? [])
+        .map((e) => e.toString().toLowerCase())
+        .where((e) => e.isNotEmpty)
+        .toSet();
+    protocols = (init?['protocols'] as List? ?? [])
         .map((e) => e.toString().toLowerCase())
         .where((e) => e.isNotEmpty)
         .toSet();
@@ -825,6 +832,7 @@ class _ExternalToolEditorDialogState extends State<_ExternalToolEditorDialog> {
       'icon': icon,
       'copy_address_on_launch': copyOnLaunch,
       'target_platforms': targetPlatforms.toList(),
+      'protocols': protocols.toList(),
     });
   }
 
@@ -987,6 +995,38 @@ class _ExternalToolEditorDialogState extends State<_ExternalToolEditorDialog> {
                           targetPlatforms.add(entry.key);
                         } else {
                           targetPlatforms.remove(entry.key);
+                        }
+                      }),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Text(context.tr('绑定快捷服务协议（选中后在快捷服务一键拉起；全不选保留在远程控制区）'),
+                  style: Theme.of(context).textTheme.bodySmall),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: [
+                  for (final entry in const {
+                    'ssh': 'SSH',
+                    'http': 'HTTP',
+                    'https': 'HTTPS',
+                    'rdp': 'RDP',
+                    'vnc': 'VNC',
+                    'smb': 'SMB',
+                    'rustdesk': 'RustDesk',
+                    'tcp': 'TCP',
+                    'udp': 'UDP',
+                  }.entries)
+                    FilterChip(
+                      label: Text(entry.value),
+                      selected: protocols.contains(entry.key),
+                      onSelected: (selected) => setState(() {
+                        if (selected) {
+                          protocols.add(entry.key);
+                        } else {
+                          protocols.remove(entry.key);
                         }
                       }),
                     ),

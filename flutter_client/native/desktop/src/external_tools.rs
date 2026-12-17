@@ -56,6 +56,9 @@ pub struct ExternalTool {
     pub icon: ToolIcon,
     pub copy_address_on_launch: bool,
     pub target_platforms: Vec<String>,
+    /// 适用的快捷服务协议列表（如 ["ssh"]、["vnc"]）；为空表示通用/远程桌面工具。
+    #[serde(default)]
+    pub protocols: Vec<String>,
     pub working_dir: Option<String>,
     /// 运行时探测字段（不落盘）：标记当前主机的 executable_path 是否存在。
     #[serde(skip_deserializing)]
@@ -76,6 +79,7 @@ impl Default for ExternalTool {
             icon: ToolIcon::default(),
             copy_address_on_launch: true,
             target_platforms: Vec::new(),
+            protocols: Vec::new(),
             working_dir: None,
             executable_exists: false,
         }
@@ -248,6 +252,7 @@ pub fn load_and_sync(explicit_rustdesk_path: Option<&str>) -> Result<ExternalToo
                     },
                     copy_address_on_launch: true,
                     target_platforms: Vec::new(),
+                    protocols: vec!["rustdesk".to_string()],
                     working_dir: None,
                     executable_exists: true,
                 },
@@ -317,6 +322,7 @@ pub fn save_tools(mut tools: Vec<ExternalTool>) -> Result<ExternalToolsConfig, S
                 tool.default_port = None;
             }
         }
+        tool.protocols = normalize_tool_protocols(&tool.protocols);
         tool.executable_exists = check_executable_exists(&tool.executable_path);
     }
 
@@ -324,6 +330,22 @@ pub fn save_tools(mut tools: Vec<ExternalTool>) -> Result<ExternalToolsConfig, S
     persist_config(&cfg)?;
     cleanup_orphan_icons(&cfg);
     Ok(cfg)
+}
+
+fn normalize_tool_protocols(raw: &[String]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut clean = Vec::new();
+    for item in raw {
+        let p = item.trim().to_ascii_lowercase();
+        if matches!(
+            p.as_str(),
+            "ssh" | "http" | "https" | "rdp" | "vnc" | "smb" | "rustdesk" | "tcp" | "udp"
+        ) && seen.insert(p.clone())
+        {
+            clean.push(p);
+        }
+    }
+    clean
 }
 
 fn cleanup_orphan_icons(cfg: &ExternalToolsConfig) {
@@ -725,6 +747,7 @@ pub fn detect_presets() -> Vec<ExternalTool> {
                 value: "desktop".to_string(),
             },
             copy_address_on_launch: true,
+            protocols: vec!["rustdesk".to_string()],
             ..Default::default()
         },
         ExternalTool {
@@ -738,6 +761,7 @@ pub fn detect_presets() -> Vec<ExternalTool> {
                 value: "vnc".to_string(),
             },
             copy_address_on_launch: true,
+            protocols: vec!["vnc".to_string()],
             ..Default::default()
         },
         ExternalTool {
@@ -764,6 +788,7 @@ pub fn detect_presets() -> Vec<ExternalTool> {
                 value: "terminal".to_string(),
             },
             copy_address_on_launch: true,
+            protocols: vec!["ssh".to_string()],
             ..Default::default()
         },
     ];
@@ -780,6 +805,7 @@ pub fn resolve_launch_args(
     port: Option<u16>,
     rdp_port: Option<u16>,
     device_name: &str,
+    username: &str,
 ) -> (Vec<String>, String) {
     let port_str = port.map(|p| p.to_string()).unwrap_or_default();
     let address = match port {
@@ -787,10 +813,18 @@ pub fn resolve_launch_args(
         _ => ip.to_string(),
     };
     let rdp_port_str = rdp_port.unwrap_or(3389).to_string();
+    let clean_user = username.trim();
+    let user_host = if clean_user.is_empty() {
+        ip.to_string()
+    } else {
+        format!("{clean_user}@{ip}")
+    };
     let resolved = args_template
         .iter()
         .map(|arg| {
             arg.replace("{address}", &address)
+                .replace("{user_host}", &user_host)
+                .replace("{username}", clean_user)
                 .replace("{ip}", ip)
                 .replace("{port}", &port_str)
                 .replace("{rdp_port}", &rdp_port_str)
@@ -800,14 +834,16 @@ pub fn resolve_launch_args(
     (resolved, address)
 }
 
-/// 按 tool_id 拉起外置远程控制工具（对端虚拟 IP 来自后台活跃隧道会话）。
+/// 按 tool_id 拉起外置远程控制工具（默认使用对端虚拟 IP；若传入 override_host，则必须在本次会话允许的虚拟 IP 或已开放 LAN 网段内）。
 pub fn launch_tool(
     runtime: &tokio::runtime::Runtime,
     peer_device_id: i64,
     tool_id: &str,
+    override_host: Option<&str>,
     override_port: Option<u16>,
     rdp_port: Option<u16>,
     device_name: Option<&str>,
+    username: Option<&str>,
 ) -> Result<serde_json::Value, String> {
     let cfg = load_and_sync(None)?;
     let tool = cfg
@@ -844,13 +880,29 @@ pub fn launch_tool(
         })
         .ok_or_else(|| "请先连接并等待对端允许".to_string())?;
 
+    let target_host = match override_host.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(host) => {
+            if host != session.peer_virtual_ip
+                && !p2premote_core::published_services::ip_in_cidrs(
+                    host,
+                    &session.exposed_lan_cidrs,
+                )
+            {
+                return Err(format!("目标主机 {host} 不在本次隧道允许访问的地址范围内"));
+            }
+            host.to_string()
+        }
+        None => session.peer_virtual_ip.clone(),
+    };
+
     let effective_port = override_port.or(tool.default_port).filter(|&p| p > 0);
     let (resolved_args, address) = resolve_launch_args(
         &tool.args_template,
-        &session.peer_virtual_ip,
+        &target_host,
         effective_port,
         rdp_port,
         device_name.unwrap_or(""),
+        username.unwrap_or(""),
     );
 
     spawn_detached(
@@ -924,8 +976,14 @@ mod tests {
             "--title".to_string(),
             "{device_name} ({address})".to_string(),
         ];
-        let (args, addr) =
-            resolve_launch_args(&template, "100.99.71.43", Some(21121), Some(3390), "Office;rm -rf");
+        let (args, addr) = resolve_launch_args(
+            &template,
+            "100.99.71.43",
+            Some(21121),
+            Some(3390),
+            "Office;rm -rf",
+            "",
+        );
         assert_eq!(addr, "100.99.71.43:21121");
         assert_eq!(
             args,
@@ -935,6 +993,17 @@ mod tests {
                 "--title",
                 "Office;rm -rf (100.99.71.43:21121)"
             ]
+        );
+
+        let ssh_tpl = vec!["ssh".to_string(), "{user_host}".to_string(), "-p".to_string(), "{port}".to_string()];
+        let (ssh_args, _) = resolve_launch_args(&ssh_tpl, "10.10.100.10", Some(2222), None, "NAS", "root");
+        assert_eq!(ssh_args, vec!["ssh", "root@10.10.100.10", "-p", "2222"]);
+
+        let (ssh_no_user, _) = resolve_launch_args(&ssh_tpl, "10.10.100.10", Some(22), None, "NAS", "");
+        assert_eq!(ssh_no_user, vec!["ssh", "10.10.100.10", "-p", "22"]);
+        assert_eq!(
+            normalize_tool_protocols(&[" SSH ".into(), "ssh".into(), "invalid".into(), "VNC".into()]),
+            vec!["ssh".to_string(), "vnc".to_string()]
         );
     }
 

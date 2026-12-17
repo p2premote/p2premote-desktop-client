@@ -339,6 +339,8 @@ pub(super) fn data_variant(data: &Data) -> &'static str {
         Data::GetWgvpnLanAccessConfig => "GetWgvpnLanAccessConfig",
         Data::GetServiceAccessPolicy => "GetServiceAccessPolicy",
         Data::SaveServiceAccessPolicy { .. } => "SaveServiceAccessPolicy",
+        Data::GetPublishedServices => "GetPublishedServices",
+        Data::SavePublishedServices { .. } => "SavePublishedServices",
         Data::GetConnectionPreferences => "GetConnectionPreferences",
         Data::SaveConnectionPreferences { .. } => "SaveConnectionPreferences",
         Data::SaveWgvpnLanAccessConfig { .. } => "SaveWgvpnLanAccessConfig",
@@ -1113,6 +1115,47 @@ pub(super) async fn handle_data(
                 Ok(result) => response_from_result(result, |value| value),
                 Err(error) => cmd_response(false, &error.to_string(), None),
             })
+        }
+        Data::GetPublishedServices => Some(response_from_result(
+            crate::published_services::get_state(),
+            |value| value,
+        )),
+        Data::SavePublishedServices {
+            services,
+            adjustment,
+        } => {
+            let result = tokio::task::spawn_blocking(move || {
+                crate::published_services::save_with_adjustment(services, adjustment)
+            })
+            .await;
+            let resp = match result {
+                Ok(Ok(value)) => {
+                    // 保存成功后异步触发一次设备状态上报，将勾选「展示」的目录实时同步到服务端。
+                    tokio::spawn(async {
+                        if let Ok(mut cfg) = crate::config::load_machine_config() {
+                            if cfg.auth_token.is_some() && cfg.device_id.is_some() {
+                                if let Ok(report) =
+                                    crate::device::collect_device_status_report(&mut cfg).await
+                                {
+                                    if let Err(err) =
+                                        crate::device::send_device_status_report(&mut cfg, &report)
+                                            .await
+                                    {
+                                        tracing::warn!(
+                                            "[published-services] sync status report failed: {}",
+                                            err
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    });
+                    cmd_response_with_data(true, "ok", None, value)
+                }
+                Ok(Err(error)) => cmd_response(false, &error.to_string(), None),
+                Err(error) => cmd_response(false, &error.to_string(), None),
+            };
+            Some(resp)
         }
         Data::GetWgvpnLanAccessConfig => {
             let config = match load_config_or_err() {

@@ -4,6 +4,7 @@ import 'client_style.dart';
 import 'connection_display.dart';
 import 'device_display.dart';
 import 'localization.dart';
+import 'published_services.dart';
 import 'remote_tools_form.dart';
 import 'tool_icon_widget.dart';
 
@@ -39,6 +40,8 @@ class DesktopDevicePanel extends StatefulWidget {
       this.externalTools = const [],
       this.desktopComponent,
       this.onLaunchExternalTool,
+      this.onLaunchToolForService,
+      this.onOpenUrl,
       this.onManageTools});
   final Map<String, dynamic> device;
   final Map? session, job, lifecycle;
@@ -59,6 +62,13 @@ class DesktopDevicePanel extends StatefulWidget {
   final Map<String, dynamic>? desktopComponent;
   final List<Map<String, dynamic>> externalTools;
   final ValueChanged<Map<String, dynamic>>? onLaunchExternalTool;
+  final void Function(
+    Map<String, dynamic> tool,
+    String host,
+    int port,
+    String username,
+  )? onLaunchToolForService;
+  final ValueChanged<String>? onOpenUrl;
   final bool pro;
   final VoidCallback? onDisableTcpRetry, onNetworkHelp;
   final ValueChanged<String> onCopy;
@@ -480,7 +490,9 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
         const SizedBox(height: 8),
         Builder(builder: (context) {
           final visibleTools = widget.externalTools
-              .where((tool) => externalToolMatchesDevice(tool, device))
+              .where((tool) =>
+                  externalToolMatchesDevice(tool, device) &&
+                  !isProtocolBoundExternalTool(tool))
               .toList();
           final hasManagedTiny = widget.externalTools
               .any((tool) => tool['id']?.toString() == 'rustdesk-tiny');
@@ -495,58 +507,133 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
           final activeReady =
               ready && session['is_active'] == true && !widget.busy;
           final showRdp = ClientPlatform.isWindows && protocol == 'rdp';
+          final rdpAddr = remoteDesktopAddress(device, address);
           return _ActionGrid(children: [
             if (showRdp)
-              ActionTile(
-                  label: context.tr('连接远程桌面'),
-                  tooltip: context.tr('通过隧道连接 Windows 远程桌面。'),
-                  primary: ready,
-                  icon: 'Monitor',
-                  onTap: ready && !widget.busy ? widget.onRdp : null),
+              SplitActionTile(
+                label: context.tr('RDP 远程桌面'),
+                subtitle: rdpAddr.isNotEmpty ? rdpAddr : ':3389',
+                tag: context.tr('系统内置'),
+                tooltip: context.tr('通过隧道连接 Windows 远程桌面。'),
+                primary: ready,
+                icon: 'Monitor',
+                onTap: ready && !widget.busy ? widget.onRdp : null,
+                altItems: ready && rdpAddr.isNotEmpty
+                    ? [
+                        SplitActionItem(
+                          title: context.tr('复制协议链接'),
+                          subtitle: 'rdp://$rdpAddr',
+                          onSelected: () => widget.onCopy('rdp://$rdpAddr'),
+                        ),
+                        SplitActionItem(
+                          title: context.tr('复制地址和端口'),
+                          subtitle: rdpAddr,
+                          onSelected: widget.onCopyRdp ??
+                              () => widget.onCopy(rdpAddr),
+                        ),
+                      ]
+                    : const [],
+              ),
+            if (!showRdp && windows)
+              SplitActionTile(
+                label: context.tr('RDP 远程桌面'),
+                subtitle: rdpAddr.isNotEmpty ? rdpAddr : ':3389',
+                tooltip: context.tr('复制通过隧道访问的远程桌面地址（RDP）'),
+                icon: 'Monitor',
+                onTap: ready && !widget.busy && rdpAddr.isNotEmpty
+                    ? (widget.onCopyRdp ?? () => widget.onCopy(rdpAddr))
+                    : null,
+                altItems: ready && rdpAddr.isNotEmpty
+                    ? [
+                        SplitActionItem(
+                          title: context.tr('复制协议链接'),
+                          subtitle: 'rdp://$rdpAddr',
+                          onSelected: () => widget.onCopy('rdp://$rdpAddr'),
+                        ),
+                      ]
+                    : const [],
+              ),
             if (!ClientPlatform.isBrowserWeb &&
                 !hasManagedTiny &&
                 !componentUnsupportedEdition)
-              ActionTile(
-                  label: context.tr('连接 p2pRemote 桌面'),
-                  subtitle: !componentInstalled
-                      ? context
-                          .tr(componentSupported ? '首次使用需按需下载' : '请在外置工具中配置')
-                      : null,
-                  tooltip: context.tr('通过隧道连接 p2pRemote 桌面。'),
-                  icon: 'Connection',
-                  primary: !showRdp && activeReady,
-                  onTap: activeReady ? widget.onRemote : null),
+              SplitActionTile(
+                label: context.tr('p2pRemote 桌面'),
+                subtitle: !componentInstalled
+                    ? context
+                        .tr(componentSupported ? '首次点击按需下载' : '请在外置工具中配置')
+                    : (address.isNotEmpty ? '$address:21118' : ':21118'),
+                tag: !componentInstalled
+                    ? context.tr(componentSupported ? '需下载' : '需配置')
+                    : null,
+                tooltip: context.tr('通过隧道连接 p2pRemote 桌面。'),
+                icon: 'Connection',
+                primary: !showRdp && activeReady,
+                onTap: activeReady ? widget.onRemote : null,
+                altItems: activeReady && address.isNotEmpty
+                    ? [
+                        SplitActionItem(
+                          title: context.tr('复制协议链接'),
+                          subtitle: 'rustdesk://$address:21118',
+                          onSelected: () =>
+                              widget.onCopy('rustdesk://$address:21118'),
+                        ),
+                        SplitActionItem(
+                          title: context.tr('复制地址和端口'),
+                          subtitle: '$address:21118',
+                          onSelected: () => widget.onCopy('$address:21118'),
+                        ),
+                      ]
+                    : const [],
+              ),
             if (!ClientPlatform.isBrowserWeb)
-              for (final tool in visibleTools)
-                ActionTile(
-                    label: tool['id']?.toString() == 'rustdesk-tiny' &&
+              for (final tool in visibleTools) ...[
+                Builder(builder: (context) {
+                  final isRustDesk = tool['id']?.toString() == 'rustdesk-tiny';
+                  final port = (tool['default_port'] as num?)?.toInt();
+                  final toolAddr = address.isEmpty
+                      ? ''
+                      : (port != null && port > 0
+                          ? '$address:$port'
+                          : address);
+                  final altItems = <SplitActionItem>[];
+                  if (activeReady && toolAddr.isNotEmpty) {
+                    if (isRustDesk) {
+                      altItems.add(SplitActionItem(
+                        title: context.tr('复制协议链接'),
+                        subtitle: 'rustdesk://$toolAddr',
+                        onSelected: () => widget.onCopy('rustdesk://$toolAddr'),
+                      ));
+                    }
+                    altItems.add(SplitActionItem(
+                      title: context.tr('复制地址和端口'),
+                      subtitle: toolAddr,
+                      onSelected: () => widget.onCopy(toolAddr),
+                    ));
+                  }
+                  final broken = tool['executable_exists'] == false;
+                  return SplitActionTile(
+                    label: isRustDesk &&
                             tool['name']?.toString() == 'p2pRemote 桌面'
-                        ? context.tr('连接 p2pRemote 桌面')
+                        ? context.tr('p2pRemote 桌面')
                         : '${tool['name'] ?? ''}',
-                    subtitle: tool['executable_exists'] == false
-                        ? context.tr('路径不存在')
-                        : (tool['default_port'] != null
-                            ? ':${tool['default_port']}'
-                            : null),
+                    subtitle: broken
+                        ? context.tr('点击前往重新选择程序路径')
+                        : (toolAddr.isNotEmpty
+                            ? toolAddr
+                            : (port != null ? ':$port' : null)),
+                    tag: broken ? context.tr('路径失效') : null,
                     tooltip: tool['executable_path']?.toString(),
                     leading: buildToolIcon(context, tool['icon'] as Map?,
-                        size: 24, color: Theme.of(context).colorScheme.primary),
-                    onTap: activeReady && widget.onLaunchExternalTool != null
-                        ? () => widget.onLaunchExternalTool!(tool)
-                        : null),
-            if (windows)
-              ActionTile(
-                  label: context.tr('复制 RDP 地址'),
-                  tooltip: context.tr('复制通过隧道访问的远程桌面地址（RDP）'),
-                  icon: 'CopyDocument',
-                  onTap: ready && !widget.busy
-                      ? (widget.onCopyRdp ??
-                          () {
-                            final rdpAddr =
-                                remoteDesktopAddress(device, address);
-                            if (rdpAddr.isNotEmpty) widget.onCopy(rdpAddr);
-                          })
-                      : null),
+                        size: 22, color: Theme.of(context).colorScheme.primary),
+                    onTap: broken
+                        ? widget.onManageTools
+                        : (activeReady && widget.onLaunchExternalTool != null
+                            ? () => widget.onLaunchExternalTool!(tool)
+                            : null),
+                    altItems: altItems,
+                  );
+                }),
+              ],
           ]);
         }),
         if (address.isNotEmpty && !graceExpired) ...[
@@ -565,6 +652,25 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
                 onTap: ready && !widget.busy ? widget.onSpeed : null),
           ]),
         ],
+        const SizedBox(height: 22),
+        const Divider(),
+      ],
+      if (!widget.local && extractPublishedServices(device).isNotEmpty) ...[
+        PublishedServicesDeviceSection(
+          services: extractPublishedServices(device),
+          connected: ready,
+          peerVirtualIp: address,
+          exposedLanCidrs: lanCidrs,
+          onCopy: widget.onCopy,
+          externalTools: widget.externalTools,
+          onLaunchToolForService: widget.onLaunchToolForService,
+          onOpenUrl: widget.onOpenUrl,
+          onDownloadRustDesk: !ClientPlatform.isBrowserWeb &&
+                  widget.desktopComponent?['state']?.toString() != 'unsupported'
+              ? widget.onRemote
+              : null,
+          onManageTools: widget.onManageTools,
+        ),
         const SizedBox(height: 22),
         const Divider(),
       ],
@@ -598,8 +704,6 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
               '${remote?['port'] ?? device['service_port'] ?? '-'}',
           context.tr('设备 UUID'):
               '${device['device_uuid'] ?? device['uuid'] ?? '-'}',
-          if (capabilities.contains('rustdesk_tiny'))
-            context.tr('支持的功能'): context.tr('p2pRemote 远程桌面'),
         },
       }),
     ]);

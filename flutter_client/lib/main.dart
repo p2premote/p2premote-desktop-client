@@ -1267,25 +1267,28 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
               onToolsChanged: () => unawaited(loadExternalTools())));
 
   Future<void> launchExternalToolForDevice(
-      Map<String, dynamic> device, Map<String, dynamic> tool) async {
+    Map<String, dynamic> device,
+    Map<String, dynamic> tool, {
+    String? overrideHost,
+    int? overridePort,
+    String? username,
+  }) async {
     final toolId = tool['id']?.toString() ?? '';
     final toolName = tool['name']?.toString() ?? toolId;
     if (toolId == 'rustdesk-tiny') {
-      final capabilities = device['capabilities'] as List? ?? [];
-      if (!capabilities.contains('rustdesk_tiny')) {
-        _showSnack(context.tr(
-            '对端设备尚未安装远程桌面组件，请在对端「设置 → 外部客户端」中一键安装，或使用其他外置远程工具'));
-        return;
-      }
       if (!await confirmHeadlessIfNeeded(device)) return;
       if (!mounted) return;
     }
-    final virtualIp =
-        sessionFor(device['device_id'])?['peer_virtual_ip']?.toString() ?? '';
-    final portNum = (tool['default_port'] as num?)?.toInt();
-    final addr = virtualIp.isEmpty
+    final targetHost = (overrideHost != null && overrideHost.trim().isNotEmpty)
+        ? overrideHost.trim()
+        : (sessionFor(device['device_id'])?['peer_virtual_ip']?.toString() ??
+            '');
+    final portNum = overridePort ?? (tool['default_port'] as num?)?.toInt();
+    final addr = targetHost.isEmpty
         ? ''
-        : (portNum != null && portNum > 0 ? '$virtualIp:$portNum' : virtualIp);
+        : (portNum != null && portNum > 0
+            ? '$targetHost:$portNum'
+            : targetHost);
     final copyOnLaunch = tool['copy_address_on_launch'] != false;
     var copied = false;
     if (copyOnLaunch && addr.isNotEmpty) {
@@ -1304,6 +1307,11 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
       await bridge.command('LaunchExternalTool', {
         'peer_device_id': device['device_id'],
         'tool_id': toolId,
+        if (overrideHost != null && overrideHost.trim().isNotEmpty)
+          'host': overrideHost.trim(),
+        if (overridePort != null && overridePort > 0) 'port': overridePort,
+        if (username != null && username.trim().isNotEmpty)
+          'username': username.trim(),
         if (rdpPort != null && rdpPort > 0) 'rdp_port': rdpPort,
         'device_name': deviceDisplayName(device),
       });
@@ -1334,12 +1342,6 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
   }
 
   Future<void> launchRustDeskForDevice(Map<String, dynamic> device) async {
-    final capabilities = device['capabilities'] as List? ?? [];
-    if (!capabilities.contains('rustdesk_tiny')) {
-      _showSnack(context.tr(
-          '对端设备尚未安装远程桌面组件，请在对端「设置 → 外部客户端」中一键安装，或使用其他外置远程工具'));
-      return;
-    }
     final desktopComp = status['desktop_component'];
     if (!ClientPlatform.isBrowserWeb &&
         desktopComp is Map &&
@@ -2536,6 +2538,16 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                                 : null,
                             onLaunchExternalTool: (tool) =>
                                 launchExternalToolForDevice(device, tool),
+                            onLaunchToolForService:
+                                (tool, host, port, username) =>
+                                    launchExternalToolForDevice(
+                              device,
+                              tool,
+                              overrideHost: host,
+                              overridePort: port,
+                              username: username,
+                            ),
+                            onOpenUrl: openExternal,
                             onManageTools: () =>
                                 openSettingsDialog(initialSection: 6),
                             onCopy: copyAddress,
@@ -2679,9 +2691,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                               }
                             : {'source_device_id': session['peer_device_id']}),
                 child: Text(context.tr('断开'))),
-            if (session['is_active'] == true &&
-                (peer?['capabilities'] as List? ?? [])
-                    .contains('rustdesk_tiny'))
+            if (session['is_active'] == true)
               OutlinedButton(
                   onPressed: busy || !ready
                       ? null

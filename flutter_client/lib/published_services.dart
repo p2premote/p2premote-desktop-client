@@ -1,0 +1,1046 @@
+import 'package:flutter/material.dart';
+import 'client_style.dart';
+import 'fluent_palette.dart';
+import 'localization.dart';
+
+/// 将服务协议映射为入站防火墙的传输层协议（udp -> udp，其余 -> tcp）。
+String publishedServiceTransport(String protocol) {
+  return protocol.trim().toLowerCase() == 'udp' ? 'udp' : 'tcp';
+}
+
+/// 校验并返回 IPv4 的 32 位大端整数，非法返回 null。
+int? parseIpv4ToU32(String raw) {
+  final parts = raw.trim().split('.');
+  if (parts.length != 4) return null;
+  var value = 0;
+  for (final part in parts) {
+    if (part.isEmpty || part.length > 3) return null;
+    final n = int.tryParse(part);
+    if (n == null || n < 0 || n > 255) return null;
+    value = (value << 8) | n;
+  }
+  return value;
+}
+
+/// 判断目标 IPv4 是否落入任意 CIDR 网段。
+bool ipInCidrs(String ip, List<String> cidrs) {
+  final ipVal = parseIpv4ToU32(ip);
+  if (ipVal == null) return false;
+  for (final raw in cidrs) {
+    final trimmed = raw.trim();
+    final idx = trimmed.indexOf('/');
+    if (idx <= 0) continue;
+    final netVal = parseIpv4ToU32(trimmed.substring(0, idx));
+    final prefix = int.tryParse(trimmed.substring(idx + 1));
+    if (netVal == null || prefix == null || prefix < 0 || prefix > 32) {
+      continue;
+    }
+    final mask = prefix == 0 ? 0 : ((0xFFFFFFFF << (32 - prefix)) & 0xFFFFFFFF);
+    if ((ipVal & mask) == (netVal & mask)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// 判断当前入站策略是否已放行指定传输层协议和端口（严格区分 TCP 与 UDP 及端口区间）。
+bool isInboundPortAllowed(
+  Map<String, dynamic> policy,
+  String protocol,
+  int port,
+) {
+  if (port < 1 || port > 65535) return false;
+  final mode = (policy['mode']?.toString() ?? 'all').toLowerCase();
+  if (mode == 'all') return true;
+  if (mode == 'deny') return false;
+  final transport = publishedServiceTransport(protocol);
+  final ranges = (policy[transport] as List? ?? const []);
+  for (final item in ranges) {
+    if (item is Map) {
+      final start = (item['start'] as num?)?.toInt() ?? 0;
+      final end = (item['end'] as num?)?.toInt() ?? 0;
+      if (port >= start && port <= end) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/// 筛选启用且绑定了指定快捷服务协议的本机外部工具列表。
+List<Map<String, dynamic>> matchingExternalToolsForProtocol(
+  List<Map<String, dynamic>> tools,
+  String protocol,
+) {
+  final target = protocol.trim().toLowerCase();
+  if (target.isEmpty) return const [];
+  return tools.where((tool) {
+    if (tool['enabled'] == false) return false;
+    final list = (tool['protocols'] as List? ?? const [])
+        .map((e) => e.toString().trim().toLowerCase())
+        .where((e) => e.isNotEmpty);
+    return list.contains(target);
+  }).toList();
+}
+
+/// 判断某外部工具是否专门绑定到了快捷服务协议（未绑定或为托管桌面工具则保留在远程桌面区）。
+bool isProtocolBoundExternalTool(Map<String, dynamic> tool) {
+  if (tool['id']?.toString() == 'rustdesk-tiny') return false;
+  final list = (tool['protocols'] as List? ?? const [])
+      .map((e) => e.toString().trim())
+      .where((e) => e.isNotEmpty);
+  return list.isNotEmpty;
+}
+
+/// 生成带协议头的链接（用于 Alt 下拉「复制协议链接」），纯 tcp/udp 返回 null。
+String? formatProtocolLink(Map<String, dynamic> service, String host) {
+  final protocol = (service['protocol']?.toString() ?? '').trim().toLowerCase();
+  final port = (service['port'] as num?)?.toInt() ?? 0;
+  if (host.trim().isEmpty || port <= 0) return null;
+  final h = host.trim();
+  switch (protocol) {
+    case 'ssh':
+      final user = service['username']?.toString().trim() ?? '';
+      final prefix = user.isNotEmpty ? '$user@' : '';
+      return 'ssh://$prefix$h:$port';
+    case 'http':
+    case 'https':
+      final defaultPort = protocol == 'https' ? 443 : 80;
+      final portPart = port == defaultPort ? '' : ':$port';
+      var path = service['path']?.toString().trim() ?? '';
+      if (path.isNotEmpty && !path.startsWith('/')) {
+        path = '/$path';
+      }
+      return '$protocol://$h$portPart$path';
+    case 'rdp':
+      return 'rdp://$h:$port';
+    case 'vnc':
+      return 'vnc://$h:$port';
+    case 'smb':
+      return port == 445 ? 'smb://$h' : 'smb://$h:$port';
+    case 'rustdesk':
+      return 'rustdesk://$h:$port';
+    default:
+      return null;
+  }
+}
+
+class PublishedServiceCopyFormat {
+  const PublishedServiceCopyFormat({
+    required this.primary,
+    required this.actionLabel,
+    this.secondary,
+  });
+
+  final String primary;
+  final String actionLabel;
+  final String? secondary;
+}
+
+/// 按协议格式化一键复制内容与次级 host:port 内容。
+PublishedServiceCopyFormat formatPublishedServiceCopy(
+  Map<String, dynamic> service,
+  String host,
+) {
+  final protocol = (service['protocol']?.toString() ?? 'tcp').toLowerCase();
+  final port = (service['port'] as num?)?.toInt() ?? 0;
+  final hostPort = '$host:$port';
+  if (protocol == 'ssh') {
+    final user = service['username']?.toString().trim() ?? '';
+    final userPrefix = user.isNotEmpty ? '$user@' : '';
+    final portFlag = port != 22 ? ' -p $port' : '';
+    return PublishedServiceCopyFormat(
+      primary: 'ssh $userPrefix$host$portFlag',
+      secondary: hostPort,
+      actionLabel: '复制命令',
+    );
+  }
+  if (protocol == 'http' || protocol == 'https') {
+    final defaultPort = protocol == 'https' ? 443 : 80;
+    final portPart = port == defaultPort ? '' : ':$port';
+    var path = service['path']?.toString().trim() ?? '';
+    if (path.isNotEmpty && !path.startsWith('/')) {
+      path = '/$path';
+    }
+    return PublishedServiceCopyFormat(
+      primary: '$protocol://$host$portPart$path',
+      secondary: hostPort,
+      actionLabel: '复制链接',
+    );
+  }
+  if (protocol == 'smb') {
+    return PublishedServiceCopyFormat(
+      primary: '\\\\$host',
+      secondary: hostPort,
+      actionLabel: '复制地址',
+    );
+  }
+  return PublishedServiceCopyFormat(
+    primary: hostPort,
+    actionLabel: '复制地址',
+  );
+}
+
+enum PublishedServiceSessionStatus { preview, ready, blocked }
+
+class EvaluatedPublishedService {
+  const EvaluatedPublishedService({
+    required this.status,
+    required this.displayText,
+    required this.sourceLabel,
+    required this.actionLabel,
+    this.resolvedHost = '',
+    this.resolvedPort = 0,
+    this.primaryCopy = '',
+    this.secondaryCopy,
+    this.protocolLink,
+    this.warningReason = '',
+  });
+
+  final PublishedServiceSessionStatus status;
+  final String displayText;
+  final String sourceLabel;
+  final String actionLabel;
+  final String resolvedHost;
+  final int resolvedPort;
+  final String primaryCopy;
+  final String? secondaryCopy;
+  final String? protocolLink;
+  final String warningReason;
+}
+
+/// 结合同一隧道会话的 peer_virtual_ip 与 exposed_lan_cidrs 评估服务条目展示态。
+EvaluatedPublishedService evaluateActivePublishedService(
+  Map<String, dynamic> service, {
+  required bool connected,
+  required String peerVirtualIp,
+  required List<String> exposedLanCidrs,
+}) {
+  final targetType =
+      (service['target_type']?.toString() ?? 'virtual_ip').toLowerCase();
+  final port = (service['port'] as num?)?.toInt() ?? 0;
+  final lanIp = service['lan_ip']?.toString().trim() ?? '';
+  final isLan = targetType == 'lan_host';
+  final sourceLabel = isLan ? 'LAN' : '虚拟 IP';
+
+  if (!connected) {
+    return EvaluatedPublishedService(
+      status: PublishedServiceSessionStatus.preview,
+      displayText: isLan ? '$lanIp:$port' : ':$port',
+      sourceLabel: sourceLabel,
+      actionLabel: '复制',
+      resolvedPort: port,
+    );
+  }
+
+  if (!isLan) {
+    final host = peerVirtualIp.trim();
+    if (host.isEmpty) {
+      return EvaluatedPublishedService(
+        status: PublishedServiceSessionStatus.preview,
+        displayText: ':$port',
+        sourceLabel: sourceLabel,
+        actionLabel: '复制',
+        resolvedPort: port,
+      );
+    }
+    final formatted = formatPublishedServiceCopy(service, host);
+    return EvaluatedPublishedService(
+      status: PublishedServiceSessionStatus.ready,
+      displayText: formatted.primary,
+      sourceLabel: sourceLabel,
+      actionLabel: formatted.actionLabel,
+      resolvedHost: host,
+      resolvedPort: port,
+      primaryCopy: formatted.primary,
+      secondaryCopy: formatted.secondary,
+      protocolLink: formatProtocolLink(service, host),
+    );
+  }
+
+  if (ipInCidrs(lanIp, exposedLanCidrs)) {
+    final formatted = formatPublishedServiceCopy(service, lanIp);
+    return EvaluatedPublishedService(
+      status: PublishedServiceSessionStatus.ready,
+      displayText: formatted.primary,
+      sourceLabel: sourceLabel,
+      actionLabel: formatted.actionLabel,
+      resolvedHost: lanIp,
+      resolvedPort: port,
+      primaryCopy: formatted.primary,
+      secondaryCopy: formatted.secondary,
+      protocolLink: formatProtocolLink(service, lanIp),
+    );
+  }
+
+  final reason = exposedLanCidrs.isEmpty
+      ? '本次隧道未开放 LAN'
+      : '本次网段未覆盖 $lanIp';
+  return EvaluatedPublishedService(
+    status: PublishedServiceSessionStatus.blocked,
+    displayText: '$lanIp:$port',
+    sourceLabel: sourceLabel,
+    actionLabel: '复制',
+    resolvedHost: lanIp,
+    resolvedPort: port,
+    warningReason: reason,
+  );
+}
+
+class RuleChangeDescription {
+  const RuleChangeDescription({
+    required this.needed,
+    this.invalid = false,
+    this.okText = '规则已放行',
+    this.summary = '',
+    this.diffLines = const [],
+    this.checkLabel = '',
+    this.saveButtonLabel = '保存目录',
+    this.adjustmentPayload = const {'kind': 'none'},
+  });
+
+  final bool needed;
+  final bool invalid;
+  final String okText;
+  final String summary;
+  final List<String> diffLines;
+  final String checkLabel;
+  final String saveButtonLabel;
+  final Map<String, dynamic> adjustmentPayload;
+}
+
+/// 生成被动端防火墙/LAN 联动变更说明与提交载荷（表单与列表确认面板共用）。
+RuleChangeDescription describePublishedServiceRuleChange({
+  required String targetType,
+  required String protocol,
+  required int port,
+  required String lanIp,
+  required Map<String, dynamic> serviceAccessPolicy,
+  required bool lanEnabled,
+  required List<String> lanCidrs,
+}) {
+  final transport = publishedServiceTransport(protocol);
+  final transportUpper = transport.toUpperCase();
+
+  if (targetType == 'virtual_ip') {
+    if (isInboundPortAllowed(serviceAccessPolicy, protocol, port)) {
+      return RuleChangeDescription(
+        needed: false,
+        okText: '规则已放行（$transportUpper $port）',
+      );
+    }
+    final mode =
+        (serviceAccessPolicy['mode']?.toString() ?? 'all').toLowerCase();
+    if (mode == 'allowlist') {
+      return RuleChangeDescription(
+        needed: true,
+        summary: '当前入站规则未放行 $transportUpper $port。',
+        diffLines: [
+          '变更：在「仅允许指定服务」中新增放行 $transportUpper $port',
+          '生效范围：适用于所有对端（快捷服务目录本身仅同账号可见）',
+        ],
+        checkLabel: '保存并放行 $transportUpper $port',
+        saveButtonLabel: '保存并放行 $transportUpper $port',
+        adjustmentPayload: {
+          'kind': 'allow_inbound_port',
+          'transport': transport,
+          'port': port,
+          'from_deny': false,
+        },
+      );
+    }
+    return RuleChangeDescription(
+      needed: true,
+      summary: '当前入站规则为「阻止对端访问本机」，未放行 $transportUpper $port。',
+      diffLines: [
+        '模式变更：阻止对端访问本机 → 仅允许指定服务',
+        '放行规则：仅放行 $transportUpper $port（不恢复此前旧白名单端口），适用于所有对端',
+      ],
+      checkLabel: '切换为白名单并仅放行 $transportUpper $port',
+      saveButtonLabel: '保存并放行 $transportUpper $port',
+      adjustmentPayload: {
+        'kind': 'allow_inbound_port',
+        'transport': transport,
+        'port': port,
+        'from_deny': true,
+      },
+    );
+  }
+
+  final cleanIp = lanIp.trim();
+  if (parseIpv4ToU32(cleanIp) == null) {
+    return const RuleChangeDescription(
+      needed: true,
+      invalid: true,
+      summary: '请输入合法的目标局域网 IPv4 地址（例如 192.168.1.50）。',
+    );
+  }
+  final covered = ipInCidrs(cleanIp, lanCidrs);
+  if (lanEnabled && covered) {
+    return RuleChangeDescription(
+      needed: false,
+      okText: '规则已放行（LAN 已开启且覆盖 $cleanIp）',
+    );
+  }
+  final nextCidrs =
+      covered ? List<String>.from(lanCidrs) : [...lanCidrs, '$cleanIp/32'];
+  final lines = <String>[
+    if (!lanEnabled) '开关变更：关闭 → 开启 LAN 网段访问',
+    '开启后将生效的全部网段：${nextCidrs.join(', ')}',
+    if (!covered) '注意：$cleanIp/32 放开的是该主机的全部端口，而非仅此服务端口',
+  ];
+  return RuleChangeDescription(
+    needed: true,
+    summary: !lanEnabled
+        ? (covered
+            ? 'LAN 网段访问当前已关闭（$cleanIp 已在已配置网段中）。'
+            : 'LAN 网段访问当前已关闭，且未覆盖 $cleanIp。')
+        : '当前已配置 LAN 网段未覆盖 $cleanIp。',
+    diffLines: lines,
+    checkLabel: !lanEnabled
+        ? (covered ? '开启 LAN 访问' : '开启 LAN 访问并加入 $cleanIp/32')
+        : '将 $cleanIp/32 加入 LAN 网段',
+    saveButtonLabel: !lanEnabled ? '保存并开启 LAN' : '保存并加入 $cleanIp/32',
+    adjustmentPayload: {
+      'kind': 'expose_lan_host',
+      'lan_ip': cleanIp,
+    },
+  );
+}
+
+/// 从设备对象中提取勾选展示的快捷服务列表。
+List<Map<String, dynamic>> extractPublishedServices(
+    Map<String, dynamic>? device) {
+  if (device == null) return const [];
+  final raw = device['published_services'];
+  if (raw is! List) return const [];
+  return raw
+      .whereType<Map>()
+      .map((item) => Map<String, dynamic>.from(item))
+      .where((item) => item['enabled'] != false)
+      .toList();
+}
+
+/// 统一 Split Action 下拉项模型。
+class SplitActionItem {
+  const SplitActionItem({
+    required this.title,
+    this.subtitle,
+    required this.onSelected,
+  });
+
+  final String title;
+  final String? subtitle;
+  final VoidCallback onSelected;
+}
+
+/// 统一 Split Action 磁贴（左侧主操作 + 右侧 ▾ Alt 下拉菜单），供远程桌面与快捷服务共用。
+class SplitActionTile extends StatelessWidget {
+  const SplitActionTile({
+    super.key,
+    required this.label,
+    this.subtitle,
+    this.tag,
+    this.warning,
+    this.tooltip,
+    this.icon,
+    this.leading,
+    this.primary = false,
+    this.onTap,
+    this.altItems = const [],
+  });
+
+  final String label;
+  final String? subtitle;
+  final String? tag;
+  final String? warning;
+  final String? tooltip;
+  final String? icon;
+  final Widget? leading;
+  final bool primary;
+  final VoidCallback? onTap;
+  final List<SplitActionItem> altItems;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = FluentPalette.of(context);
+    final enabled = onTap != null;
+    final bg = primary && enabled
+        ? palette.accent
+        : (enabled ? palette.elevated : palette.subtle);
+    final fg = primary && enabled
+        ? palette.onAccent
+        : (enabled ? palette.text : palette.disabled);
+    final subFg = primary && enabled
+        ? palette.onAccent.withOpacity(0.85)
+        : palette.tertiary;
+    final borderColor = primary && enabled
+        ? palette.accent
+        : (enabled ? palette.controlBorder : palette.stroke);
+
+    final content = Container(
+      constraints: const BoxConstraints(minHeight: 48),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: borderColor),
+      ),
+      child: IntrinsicHeight(
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child: InkWell(
+                borderRadius: altItems.isNotEmpty
+                    ? const BorderRadius.horizontal(left: Radius.circular(5))
+                    : BorderRadius.circular(5),
+                onTap: onTap,
+                child: Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  child: Row(
+                    children: [
+                      if (leading != null) ...[
+                        leading!,
+                        const SizedBox(width: 10),
+                      ] else if (icon != null) ...[
+                        SourceIcon(icon!, size: 18, color: fg),
+                        const SizedBox(width: 10),
+                      ],
+                      Expanded(
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    label,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: fg,
+                                    ),
+                                  ),
+                                ),
+                                if (tag != null && tag!.isNotEmpty) ...[
+                                  const SizedBox(width: 6),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 5, vertical: 1),
+                                    decoration: BoxDecoration(
+                                      color: primary && enabled
+                                          ? palette.onAccent.withOpacity(0.18)
+                                          : palette.subtle,
+                                      borderRadius: BorderRadius.circular(4),
+                                    ),
+                                    child: Text(
+                                      tag!,
+                                      style: TextStyle(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w500,
+                                        color: primary && enabled
+                                            ? palette.onAccent
+                                            : palette.secondary,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                            if (subtitle != null && subtitle!.isNotEmpty)
+                              Text(
+                                subtitle!,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontFamily: desktopMonospace,
+                                  fontFamilyFallback: desktopMonospaceFallback,
+                                  fontSize: 11.5,
+                                  color: subFg,
+                                ),
+                              ),
+                            if (warning != null && warning!.isNotEmpty)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 2),
+                                child: Text(
+                                  '⚠ $warning',
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    color: palette.warning,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            if (altItems.isNotEmpty) ...[
+              VerticalDivider(
+                width: 1,
+                thickness: 1,
+                color: primary && enabled
+                    ? palette.onAccent.withOpacity(0.28)
+                    : palette.stroke,
+              ),
+              PopupMenuButton<int>(
+                enabled: enabled,
+                tooltip: context.tr('更多操作'),
+                padding: EdgeInsets.zero,
+                onSelected: (index) => altItems[index].onSelected(),
+                itemBuilder: (context) => [
+                  for (var i = 0; i < altItems.length; i++)
+                    PopupMenuItem<int>(
+                      value: i,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(altItems[i].title,
+                              style: const TextStyle(
+                                  fontSize: 12.5, fontWeight: FontWeight.w500)),
+                          if (altItems[i].subtitle != null &&
+                              altItems[i].subtitle!.isNotEmpty)
+                            Text(
+                              altItems[i].subtitle!,
+                              style: TextStyle(
+                                fontFamily: desktopMonospace,
+                                fontFamilyFallback: desktopMonospaceFallback,
+                                fontSize: 11,
+                                color: palette.tertiary,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                ],
+                child: SizedBox(
+                  width: 30,
+                  child: Center(
+                    child: Icon(
+                      Icons.arrow_drop_down,
+                      size: 18,
+                      color: enabled ? fg : palette.disabled,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+
+    if (tooltip != null && tooltip!.isNotEmpty) {
+      return Tooltip(message: tooltip!, child: content);
+    }
+    return content;
+  }
+}
+
+/// 主动端设备详情页的「快捷服务」分区（0 条时隐藏整个分区，与外部工具按协议联动）。
+class PublishedServicesDeviceSection extends StatefulWidget {
+  final List<Map<String, dynamic>> externalTools;
+  final void Function(
+    Map<String, dynamic> tool,
+    String host,
+    int port,
+    String username,
+  )? onLaunchToolForService;
+  final ValueChanged<String>? onOpenUrl;
+  final VoidCallback? onDownloadRustDesk;
+  final VoidCallback? onManageTools;
+
+  const PublishedServicesDeviceSection({
+    super.key,
+    required this.services,
+    required this.connected,
+    required this.peerVirtualIp,
+    required this.exposedLanCidrs,
+    required this.onCopy,
+    this.externalTools = const [],
+    this.onLaunchToolForService,
+    this.onOpenUrl,
+    this.onDownloadRustDesk,
+    this.onManageTools,
+  });
+
+  @override
+  State<PublishedServicesDeviceSection> createState() =>
+      _PublishedServicesDeviceSectionState();
+}
+
+class _PublishedServicesDeviceSectionState
+    extends State<PublishedServicesDeviceSection> {
+  bool expanded = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final total = widget.services.length;
+    if (total == 0) return const SizedBox.shrink();
+
+    final palette = FluentPalette.of(context);
+    final visible = expanded ? widget.services : widget.services.take(4).toList();
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 18),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(child: sectionTitle(context, '快捷服务')),
+              if (!widget.connected)
+                Text(
+                  context.tr('连接后可用'),
+                  style: Theme.of(context)
+                      .textTheme
+                      .bodySmall
+                      ?.copyWith(color: palette.tertiary),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final columns = constraints.maxWidth >= 460 ? 2 : 1;
+              const spacing = 10.0;
+              final itemWidth = columns == 1
+                  ? constraints.maxWidth
+                  : (constraints.maxWidth - spacing) / 2;
+              return Wrap(
+                spacing: spacing,
+                runSpacing: spacing,
+                children: [
+                  for (final service in visible)
+                    SizedBox(
+                      width: itemWidth,
+                      child: _buildServiceTile(context, service),
+                    ),
+                ],
+              );
+            },
+          ),
+          if (total > 4)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                onPressed: () => setState(() => expanded = !expanded),
+                child: Text(
+                  expanded
+                      ? context.tr('收起')
+                      : '${context.tr('展开全部')}（${context.tr('共')} $total ${context.tr('项')}）',
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildServiceTile(BuildContext context, Map<String, dynamic> service) {
+    final evaluated = evaluateActivePublishedService(
+      service,
+      connected: widget.connected,
+      peerVirtualIp: widget.peerVirtualIp,
+      exposedLanCidrs: widget.exposedLanCidrs,
+    );
+    final protocol = (service['protocol']?.toString() ?? 'tcp').toLowerCase();
+    final name = service['name']?.toString() ?? '';
+    final username = service['username']?.toString().trim() ?? '';
+    final ready = evaluated.status == PublishedServiceSessionStatus.ready;
+    final matchedTools =
+        matchingExternalToolsForProtocol(widget.externalTools, protocol);
+    final validTools =
+        matchedTools.where((t) => t['executable_exists'] != false).toList();
+    final hasBrokenTool = matchedTools.isNotEmpty && validTools.isEmpty;
+    final canLaunchTools =
+        ready && validTools.isNotEmpty && widget.onLaunchToolForService != null;
+    final hostPort = '${evaluated.resolvedHost}:${evaluated.resolvedPort}';
+
+    VoidCallback? mainAction;
+    String subtitle = evaluated.displayText;
+    String tag = evaluated.sourceLabel;
+    final altItems = <SplitActionItem>[];
+
+    if (ready) {
+      if (canLaunchTools) {
+        final primaryTool = validTools.first;
+        final primaryToolName = primaryTool['name']?.toString() ?? '';
+        subtitle = '$primaryToolName · ${evaluated.displayText}';
+        mainAction = () => widget.onLaunchToolForService!(
+              primaryTool,
+              evaluated.resolvedHost,
+              evaluated.resolvedPort,
+              username,
+            );
+        for (final otherTool in validTools.skip(1)) {
+          altItems.add(SplitActionItem(
+            title: '用 ${otherTool['name'] ?? ''} 打开',
+            subtitle: hostPort,
+            onSelected: () => widget.onLaunchToolForService!(
+              otherTool,
+              evaluated.resolvedHost,
+              evaluated.resolvedPort,
+              username,
+            ),
+          ));
+        }
+        if (protocol == 'ssh') {
+          altItems.add(SplitActionItem(
+            title: '复制 SSH 命令',
+            subtitle: evaluated.primaryCopy,
+            onSelected: () => widget.onCopy(evaluated.primaryCopy),
+          ));
+        }
+        if (evaluated.protocolLink != null) {
+          altItems.add(SplitActionItem(
+            title: '复制协议链接',
+            subtitle: evaluated.protocolLink,
+            onSelected: () => widget.onCopy(evaluated.protocolLink!),
+          ));
+        }
+        altItems.add(SplitActionItem(
+          title: '复制地址和端口',
+          subtitle: hostPort,
+          onSelected: () => widget.onCopy(hostPort),
+        ));
+      } else if (protocol == 'rustdesk' && widget.onDownloadRustDesk != null) {
+        tag = '需下载';
+        subtitle = '首次点击按需下载 · $hostPort';
+        mainAction = widget.onDownloadRustDesk;
+        if (evaluated.protocolLink != null) {
+          altItems.add(SplitActionItem(
+            title: '复制协议链接',
+            subtitle: evaluated.protocolLink,
+            onSelected: () => widget.onCopy(evaluated.protocolLink!),
+          ));
+        }
+        altItems.add(SplitActionItem(
+          title: '复制地址和端口',
+          subtitle: hostPort,
+          onSelected: () => widget.onCopy(hostPort),
+        ));
+      } else if ((protocol == 'http' || protocol == 'https') &&
+          widget.onOpenUrl != null &&
+          evaluated.protocolLink != null) {
+        mainAction = () => widget.onOpenUrl!(evaluated.protocolLink!);
+        altItems.add(SplitActionItem(
+          title: '复制链接',
+          subtitle: evaluated.protocolLink,
+          onSelected: () => widget.onCopy(evaluated.protocolLink!),
+        ));
+        altItems.add(SplitActionItem(
+          title: '复制地址和端口',
+          subtitle: hostPort,
+          onSelected: () => widget.onCopy(hostPort),
+        ));
+      } else {
+        if (hasBrokenTool) tag = '路径失效';
+        mainAction = () => widget.onCopy(evaluated.primaryCopy);
+        if (evaluated.protocolLink != null &&
+            evaluated.protocolLink != evaluated.primaryCopy) {
+          altItems.add(SplitActionItem(
+            title: '复制协议链接',
+            subtitle: evaluated.protocolLink,
+            onSelected: () => widget.onCopy(evaluated.protocolLink!),
+          ));
+        }
+        if (evaluated.secondaryCopy != null &&
+            evaluated.secondaryCopy != evaluated.primaryCopy) {
+          altItems.add(SplitActionItem(
+            title: '复制地址和端口',
+            subtitle: evaluated.secondaryCopy,
+            onSelected: () => widget.onCopy(evaluated.secondaryCopy!),
+          ));
+        }
+        if (widget.onManageTools != null) {
+          altItems.add(SplitActionItem(
+            title: hasBrokenTool ? '修复外部客户端路径…' : '绑定外部客户端…',
+            onSelected: widget.onManageTools!,
+          ));
+        }
+      }
+    }
+
+    return SplitActionTile(
+      label: name,
+      subtitle: subtitle,
+      tag: tag,
+      warning: evaluated.warningReason.isEmpty ? null : evaluated.warningReason,
+      tooltip: name,
+      icon: _iconForProtocol(protocol),
+      onTap: mainAction,
+      altItems: altItems,
+    );
+  }
+
+  String _iconForProtocol(String protocol) {
+    switch (protocol) {
+      case 'rdp':
+      case 'vnc':
+      case 'rustdesk':
+        return 'Monitor';
+      case 'http':
+      case 'https':
+        return 'Connection';
+      default:
+        return 'CopyDocument';
+    }
+  }
+}
+
+/// 主动端隧道展开区的紧凑快捷服务列表（空段直接隐藏）。
+class PublishedServicesTunnelSection extends StatefulWidget {
+  const PublishedServicesTunnelSection({
+    super.key,
+    required this.services,
+    required this.peerVirtualIp,
+    required this.exposedLanCidrs,
+    required this.onCopy,
+  });
+
+  final List<Map<String, dynamic>> services;
+  final String peerVirtualIp;
+  final List<String> exposedLanCidrs;
+  final ValueChanged<String> onCopy;
+
+  @override
+  State<PublishedServicesTunnelSection> createState() =>
+      _PublishedServicesTunnelSectionState();
+}
+
+class _PublishedServicesTunnelSectionState
+    extends State<PublishedServicesTunnelSection> {
+  bool expanded = false;
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.services.isEmpty) return const SizedBox.shrink();
+    final palette = FluentPalette.of(context);
+    final total = widget.services.length;
+    final visible = expanded ? widget.services : widget.services.take(3).toList();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SizedBox(height: 10),
+        Divider(height: 1, color: palette.divider),
+        const SizedBox(height: 8),
+        Text(
+          context.tr('快捷服务'),
+          style: Theme.of(context)
+              .textTheme
+              .bodySmall
+              ?.copyWith(fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 4),
+        for (var i = 0; i < visible.length; i++) ...[
+          if (i > 0) Divider(height: 1, color: palette.divider),
+          _buildRow(context, palette, visible[i]),
+        ],
+        if (total > 3)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton(
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                minimumSize: const Size(0, 26),
+              ),
+              onPressed: () => setState(() => expanded = !expanded),
+              child: Text(
+                expanded
+                    ? context.tr('收起')
+                    : '${context.tr('展开全部')}（${context.tr('共')} $total ${context.tr('项')}）',
+                style: const TextStyle(fontSize: 12),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildRow(
+    BuildContext context,
+    FluentPalette palette,
+    Map<String, dynamic> service,
+  ) {
+    final evaluated = evaluateActivePublishedService(
+      service,
+      connected: true,
+      peerVirtualIp: widget.peerVirtualIp,
+      exposedLanCidrs: widget.exposedLanCidrs,
+    );
+    final protocol = (service['protocol']?.toString() ?? 'tcp').toUpperCase();
+    final name = service['name']?.toString() ?? '';
+    final ready = evaluated.status == PublishedServiceSessionStatus.ready;
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Row(
+        children: [
+          Text(
+            protocol,
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+              color: palette.accent,
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: Text('·', style: TextStyle(color: palette.tertiary)),
+          ),
+          Expanded(
+            flex: 2,
+            child: Tooltip(
+              message: name,
+              child: Text(
+                name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style:
+                    const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500),
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            flex: 3,
+            child: ready
+                ? SelectableText(
+                    evaluated.displayText,
+                    style: TextStyle(
+                      fontFamily: desktopMonospace,
+                      fontFamilyFallback: desktopMonospaceFallback,
+                      fontSize: 12,
+                      color: palette.regular,
+                    ),
+                  )
+                : Text(
+                    '⚠ ${evaluated.warningReason}',
+                    style: TextStyle(fontSize: 12, color: palette.warning),
+                  ),
+          ),
+          if (ready)
+            IconButton(
+              tooltip: context.tr(evaluated.actionLabel),
+              onPressed: () => widget.onCopy(evaluated.primaryCopy),
+              icon: const SourceIcon('CopyDocument', size: 14),
+              constraints: const BoxConstraints.tightFor(width: 24, height: 24),
+              padding: EdgeInsets.zero,
+            ),
+        ],
+      ),
+    );
+  }
+}

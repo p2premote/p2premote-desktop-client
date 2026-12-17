@@ -127,6 +127,14 @@ struct ServiceAccessArgs {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct PublishedServicesArgs {
+    services: Vec<crate::published_services::PublishedService>,
+    #[serde(default)]
+    adjustment: crate::published_services::RuleAdjustment,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct LanAccessArgs {
     enabled: bool,
     cidrs: Vec<String>,
@@ -1508,6 +1516,22 @@ async fn handle_web_command(
                 .await?,
             )
         }
+        "get_published_services" => {
+            command_data(dispatch_web_data(Data::GetPublishedServices, state).await?)
+        }
+        "save_published_services" => {
+            let args: PublishedServicesArgs = command_args(args)?;
+            command_data(
+                dispatch_web_data(
+                    Data::SavePublishedServices {
+                        services: args.services,
+                        adjustment: args.adjustment,
+                    },
+                    state,
+                )
+                .await?,
+            )
+        }
         "save_wgvpn_lan_access_config" => {
             let LanAccessArgs { enabled, cidrs } = command_args(args)?;
             let resp =
@@ -1716,6 +1740,8 @@ fn flutter_web_command_allowed(data: &Data) -> bool {
             | Data::GetWgvpnLanAccessConfig
             | Data::GetServiceAccessPolicy
             | Data::SaveServiceAccessPolicy { .. }
+            | Data::GetPublishedServices
+            | Data::SavePublishedServices { .. }
             | Data::GetConnectionPreferences
             | Data::SaveConnectionPreferences { .. }
             | Data::SaveWgvpnLanAccessConfig { .. }

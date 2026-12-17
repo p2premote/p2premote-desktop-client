@@ -127,9 +127,6 @@ fn current_capabilities() -> Vec<String> {
     {
         capabilities.push("punch_signal_ws_v1".into());
     }
-    if is_desktop_gui_edition() && rustdesk_tiny_executable_path().is_some() {
-        capabilities.push(CAPABILITY_RUSTDESK_TINY.to_string());
-    }
     capabilities
 }
 
@@ -253,6 +250,8 @@ pub struct DeviceInfo {
     pub wake_available: bool,
     #[serde(default)]
     pub capabilities: Vec<String>,
+    #[serde(default)]
+    pub published_services: Vec<crate::published_services::PublishedService>,
 }
 
 #[derive(Serialize)]
@@ -280,6 +279,7 @@ struct RegisterRequest {
     capabilities: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     wol_capability: Option<WOLCapability>,
+    published_services: Vec<crate::published_services::PublishedService>,
 }
 
 /// 业务响应 envelope 复用 http::ApiResponse<T>，按 data 类型别名。
@@ -309,6 +309,7 @@ pub struct DeviceStatusReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     wol_capability: Option<WOLCapability>,
     capabilities: Vec<String>,
+    published_services: Vec<crate::published_services::PublishedService>,
 }
 
 #[derive(Serialize)]
@@ -411,6 +412,9 @@ pub async fn register_current_device_auto(config: &mut MachineConfig) -> Result<
         remote_access,
         capabilities: current_capabilities(),
         wol_capability: crate::wol::collect_capability(),
+        published_services: crate::published_services::enabled_published_services(
+            &config.published_services,
+        ),
     };
     let client = shared_client();
     let resp = send_authed(config, |token| {
@@ -472,6 +476,9 @@ pub async fn collect_device_status_report(
         client_version: current_client_version(),
         wol_capability: crate::wol::collect_capability(),
         capabilities: current_capabilities(),
+        published_services: crate::published_services::enabled_published_services(
+            &config.published_services,
+        ),
     })
 }
 
@@ -1268,6 +1275,7 @@ mod tests {
             client_version: "1.7.3-3becb9".to_string(),
             wol_capability: None,
             capabilities: vec![CAPABILITY_RUSTDESK_TINY.to_string()],
+            published_services: Vec::new(),
         };
 
         let value = serde_json::to_value(report).unwrap();

@@ -86,6 +86,9 @@ pub struct MachineConfig {
     /// Automatic tunnel keep preferences saved only on this source device.
     #[serde(default)]
     pub auto_keep_settings: Vec<crate::auto_keep::AutoKeepSetting>,
+    /// 被动端发布的快捷服务目录（仅同账号设备可见）。
+    #[serde(default)]
+    pub published_services: Vec<crate::published_services::PublishedService>,
 }
 
 /// 不属于用户配置的持久化运行时状态。
@@ -164,6 +167,7 @@ impl Default for MachineConfig {
             cached_public_network_checked_at: 0,
             invite_temporary_password: None,
             auto_keep_settings: Vec::new(),
+            published_services: Vec::new(),
         }
     }
 }

@@ -202,18 +202,22 @@ fn execute(request: &str) -> Result<String, String> {
             let tool_id = value["c"]["tool_id"]
                 .as_str()
                 .ok_or_else(|| "缺少外置工具 ID".to_owned())?;
+            let override_host = value["c"]["host"].as_str();
             let override_port = value["c"]["port"].as_u64().and_then(|p| u16::try_from(p).ok());
             let rdp_port = value["c"]["rdp_port"]
                 .as_u64()
                 .and_then(|p| u16::try_from(p).ok());
             let device_name = value["c"]["device_name"].as_str();
+            let username = value["c"]["username"].as_str();
             let launched = external_tools::launch_tool(
                 runtime()?,
                 peer_device_id,
                 tool_id,
+                override_host,
                 override_port,
                 rdp_port,
                 device_name,
+                username,
             )?;
             return Ok(serde_json::json!({
                 "t": "CommandResponse",

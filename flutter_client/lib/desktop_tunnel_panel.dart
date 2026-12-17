@@ -4,6 +4,7 @@ import 'client_style.dart';
 import 'connection_display.dart';
 import 'device_display.dart';
 import 'localization.dart';
+import 'published_services.dart';
 
 class DesktopTunnelPanel extends StatefulWidget {
   const DesktopTunnelPanel(
@@ -478,38 +479,58 @@ class _DesktopTunnelPanelState extends State<DesktopTunnelPanel> {
           color: FluentPalette.of(context).subtle,
           borderRadius: BorderRadius.circular(6),
         ),
-        child: LayoutBuilder(
-            builder: (context, constraints) =>
-                Wrap(spacing: 24, runSpacing: 8, children: [
-                  for (final entry in values.entries)
-                    SizedBox(
-                        width: constraints.maxWidth >= 424
-                            ? (constraints.maxWidth - 24) / 2
-                            : constraints.maxWidth,
-                        child: Row(children: [
+        child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              LayoutBuilder(
+                  builder: (context, constraints) =>
+                      Wrap(spacing: 24, runSpacing: 8, children: [
+                        for (final entry in values.entries)
                           SizedBox(
-                              width: 90,
-                              child: Text(entry.key,
-                                  style:
-                                      Theme.of(context).textTheme.bodySmall)),
-                          const SizedBox(width: 8),
-                          Expanded(
-                              child: SelectableText(entry.value,
-                                  style: const TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w500))),
-                          if (entry.value != '—' &&
-                              [context.tr('对端虚拟 IP'), context.tr('本机虚拟 IP')]
-                                  .contains(entry.key))
-                            IconButton(
-                                tooltip: context.tr('复制地址'),
-                                onPressed: () => widget.onCopy(entry.value),
-                                icon:
-                                    const SourceIcon('CopyDocument', size: 14),
-                                constraints: const BoxConstraints.tightFor(
-                                    width: 24, height: 24),
-                                padding: EdgeInsets.zero),
-                        ])),
-                ])));
+                              width: constraints.maxWidth >= 424
+                                  ? (constraints.maxWidth - 24) / 2
+                                  : constraints.maxWidth,
+                              child: Row(children: [
+                                SizedBox(
+                                    width: 90,
+                                    child: Text(entry.key,
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .bodySmall)),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                    child: SelectableText(entry.value,
+                                        style: const TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w500))),
+                                if (entry.value != '—' &&
+                                    [
+                                      context.tr('对端虚拟 IP'),
+                                      context.tr('本机虚拟 IP')
+                                    ].contains(entry.key))
+                                  IconButton(
+                                      tooltip: context.tr('复制地址'),
+                                      onPressed: () =>
+                                          widget.onCopy(entry.value),
+                                      icon: const SourceIcon('CopyDocument',
+                                          size: 14),
+                                      constraints:
+                                          const BoxConstraints.tightFor(
+                                              width: 24, height: 24),
+                                      padding: EdgeInsets.zero),
+                              ])),
+                      ])),
+              if (peer != null)
+                PublishedServicesTunnelSection(
+                  services: extractPublishedServices(peer),
+                  peerVirtualIp: '${session['peer_virtual_ip'] ?? ''}',
+                  exposedLanCidrs:
+                      (session['exposed_lan_cidrs'] as List? ?? const [])
+                          .map((e) => e.toString())
+                          .where((e) => e.isNotEmpty)
+                          .toList(),
+                  onCopy: widget.onCopy,
+                ),
+            ]));
   }
 }
