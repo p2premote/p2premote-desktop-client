@@ -500,6 +500,26 @@ pub async fn wake_device(config: &mut MachineConfig, device_id: i64) -> Result<S
         .to_string())
 }
 
+static STATUS_REPORT_LOCK: once_cell::sync::Lazy<tokio::sync::Mutex<()>> =
+    once_cell::sync::Lazy::new(|| tokio::sync::Mutex::new(()));
+
+/// 获取全局串行设备状态上报锁，确保周期心跳与配置变更上报按顺序采样与发送。
+pub async fn lock_status_report() -> tokio::sync::MutexGuard<'static, ()> {
+    STATUS_REPORT_LOCK.lock().await
+}
+
+/// 在全局串行锁保护下读取最新本机配置并立即上报一次设备状态快照。
+pub async fn report_latest_device_status_serialized() -> Result<Option<DeviceStatusReport>> {
+    let _guard = lock_status_report().await;
+    let mut cfg = crate::config::load_machine_config()?;
+    if cfg.auth_token.is_none() || cfg.device_id.is_none() {
+        return Ok(None);
+    }
+    let report = collect_device_status_report(&mut cfg).await?;
+    send_device_status_report(&mut cfg, &report).await?;
+    Ok(Some(report))
+}
+
 pub async fn send_device_status_report(
     config: &mut MachineConfig,
     request: &DeviceStatusReport,

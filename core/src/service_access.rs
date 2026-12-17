@@ -109,6 +109,60 @@ pub fn save(policy: ServiceAccessPolicy) -> Result<serde_json::Value> {
     Ok(serde_json::json!({ "policy": policy, "applied": true }))
 }
 
+/// 在 `APPLIED` 策略锁内原子计算并生效入站策略，同时在单次配置写入中持久化策略与附加设置。
+/// 若防火墙生效或配置持久化失败，沿用原有回滚机制，避免策略与目录分裂。
+pub fn update_with_settings<F, P>(
+    compute_policy: F,
+    update_extra: P,
+) -> Result<ServiceAccessPolicy>
+where
+    F: FnOnce(&ServiceAccessPolicy) -> Result<Option<ServiceAccessPolicy>>,
+    P: FnOnce(&mut crate::config::MachineConfig) -> Result<()>,
+{
+    let mut applied = APPLIED.lock();
+    let config = crate::config::load_machine_config()?;
+    let previous = applied
+        .clone()
+        .unwrap_or(config.service_access.clone())
+        .normalized()?;
+
+    let next_policy = match compute_policy(&previous)? {
+        Some(policy) => {
+            let normalized = policy.normalized()?;
+            if let Err(error) = apply_backend(&normalized, &config) {
+                if let Err(rollback) = rollback_policy(&previous, &config, &mut applied) {
+                    return Err(anyhow!(
+                        "Policy apply failed: {error}; rollback failed: {rollback}"
+                    ));
+                }
+                return Err(error);
+            }
+            Some(normalized)
+        }
+        None => None,
+    };
+
+    if let Err(error) = crate::config::update_machine_settings(|cfg| {
+        if let Some(ref policy) = next_policy {
+            cfg.service_access = policy.clone();
+        }
+        update_extra(cfg)
+    }) {
+        if next_policy.is_some() {
+            if let Err(rollback) = rollback_policy(&previous, &config, &mut applied) {
+                return Err(anyhow!(
+                    "Policy persistence failed: {error}; rollback failed: {rollback}"
+                ));
+            }
+        }
+        return Err(error);
+    }
+
+    let final_policy = next_policy.unwrap_or(previous);
+    *applied = Some(final_policy.clone());
+    Ok(final_policy)
+}
+
 fn rollback_policy(
     previous: &ServiceAccessPolicy,
     config: &crate::config::MachineConfig,

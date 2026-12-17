@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'client_style.dart';
-import 'fluent_palette.dart';
 import 'localization.dart';
 
 /// 将服务协议映射为入站防火墙的传输层协议（udp -> udp，其余 -> tcp）。
@@ -594,7 +593,7 @@ class SplitActionTile extends StatelessWidget {
               ),
               PopupMenuButton<int>(
                 enabled: enabled,
-                tooltip: context.tr('更多操作'),
+                tooltip: context.tr('更多连接选项'),
                 padding: EdgeInsets.zero,
                 onSelected: (index) => altItems[index].onSelected(),
                 itemBuilder: (context) => [
@@ -649,6 +648,11 @@ class SplitActionTile extends StatelessWidget {
 
 /// 主动端设备详情页的「快捷服务」分区（0 条时隐藏整个分区，与外部工具按协议联动）。
 class PublishedServicesDeviceSection extends StatefulWidget {
+  final List<Map<String, dynamic>> services;
+  final bool connected;
+  final String peerVirtualIp;
+  final List<String> exposedLanCidrs;
+  final ValueChanged<String> onCopy;
   final List<Map<String, dynamic>> externalTools;
   final void Function(
     Map<String, dynamic> tool,
@@ -657,8 +661,10 @@ class PublishedServicesDeviceSection extends StatefulWidget {
     String username,
   )? onLaunchToolForService;
   final ValueChanged<String>? onOpenUrl;
-  final VoidCallback? onDownloadRustDesk;
+  final void Function(String host, int port)? onDownloadRustDesk;
   final VoidCallback? onManageTools;
+  final bool rustDeskSupported;
+  final bool rustDeskInstalled;
 
   const PublishedServicesDeviceSection({
     super.key,
@@ -672,6 +678,8 @@ class PublishedServicesDeviceSection extends StatefulWidget {
     this.onOpenUrl,
     this.onDownloadRustDesk,
     this.onManageTools,
+    this.rustDeskSupported = true,
+    this.rustDeskInstalled = false,
   });
 
   @override
@@ -814,10 +822,16 @@ class _PublishedServicesDeviceSectionState
           subtitle: hostPort,
           onSelected: () => widget.onCopy(hostPort),
         ));
-      } else if (protocol == 'rustdesk' && widget.onDownloadRustDesk != null) {
+      } else if (protocol == 'rustdesk' &&
+          !widget.rustDeskInstalled &&
+          widget.rustDeskSupported &&
+          widget.onDownloadRustDesk != null) {
         tag = '需下载';
         subtitle = '首次点击按需下载 · $hostPort';
-        mainAction = widget.onDownloadRustDesk;
+        mainAction = () => widget.onDownloadRustDesk!(
+              evaluated.resolvedHost,
+              evaluated.resolvedPort,
+            );
         if (evaluated.protocolLink != null) {
           altItems.add(SplitActionItem(
             title: '复制协议链接',
@@ -904,12 +918,14 @@ class PublishedServicesTunnelSection extends StatefulWidget {
   const PublishedServicesTunnelSection({
     super.key,
     required this.services,
+    required this.connected,
     required this.peerVirtualIp,
     required this.exposedLanCidrs,
     required this.onCopy,
   });
 
   final List<Map<String, dynamic>> services;
+  final bool connected;
   final String peerVirtualIp;
   final List<String> exposedLanCidrs;
   final ValueChanged<String> onCopy;
@@ -976,7 +992,7 @@ class _PublishedServicesTunnelSectionState
   ) {
     final evaluated = evaluateActivePublishedService(
       service,
-      connected: true,
+      connected: widget.connected,
       peerVirtualIp: widget.peerVirtualIp,
       exposedLanCidrs: widget.exposedLanCidrs,
     );

@@ -230,6 +230,10 @@ pub fn load_and_sync(explicit_rustdesk_path: Option<&str>) -> Result<ExternalToo
                     existing.default_port = Some(21118);
                     mutated = true;
                 }
+                if existing.protocols.is_empty() {
+                    existing.protocols = vec!["rustdesk".to_string()];
+                    mutated = true;
+                }
             }
         } else {
             for tool in &mut cfg.tools {
@@ -683,6 +687,42 @@ pub fn open_config_folder() -> Result<(), String> {
     Ok(())
 }
 
+/// 按实际命中的 SSH 可执行文件生成参数模板，区分终端包装器与直接 ssh 客户端。
+pub fn default_ssh_preset_args(executable_path: &str) -> Vec<String> {
+    let lower = executable_path.trim().to_ascii_lowercase();
+    if lower.ends_with("ssh.exe") || lower.ends_with("/ssh") || lower == "ssh" {
+        vec![
+            "-p".to_string(),
+            "{port}".to_string(),
+            "{user_host}".to_string(),
+        ]
+    } else if lower.ends_with("terminal.app") {
+        Vec::new()
+    } else if lower.ends_with("wt.exe") || lower == "wt" {
+        vec![
+            "ssh".to_string(),
+            "-p".to_string(),
+            "{port}".to_string(),
+            "{user_host}".to_string(),
+        ]
+    } else if cfg!(windows) {
+        vec![
+            "ssh".to_string(),
+            "-p".to_string(),
+            "{port}".to_string(),
+            "{user_host}".to_string(),
+        ]
+    } else {
+        vec![
+            "-e".to_string(),
+            "ssh".to_string(),
+            "-p".to_string(),
+            "{port}".to_string(),
+            "{user_host}".to_string(),
+        ]
+    }
+}
+
 /// 探测当前主机上常见第三方远程工具的预设列表（含自动扫描路径）。
 pub fn detect_presets() -> Vec<ExternalTool> {
     let first_existing = |candidates: &[&str]| -> String {
@@ -695,7 +735,7 @@ pub fn detect_presets() -> Vec<ExternalTool> {
     };
 
     #[cfg(windows)]
-    let (rustdesk_candidates, vnc_candidates, moonlight_candidates, ssh_candidates, ssh_args) = (
+    let (rustdesk_candidates, vnc_candidates, moonlight_candidates, ssh_candidates) = (
         &[
             r"C:\Program Files\RustDesk\rustdesk.exe",
             r"C:\Program Files (x86)\RustDesk\rustdesk.exe",
@@ -710,11 +750,10 @@ pub fn detect_presets() -> Vec<ExternalTool> {
             r"C:\Program Files\Moonlight Game Streaming Project\Moonlight.exe",
         ][..],
         &["wt.exe", r"C:\Windows\System32\OpenSSH\ssh.exe"][..],
-        vec!["ssh".to_string(), "{ip}".to_string()],
     );
 
     #[cfg(target_os = "macos")]
-    let (rustdesk_candidates, vnc_candidates, moonlight_candidates, ssh_candidates, ssh_args) = (
+    let (rustdesk_candidates, vnc_candidates, moonlight_candidates, ssh_candidates) = (
         &["/Applications/RustDesk.app"][..],
         &[
             "/Applications/VNC Viewer.app",
@@ -723,17 +762,18 @@ pub fn detect_presets() -> Vec<ExternalTool> {
         ][..],
         &["/Applications/Moonlight.app"][..],
         &["/System/Applications/Utilities/Terminal.app"][..],
-        Vec::<String>::new(),
     );
 
     #[cfg(all(unix, not(target_os = "macos")))]
-    let (rustdesk_candidates, vnc_candidates, moonlight_candidates, ssh_candidates, ssh_args) = (
+    let (rustdesk_candidates, vnc_candidates, moonlight_candidates, ssh_candidates) = (
         &["/usr/bin/rustdesk", "rustdesk"][..],
         &["/usr/bin/vncviewer", "vncviewer", "/usr/bin/remmina"][..],
         &["/usr/bin/moonlight", "moonlight"][..],
         &["/usr/bin/x-terminal-emulator", "/usr/bin/gnome-terminal", "xterm"][..],
-        vec!["-e".to_string(), "ssh".to_string(), "{ip}".to_string()],
     );
+
+    let ssh_executable = first_existing(ssh_candidates);
+    let ssh_args = default_ssh_preset_args(&ssh_executable);
 
     let mut presets = vec![
         ExternalTool {
@@ -780,7 +820,7 @@ pub fn detect_presets() -> Vec<ExternalTool> {
         ExternalTool {
             id: "ssh-terminal".to_string(),
             name: "SSH 终端".to_string(),
-            executable_path: first_existing(ssh_candidates),
+            executable_path: ssh_executable,
             default_port: Some(22),
             args_template: ssh_args,
             icon: ToolIcon {
@@ -995,12 +1035,18 @@ mod tests {
             ]
         );
 
-        let ssh_tpl = vec!["ssh".to_string(), "{user_host}".to_string(), "-p".to_string(), "{port}".to_string()];
-        let (ssh_args, _) = resolve_launch_args(&ssh_tpl, "10.10.100.10", Some(2222), None, "NAS", "root");
-        assert_eq!(ssh_args, vec!["ssh", "root@10.10.100.10", "-p", "2222"]);
+        let wt_tpl = default_ssh_preset_args("wt.exe");
+        let (wt_args, _) = resolve_launch_args(&wt_tpl, "10.10.100.10", Some(2222), None, "NAS", "root");
+        assert_eq!(wt_args, vec!["ssh", "-p", "2222", "root@10.10.100.10"]);
 
-        let (ssh_no_user, _) = resolve_launch_args(&ssh_tpl, "10.10.100.10", Some(22), None, "NAS", "");
-        assert_eq!(ssh_no_user, vec!["ssh", "10.10.100.10", "-p", "22"]);
+        let direct_ssh_tpl = default_ssh_preset_args(r"C:\Windows\System32\OpenSSH\ssh.exe");
+        let (direct_args, _) =
+            resolve_launch_args(&direct_ssh_tpl, "10.10.100.10", Some(2222), None, "NAS", "root");
+        assert_eq!(direct_args, vec!["-p", "2222", "root@10.10.100.10"]);
+
+        let (ssh_no_user, _) =
+            resolve_launch_args(&direct_ssh_tpl, "10.10.100.10", Some(22), None, "NAS", "");
+        assert_eq!(ssh_no_user, vec!["-p", "22", "10.10.100.10"]);
         assert_eq!(
             normalize_tool_protocols(&[" SSH ".into(), "ssh".into(), "invalid".into(), "VNC".into()]),
             vec!["ssh".to_string(), "vnc".to_string()]

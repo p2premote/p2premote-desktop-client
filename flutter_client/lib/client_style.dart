@@ -16,6 +16,9 @@ TextStyle desktopHeadingStyle(BuildContext context, double size) =>
         letterSpacing:
             clientLocale.value.languageCode == 'en' ? -size * .01 : 0);
 
+Widget sectionTitle(BuildContext context, String title) =>
+    Text(context.tr(title), style: desktopHeadingStyle(context, 16));
+
 ThemeData clientTheme(Brightness brightness) {
   final dark = brightness == Brightness.dark;
   final fluent = FluentPalette(brightness);

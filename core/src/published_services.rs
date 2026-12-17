@@ -114,15 +114,16 @@ pub fn normalize_published_service(raw: PublishedService) -> Result<PublishedSer
     };
 
     let path = if protocol == "http" || protocol == "https" {
-        let p = raw.path.trim().to_string();
+        let raw_p = raw.path.trim();
+        let p = if !raw_p.is_empty() && !raw_p.starts_with('/') {
+            format!("/{}", raw_p)
+        } else {
+            raw_p.to_string()
+        };
         if p.chars().count() > 256 || has_control_or_space(&p) {
             return Err(anyhow!("路径不能包含空白或控制字符且不超过 256 字符"));
         }
-        if !p.is_empty() && !p.starts_with('/') {
-            format!("/{}", p)
-        } else {
-            p
-        }
+        p
     } else {
         String::new()
     };
@@ -262,10 +263,10 @@ pub fn compute_adjusted_lan_config(
     Ok((true, next_cidrs))
 }
 
-/// 读取当前本机快捷服务目录与策略快照。
+/// 读取当前本机快捷服务目录与策略快照（配置异常时显式报错，避免误当空表覆盖）。
 pub fn get_state() -> Result<serde_json::Value> {
     let config = crate::config::load_machine_config()?;
-    let services = normalize_published_services(config.published_services).unwrap_or_default();
+    let services = normalize_published_services(config.published_services)?;
     let policy = config.service_access.normalized()?;
     Ok(serde_json::json!({
         "services": services,
@@ -296,19 +297,13 @@ pub fn save_with_adjustment(
             port,
             from_deny,
         } => {
-            let current = crate::config::load_machine_config()?
-                .service_access
-                .normalized()?;
-            if let Some(next_policy) =
-                compute_adjusted_inbound_policy(&current, &transport, port, from_deny)?
-            {
-                // 先通过 service_access::save 校验并即时生效防火墙规则，失败则不落盘目录。
-                crate::service_access::save(next_policy)?;
-            }
-            crate::config::update_machine_settings(|config| {
-                config.published_services = normalized.clone();
-                Ok(())
-            })?;
+            crate::service_access::update_with_settings(
+                |current| compute_adjusted_inbound_policy(current, &transport, port, from_deny),
+                |config| {
+                    config.published_services = normalized.clone();
+                    Ok(())
+                },
+            )?;
         }
         RuleAdjustment::ExposeLanHost { lan_ip } => {
             crate::config::update_machine_settings(|config| {

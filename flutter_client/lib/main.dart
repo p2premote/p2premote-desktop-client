@@ -1341,7 +1341,11 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
     await refresh();
   }
 
-  Future<void> launchRustDeskForDevice(Map<String, dynamic> device) async {
+  Future<void> launchRustDeskForDevice(
+    Map<String, dynamic> device, {
+    String? overrideHost,
+    int? overridePort,
+  }) async {
     final desktopComp = status['desktop_component'];
     if (!ClientPlatform.isBrowserWeb &&
         desktopComp is Map &&
@@ -1368,9 +1372,45 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
           .where((t) => t['id']?.toString() == 'rustdesk-tiny')
           .toList();
       if (synced.isNotEmpty) {
-        await launchExternalToolForDevice(device, synced.first);
+        await launchExternalToolForDevice(
+          device,
+          synced.first,
+          overrideHost: overrideHost,
+          overridePort: overridePort,
+        );
         return;
       }
+      if ((overrideHost != null && overrideHost.trim().isNotEmpty) ||
+          (overridePort != null && overridePort > 0)) {
+        final fallbackHost = overrideHost?.trim().isNotEmpty == true
+            ? overrideHost!.trim()
+            : (sessionFor(device['device_id'])?['peer_virtual_ip']
+                    ?.toString() ??
+                '');
+        final fallbackAddr = fallbackHost.isEmpty
+            ? ''
+            : (overridePort != null && overridePort > 0
+                ? '$fallbackHost:$overridePort'
+                : fallbackHost);
+        if (fallbackAddr.isNotEmpty) {
+          try {
+            await Clipboard.setData(ClipboardData(text: fallbackAddr));
+          } catch (_) {}
+        }
+        if (!mounted) return;
+        _showSnack(fallbackAddr.isNotEmpty
+            ? context
+                .tr('组件已安装但未同步到外置工具，请重试；地址已复制：{address}')
+                .replaceAll('{address}', fallbackAddr)
+            : context.tr('组件已安装但未同步到外置工具，请重试'));
+        return;
+      }
+    }
+    if ((overrideHost != null && overrideHost.trim().isNotEmpty) ||
+        (overridePort != null && overridePort > 0)) {
+      if (!mounted) return;
+      _showSnack(context.tr('请先在「设置 → 外部客户端」中确认 RustDesk 工具配置'));
+      return;
     }
     if (!await confirmHeadlessIfNeeded(device)) return;
     if (!mounted) return;
@@ -2546,6 +2586,12 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                               overrideHost: host,
                               overridePort: port,
                               username: username,
+                            ),
+                            onDownloadRustDeskForService: (host, port) =>
+                                launchRustDeskForDevice(
+                              device,
+                              overrideHost: host,
+                              overridePort: port,
                             ),
                             onOpenUrl: openExternal,
                             onManageTools: () =>

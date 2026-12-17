@@ -1072,6 +1072,7 @@ async fn maybe_report_device_status(
     last_status: &mut Option<DeviceStatusReport>,
     last_report_at: &mut Option<Instant>,
 ) -> Result<()> {
+    let _report_guard = crate::device::lock_status_report().await;
     let mut config = load_machine_config()?;
     if config.auth_token.is_none() || config.device_id.is_none() {
         return Ok(());
@@ -1100,16 +1101,9 @@ async fn refresh_network_info(shared: &Arc<Mutex<SharedRuntimeState>>) -> Result
     let public_ip_location =
         (!public_network.location.is_empty()).then(|| public_network.location.clone());
     if config.auth_token.is_some() && config.device_id.is_some() {
-        // 状态上报是尽力而为：本地保存的凭据已失效（如自动登录的账号密码被改）
-        // 时上报必然失败，不应阻断网络信息刷新——启动预检继续走完后由
-        // try_auto_login 自然回落到登录页，周期心跳（maybe_report_device_status）
-        // 也会自行重试上报。
-        let report = async {
-            let status = collect_device_status_report(&mut config).await?;
-            send_device_status_report(&mut config, &status).await
-        }
-        .await;
-        if let Err(err) = report {
+        // 状态上报是尽力而为，并复用全局串行上报通道重新读取最新配置，
+        // 避免公网探测期间目录被修改后旧快照覆盖服务端状态。
+        if let Err(err) = crate::device::report_latest_device_status_serialized().await {
             warn!("[ServiceRuntime] device status report failed: {}", err);
         }
     }

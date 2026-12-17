@@ -520,9 +520,12 @@ class _DesktopTunnelPanelState extends State<DesktopTunnelPanel> {
                                       padding: EdgeInsets.zero),
                               ])),
                       ])),
-              if (peer != null)
+              if (peer != null && session['is_active'] == true)
                 PublishedServicesTunnelSection(
                   services: extractPublishedServices(peer),
+                  connected: session['has_session'] == true &&
+                      session['approval_pending'] != true &&
+                      session['lifecycle_state'] == 'connected',
                   peerVirtualIp: '${session['peer_virtual_ip'] ?? ''}',
                   exposedLanCidrs:
                       (session['exposed_lan_cidrs'] as List? ?? const [])

@@ -372,11 +372,10 @@ pub(super) async fn handle_data(
             };
             match register_current_device_auto(&mut config).await {
                 Ok(device) => {
-                    let status_report = collect_device_status_report(&mut config).await;
-                    let heartbeat_result = match status_report {
-                        Ok(report) => send_device_status_report(&mut config, &report).await,
-                        Err(err) => Err(err),
-                    };
+                    let heartbeat_result =
+                        crate::device::report_latest_device_status_serialized()
+                            .await
+                            .map(|_| ());
                     let device_json =
                         serde_json::to_value(&device).unwrap_or(serde_json::Value::Null);
                     update_status(shared, |s| {
@@ -1130,24 +1129,16 @@ pub(super) async fn handle_data(
             .await;
             let resp = match result {
                 Ok(Ok(value)) => {
-                    // 保存成功后异步触发一次设备状态上报，将勾选「展示」的目录实时同步到服务端。
+                    // 保存成功后通过全局串行上报通道读取最新配置快照并同步到服务端，
+                    // 避免连续保存或与周期心跳并发导致旧快照晚到覆盖新状态。
                     tokio::spawn(async {
-                        if let Ok(mut cfg) = crate::config::load_machine_config() {
-                            if cfg.auth_token.is_some() && cfg.device_id.is_some() {
-                                if let Ok(report) =
-                                    crate::device::collect_device_status_report(&mut cfg).await
-                                {
-                                    if let Err(err) =
-                                        crate::device::send_device_status_report(&mut cfg, &report)
-                                            .await
-                                    {
-                                        tracing::warn!(
-                                            "[published-services] sync status report failed: {}",
-                                            err
-                                        );
-                                    }
-                                }
-                            }
+                        if let Err(err) =
+                            crate::device::report_latest_device_status_serialized().await
+                        {
+                            tracing::warn!(
+                                "[published-services] sync status report failed: {}",
+                                err
+                            );
                         }
                     });
                     cmd_response_with_data(true, "ok", None, value)

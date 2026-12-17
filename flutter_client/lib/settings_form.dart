@@ -804,9 +804,16 @@ class _SettingsFormState extends State<SettingsForm> {
                         if (section == 8)
                           PublishedServicesForm(
                             bridge: widget.bridge,
-                            onPolicyChanged: () {
-                              load();
-                              serviceKey.currentState?.load();
+                            onPolicyChanged: (kind) {
+                              if (kind == 'allow_inbound_port') {
+                                if (serviceKey.currentState?.dirty != true) {
+                                  serviceKey.currentState?.load();
+                                }
+                              } else if (kind == 'expose_lan_host') {
+                                if (!lanDirty) {
+                                  load();
+                                }
+                              }
                             },
                           )
                         else

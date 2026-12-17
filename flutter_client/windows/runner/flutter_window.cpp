@@ -194,8 +194,8 @@ bool FlutterWindow::OnCreate() {
     }
     if (method == "OpenExternal") {
       const auto* url = call.arguments() ? std::get_if<std::string>(call.arguments()) : nullptr;
-      if (!url || url->rfind("https://", 0) != 0) {
-        result->Error("INVALID_ARGUMENT", "An HTTPS address is required");
+      if (!url || (url->rfind("https://", 0) != 0 && url->rfind("http://", 0) != 0)) {
+        result->Error("INVALID_ARGUMENT", "An HTTP or HTTPS address is required");
         return;
       }
       int size = MultiByteToWideChar(CP_UTF8, 0, url->c_str(), -1, nullptr, 0);

@@ -13,7 +13,7 @@ class PublishedServicesForm extends StatefulWidget {
   });
 
   final ClientBridge bridge;
-  final VoidCallback? onPolicyChanged;
+  final ValueChanged<String>? onPolicyChanged;
 
   @override
   State<PublishedServicesForm> createState() => PublishedServicesFormState();
@@ -26,6 +26,7 @@ class PublishedServicesFormState extends State<PublishedServicesForm> {
   List<String> lanCidrs = [];
 
   bool loading = true;
+  bool loadFailed = false;
   bool saving = false;
   String? error;
 
@@ -65,17 +66,22 @@ class PublishedServicesFormState extends State<PublishedServicesForm> {
   Future<void> load() async {
     setState(() {
       loading = true;
+      loadFailed = false;
       error = null;
     });
     try {
       final raw = await widget.bridge.value('GetPublishedServices');
       if (!mounted) return;
       _applySnapshot(raw);
-      setState(() => loading = false);
+      setState(() {
+        loading = false;
+        loadFailed = false;
+      });
     } catch (e) {
       if (!mounted) return;
       setState(() {
         loading = false;
+        loadFailed = true;
         error = '$e';
       });
     }
@@ -223,8 +229,9 @@ class PublishedServicesFormState extends State<PublishedServicesForm> {
         adjustingService = null;
         applyLinkageChecked = false;
       });
-      if (adjustment['kind'] != null && adjustment['kind'] != 'none') {
-        widget.onPolicyChanged?.call();
+      final kind = adjustment['kind']?.toString() ?? 'none';
+      if (kind != 'none') {
+        widget.onPolicyChanged?.call(kind);
       }
       if (successMessage != null) _showMessage(successMessage);
     } catch (e) {
@@ -311,7 +318,7 @@ class PublishedServicesFormState extends State<PublishedServicesForm> {
               ),
               const SizedBox(width: 12),
               FilledButton(
-                onPressed: loading || saving ? null : () => _openAddForm(),
+                onPressed: loading || loadFailed || saving ? null : () => _openAddForm(),
                 child: Text(context.tr('+ 添加服务')),
               ),
             ],
@@ -322,26 +329,37 @@ class PublishedServicesFormState extends State<PublishedServicesForm> {
           ],
           if (error != null) ...[
             const SizedBox(height: 10),
-            Text(
-              error!,
-              style: TextStyle(
-                fontSize: 13,
-                color: Theme.of(context).colorScheme.error,
-              ),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    error!,
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                ),
+                if (loadFailed)
+                  TextButton(
+                    onPressed: loading ? null : load,
+                    child: Text(context.tr('重试')),
+                  ),
+              ],
             ),
           ],
-          if (showAddForm) ...[
+          if (!loadFailed && showAddForm) ...[
             const SizedBox(height: 12),
             _buildAddForm(context, palette),
           ],
-          if (adjustingService != null) ...[
+          if (!loadFailed && adjustingService != null) ...[
             const SizedBox(height: 12),
             _buildRuleAdjustPanel(context, palette, adjustingService!),
           ],
           const SizedBox(height: 12),
-          if (!loading && services.isEmpty)
+          if (!loading && !loadFailed && services.isEmpty)
             _buildEmptyState(context, palette)
-          else
+          else if (!loadFailed)
             Column(
               children: [
                 for (final svc in services) ...[

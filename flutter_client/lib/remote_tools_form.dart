@@ -943,8 +943,8 @@ class _ExternalToolEditorDialogState extends State<_ExternalToolEditorDialog> {
                 decoration: InputDecoration(
                   labelText: context.tr('启动参数模板（每行一个参数，可留空）'),
                   hintText: '--connect\n{ip}:{port}',
-                  helperText: context
-                      .tr('可用占位符：{ip} {port} {address} {rdp_port} {device_name}'),
+                  helperText: context.tr(
+                      '可用占位符：{ip} {port} {address} {username} {user_host} {rdp_port} {device_name}'),
                 ),
               ),
               const SizedBox(height: 8),

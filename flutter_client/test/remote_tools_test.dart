@@ -306,7 +306,7 @@ void main() {
     ));
     await tester.pumpAndSettle();
 
-    expect(find.text('连接 p2pRemote 桌面'), findsOneWidget);
+    expect(find.text('p2pRemote 桌面'), findsOneWidget);
     expect(find.text('TigerVNC'), findsOneWidget);
     expect(find.text('WinOnlyTool'), findsNothing);
 
@@ -332,8 +332,8 @@ void main() {
     await tester.tap(find.text('Office-Linux').first);
     await tester.pumpAndSettle();
 
-    expect(find.text('首次使用需按需下载'), findsOneWidget);
-    await tester.tap(find.text('连接 p2pRemote 桌面'));
+    expect(find.text('首次点击按需下载'), findsOneWidget);
+    await tester.tap(find.text('p2pRemote 桌面'));
     await tester.pumpAndSettle();
 
     expect(find.text('下载远程桌面组件'), findsOneWidget);

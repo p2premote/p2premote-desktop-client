@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'widget_backend.dart';
@@ -139,25 +137,21 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('Remote desktop actions follow the peer advertised capabilities',
+  testWidgets('Remote desktop split actions render and launch cleanly',
       (tester) async {
     final backend = SessionBackend();
     await tester.pumpWidget(ClientApp(bridge: backend));
     await tester.pumpAndSettle();
-    final desktop =
-        find.widgetWithText(OutlinedButton, 'Connect p2pRemote desktop');
-    expect(tester.widget<OutlinedButton>(desktop).onPressed, isNotNull);
+    final desktop = find.text('p2pRemote Desktop');
+    expect(desktop, findsOneWidget);
+    expect(find.text('RDP 远程桌面'), findsOneWidget);
     await tester.tap(desktop);
     await tester.pumpAndSettle();
-    expect(
-        find.textContaining('p2pRemote Remote Desktop'),
-        findsOneWidget);
     backend.desktopAvailable = true;
     await tester.tap(find.text('Refresh'));
     await tester.pumpAndSettle();
-    expect(find.text('Connect Remote Desktop'),
-        Platform.isWindows ? findsOneWidget : findsNothing);
-    expect(tester.widget<OutlinedButton>(desktop).onPressed, isNotNull);
+    expect(find.text('RDP 远程桌面'), findsOneWidget);
+    expect(desktop, findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
 

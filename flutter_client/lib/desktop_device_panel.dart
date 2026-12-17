@@ -41,6 +41,7 @@ class DesktopDevicePanel extends StatefulWidget {
       this.desktopComponent,
       this.onLaunchExternalTool,
       this.onLaunchToolForService,
+      this.onDownloadRustDeskForService,
       this.onOpenUrl,
       this.onManageTools});
   final Map<String, dynamic> device;
@@ -68,6 +69,7 @@ class DesktopDevicePanel extends StatefulWidget {
     int port,
     String username,
   )? onLaunchToolForService;
+  final void Function(String host, int port)? onDownloadRustDeskForService;
   final ValueChanged<String>? onOpenUrl;
   final bool pro;
   final VoidCallback? onDisableTcpRetry, onNetworkHelp;
@@ -656,21 +658,37 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
         const Divider(),
       ],
       if (!widget.local && extractPublishedServices(device).isNotEmpty) ...[
-        PublishedServicesDeviceSection(
-          services: extractPublishedServices(device),
-          connected: ready,
-          peerVirtualIp: address,
-          exposedLanCidrs: lanCidrs,
-          onCopy: widget.onCopy,
-          externalTools: widget.externalTools,
-          onLaunchToolForService: widget.onLaunchToolForService,
-          onOpenUrl: widget.onOpenUrl,
-          onDownloadRustDesk: !ClientPlatform.isBrowserWeb &&
-                  widget.desktopComponent?['state']?.toString() != 'unsupported'
-              ? widget.onRemote
-              : null,
-          onManageTools: widget.onManageTools,
-        ),
+        Builder(builder: (context) {
+          // 仅主动会话就绪时才按对端虚拟 IP 和对端开放给本机的 LAN 网段渲染，
+          // 避免把被动会话中本机开放给对方的 CIDR 误用于评估对端服务。
+          final activeSessionReady = ready && session['is_active'] == true;
+          final compInstalled = widget.desktopComponent == null
+              ? false
+              : widget.desktopComponent!['installed'] == true;
+          final compSupported = widget.desktopComponent == null
+              ? true
+              : widget.desktopComponent!['supported'] == true;
+          final compUnsupported =
+              widget.desktopComponent?['state']?.toString() == 'unsupported';
+          return PublishedServicesDeviceSection(
+            services: extractPublishedServices(device),
+            connected: activeSessionReady,
+            peerVirtualIp: activeSessionReady ? address : '',
+            exposedLanCidrs: activeSessionReady ? lanCidrs : const [],
+            onCopy: widget.onCopy,
+            externalTools: widget.externalTools,
+            onLaunchToolForService: widget.onLaunchToolForService,
+            onOpenUrl: widget.onOpenUrl,
+            rustDeskInstalled: compInstalled,
+            rustDeskSupported:
+                !ClientPlatform.isBrowserWeb && compSupported && !compUnsupported,
+            onDownloadRustDesk: !ClientPlatform.isBrowserWeb && !compUnsupported
+                ? (widget.onDownloadRustDeskForService ??
+                    (_, __) => widget.onRemote())
+                : null,
+            onManageTools: widget.onManageTools,
+          );
+        }),
         const SizedBox(height: 22),
         const Divider(),
       ],
@@ -742,8 +760,6 @@ class _SectionHeader extends StatelessWidget {
       ]);
 }
 
-Widget sectionTitle(BuildContext context, String title) =>
-    Text(context.tr(title), style: desktopHeadingStyle(context, 16));
 Widget groupLabel(BuildContext context, String title) => Text(context.tr(title),
     style: TextStyle(
         fontSize: 12,
