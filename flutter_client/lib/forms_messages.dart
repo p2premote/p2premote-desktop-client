@@ -16,8 +16,8 @@ const formsEnglish = <String, String>{
   // 外部客户端（按需下载 RustDeskTiny + 外置工具配置）。
   '外部客户端': 'External Clients',
   '管理工具': 'Manage tools',
-  '按需安装 RustDeskTiny，或添加其他远程桌面与终端工具。':
-      'Install RustDeskTiny on demand, or add custom remote desktop and terminal tools.',
+  '按需安装 RustDeskTiny，或添加其他外部工具。':
+      'Install RustDeskTiny on demand, or add other external tools.',
   '内置远程桌面组件（RustDeskTiny）': 'Built-in Remote Desktop Component (RustDeskTiny)',
   '当前平台暂不支持自动下载 RustDeskTiny':
       'Automatic RustDeskTiny download is not supported on this platform',

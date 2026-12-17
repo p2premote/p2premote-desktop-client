@@ -503,7 +503,7 @@ class _RemoteToolsFormState extends State<RemoteToolsForm> {
                     style: desktopHeadingStyle(context, 16)),
                 const SizedBox(height: 4),
                 Text(
-                  context.tr('按需安装 RustDeskTiny，或添加其他远程桌面与终端工具。'),
+                  context.tr('按需安装 RustDeskTiny，或添加其他外部工具。'),
                   style: Theme.of(context)
                       .textTheme
                       .bodySmall
