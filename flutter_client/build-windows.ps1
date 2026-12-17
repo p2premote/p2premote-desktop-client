@@ -25,7 +25,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Rust bridge build failed' }
     Push-Location $project
     try {
-        & $Flutter build windows "--$Mode"
+        & $Flutter build windows "--$Mode" "--dart-define=P2PREMOTE_CLIENT_VERSION=$env:P2PREMOTE_CLIENT_VERSION"
         if ($LASTEXITCODE -ne 0) { throw 'Flutter Windows build failed' }
     } finally { Pop-Location }
     $output = Join-Path $project "build\windows\x64\runner\$((Get-Culture).TextInfo.ToTitleCase($Mode))"

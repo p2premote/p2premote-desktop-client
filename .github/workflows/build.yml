@@ -846,7 +846,7 @@ jobs:
 
       - name: Build Flutter macOS UI
         working-directory: flutter_client
-        run: flutter build macos --release
+        run: flutter build macos --release --dart-define=P2PREMOTE_CLIENT_VERSION=${{ needs.version.outputs.version }}
 
       - name: Build universal test package
         run: bash flutter_client/build-macos.sh --no-sccache --unsigned

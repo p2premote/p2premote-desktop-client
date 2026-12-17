@@ -159,7 +159,7 @@ fi
 node "$repo_dir/scripts/build-flutter-web.mjs"
 (
   cd "$repo_dir/flutter_client"
-  "${FLUTTER:-flutter}" build macos --release
+  "${FLUTTER:-flutter}" build macos --release "--dart-define=P2PREMOTE_CLIENT_VERSION=$build_version"
 )
 app_path="$repo_dir/flutter_client/build/macos/Build/Products/Release/p2pRemote.app"
 [[ -d "$app_path" ]] || { echo "Flutter app bundle was not produced" >&2; exit 1; }

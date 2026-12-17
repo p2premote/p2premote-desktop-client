@@ -18,7 +18,7 @@ cargo_arguments=(
 )
 cargo +1.77.2 build "${cargo_arguments[@]}"
 cd "$project"
-"$flutter_bin" build linux --release --target-platform "linux-$flutter_arch"
+"$flutter_bin" build linux --release --target-platform "linux-$flutter_arch" "--dart-define=P2PREMOTE_CLIENT_VERSION=$P2PREMOTE_CLIENT_VERSION"
 bundle="$project/build/linux/$flutter_arch/release/bundle"
 cp "$project/build/native/linux/release/libp2premote_flutter.so" "$bundle/"
 mkdir -p "$bundle/resources"
