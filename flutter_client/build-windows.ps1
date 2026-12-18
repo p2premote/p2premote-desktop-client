@@ -1,4 +1,5 @@
 param(
+    [string]$Version,
     [string]$Flutter = 'flutter',
     [string]$RustToolchain = '1.77.2',
     [string]$TargetDirectory,
@@ -15,7 +16,8 @@ $project = $PSScriptRoot
 $repository = Split-Path -Parent $project
 if (!$TargetDirectory) { $TargetDirectory = Join-Path $project 'build\native' }
 $versionLine = [IO.File]::ReadAllLines((Join-Path $project 'pubspec.yaml')) | Where-Object { $_.StartsWith('version:') }
-$env:P2PREMOTE_CLIENT_VERSION = ($versionLine -replace '^version:\s*', '').Split('+')[0]
+if (!$Version) { $Version = ($versionLine -replace '^version:\s*', '').Split('+')[0] }
+$env:P2PREMOTE_CLIENT_VERSION = $Version
 $env:P2PREMOTE_RELEASE_TARGET = $ReleaseTarget
 Push-Location $repository
 try {
@@ -25,7 +27,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Rust bridge build failed' }
     Push-Location $project
     try {
-        & $Flutter build windows "--$Mode" "--dart-define=P2PREMOTE_CLIENT_VERSION=$env:P2PREMOTE_CLIENT_VERSION"
+        & $Flutter build windows "--$Mode" "--build-name=$Version" "--dart-define=P2PREMOTE_CLIENT_VERSION=$env:P2PREMOTE_CLIENT_VERSION"
         if ($LASTEXITCODE -ne 0) { throw 'Flutter Windows build failed' }
     } finally { Pop-Location }
     $output = Join-Path $project "build\windows\x64\runner\$((Get-Culture).TextInfo.ToTitleCase($Mode))"

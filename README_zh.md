@@ -103,9 +103,8 @@ vendor/ third_party/      内嵌第三方代码（riperf3、wireguard-tools）
 远程桌面组件 RustDeskTiny 按需下载，不随安装包分发。Linux 交叉编译、macOS 签名和公证的说明见 [BUILD.md](BUILD.md)。
 
 ```powershell
-# Windows（PowerShell）：先出程序目录，再打 NSIS 安装包
-.\flutter_client\build-windows.ps1 -Flutter C:\sdk\flutter\bin\flutter.bat -Mode release
-.\flutter_client\build-installer.ps1
+# Windows（PowerShell），版本号必填
+.\build\build-windows.ps1 -v 1.15.0
 ```
 
 ```bash

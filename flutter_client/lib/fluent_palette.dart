@@ -21,6 +21,8 @@ class FluentPalette {
   Color get disabledSurface =>
       dark ? const Color(0xff383838) : const Color(0xfff0f0f0);
   Color get subtle => disabledSurface;
+  Color get actionSurface =>
+      dark ? const Color(0xff383a3d) : const Color(0xfff0f2f5);
   Color get accent => dark ? const Color(0xff60cdff) : const Color(0xff0067c0);
   Color get accentHover =>
       dark ? const Color(0xff7bd7ff) : const Color(0xff1975c5);

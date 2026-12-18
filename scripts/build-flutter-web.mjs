@@ -17,7 +17,7 @@ if (process.env.P2PREMOTE_SKIP_WEB_BUILD !== '1') {
   if (version.status !== 0 || versionInfo?.frameworkVersion !== '3.19.6') {
     throw new Error('Flutter Web requires Flutter 3.19.6 for the verified Windows 7 browser baseline. Set FLUTTER to its executable.')
   }
-  const clientVersion = (await readFile(path.join(client, 'pubspec.yaml'), 'utf8')).match(/^version:\s*([^+\s]+)/m)[1]
+  const clientVersion = process.env.P2PREMOTE_CLIENT_VERSION || (await readFile(path.join(client, 'pubspec.yaml'), 'utf8')).match(/^version:\s*([^+\s]+)/m)[1]
   const result = spawnSync(flutter, ['build', 'web', '--release', '--web-renderer', 'html',
     '--no-web-resources-cdn', '--pwa-strategy=none', `--dart-define=P2PREMOTE_CLIENT_VERSION=${clientVersion}`], {
     ...options, stdio: 'inherit',

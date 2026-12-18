@@ -12,6 +12,9 @@ dist
 artifacts
 dist-ssr
 build
+!/build/
+/build/*
+!/build/build-windows.ps1
 target
 *.local
 .claude/

@@ -103,9 +103,8 @@ The desktop version comes from `flutter_client/pubspec.yaml`. Building requires 
 The remote desktop component RustDeskTiny is downloaded on demand and is not part of the packages. See [BUILD.md](BUILD.md) for Linux cross-compilation and macOS signing and notarization instructions.
 
 ```powershell
-# Windows (PowerShell): bundle, then NSIS installer
-.\flutter_client\build-windows.ps1 -Flutter C:\sdk\flutter\bin\flutter.bat -Mode release
-.\flutter_client\build-installer.ps1
+# Windows (PowerShell), required version
+.\build\build-windows.ps1 -v 1.15.0
 ```
 
 ```bash

@@ -101,7 +101,7 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
         ? '请先由本机建立隧道，再开启自动保持；被动端不能开启。'
         : '开机、网络恢复或隧道意外中断后，自动重新建立隧道。');
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      const Divider(height: 20),
+      const SizedBox(height: 20),
       Row(children: [
         Expanded(
             child: Wrap(
@@ -335,17 +335,15 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
                           value: 'delete', child: Text(context.tr('删除设备')))
                     ]),
           ])),
-      const Divider(),
       if (!widget.local) ...[
         const SizedBox(height: 16),
         Container(
             padding: EdgeInsets.fromLTRB(18, idle ? 9 : 12, 14, idle ? 9 : 12),
             decoration: BoxDecoration(
                 color: idle
-                    ? Colors.transparent
+                    ? palette.actionSurface
                     : palette.statusBackground(stripColor),
-                borderRadius: BorderRadius.circular(6),
-                border: Border.all(color: palette.stroke)),
+                borderRadius: BorderRadius.circular(6)),
             child: Column(children: [
               Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Padding(
@@ -405,17 +403,20 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
                                   if (ready &&
                                       (network == 'udp4' || network == 'udp6'))
                                     Tooltip(
-                                        message: context.tr('根据最近最多 128 个入站数据包的序号估算'),
+                                        message: context
+                                            .tr('根据最近最多 128 个入站数据包的序号估算'),
                                         child: Text(
                                             '${context.tr('丢包率')}：${loss == null ? '—' : '${loss.toStringAsFixed(1)}%'}',
                                             style: Theme.of(context)
                                                 .textTheme
                                                 .bodySmall)),
                                   if (ready &&
-                                      (network == 'tcp4' || network == 'tcp6') &&
+                                      (network == 'tcp4' ||
+                                          network == 'tcp6') &&
                                       retransmit != null)
                                     Tooltip(
-                                        message: context.tr('最近约 15 秒内，TCP 重传字节数与发送字节数之比'),
+                                        message: context
+                                            .tr('最近约 15 秒内，TCP 重传字节数与发送字节数之比'),
                                         child: Text(
                                             '${context.tr('上行重传率')}：${retransmit.toStringAsFixed(2)}%',
                                             style: Theme.of(context)
@@ -530,8 +531,8 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
                         SplitActionItem(
                           title: context.tr('复制地址和端口'),
                           subtitle: rdpAddr,
-                          onSelected: widget.onCopyRdp ??
-                              () => widget.onCopy(rdpAddr),
+                          onSelected:
+                              widget.onCopyRdp ?? () => widget.onCopy(rdpAddr),
                         ),
                       ]
                     : const [],
@@ -561,8 +562,7 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
               SplitActionTile(
                 label: 'RustDesk',
                 subtitle: !componentInstalled
-                    ? context
-                        .tr(componentSupported ? '首次点击按需下载' : '请在外置工具中配置')
+                    ? context.tr(componentSupported ? '首次点击按需下载' : '请在外置工具中配置')
                     : (address.isNotEmpty ? '$address:21118' : ':21118'),
                 tag: !componentInstalled
                     ? context.tr(componentSupported ? '需下载' : '需配置')
@@ -594,9 +594,7 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
                   final port = (tool['default_port'] as num?)?.toInt();
                   final toolAddr = address.isEmpty
                       ? ''
-                      : (port != null && port > 0
-                          ? '$address:$port'
-                          : address);
+                      : (port != null && port > 0 ? '$address:$port' : address);
                   final altItems = <SplitActionItem>[];
                   if (activeReady && toolAddr.isNotEmpty) {
                     if (isRustDesk) {
@@ -652,7 +650,6 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
           ]),
         ],
         const SizedBox(height: 22),
-        const Divider(),
       ],
       if (!widget.local && extractPublishedServices(device).isNotEmpty) ...[
         Builder(builder: (context) {
@@ -677,8 +674,9 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
             onLaunchToolForService: widget.onLaunchToolForService,
             onOpenUrl: widget.onOpenUrl,
             rustDeskInstalled: compInstalled,
-            rustDeskSupported:
-                !ClientPlatform.isBrowserWeb && compSupported && !compUnsupported,
+            rustDeskSupported: !ClientPlatform.isBrowserWeb &&
+                compSupported &&
+                !compUnsupported,
             onDownloadRustDesk: !ClientPlatform.isBrowserWeb && !compUnsupported
                 ? (widget.onDownloadRustDeskForService ??
                     (_, __) => widget.onRemote())
@@ -687,7 +685,6 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
           );
         }),
         const SizedBox(height: 22),
-        const Divider(),
       ],
       Padding(
           padding: const EdgeInsets.only(top: 22, bottom: 14),
@@ -808,6 +805,9 @@ class ActionTile extends StatelessWidget {
             child: OutlinedButton(
                 onPressed: onTap,
                 style: OutlinedButton.styleFrom(
+                        side: BorderSide.none,
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(6)),
                         padding: const EdgeInsets.symmetric(
                             horizontal: 14, vertical: 10),
                         alignment: Alignment.centerLeft,
@@ -822,22 +822,21 @@ class ActionTile extends StatelessWidget {
                                     : states.contains(MaterialState.hovered)
                                         ? palette.accentHover
                                         : palette.accent
-                                : states.contains(MaterialState.pressed)
-                                    ? palette.pressed
-                                    : states.contains(MaterialState.hovered)
-                                        ? palette.hover
-                                        : palette.surface),
-                        side: MaterialStateProperty.resolveWith(
-                            (states) => BorderSide(
-                                color: primary
-                                    ? states.contains(MaterialState.pressed)
-                                        ? palette.accentPressed
-                                        : states.contains(MaterialState.hovered)
-                                            ? palette.accentHover
-                                            : palette.accent
-                                    : states.contains(MaterialState.hovered)
-                                        ? palette.strokeStrong
-                                        : palette.stroke))),
+                                : palette.actionSurface),
+                        overlayColor:
+                            MaterialStateProperty.resolveWith((states) {
+                          if (states.contains(MaterialState.focused)) {
+                            return color.withOpacity(.14);
+                          }
+                          if (primary) return Colors.transparent;
+                          if (states.contains(MaterialState.pressed)) {
+                            return palette.pressed;
+                          }
+                          if (states.contains(MaterialState.hovered)) {
+                            return palette.hover;
+                          }
+                          return null;
+                        })),
                 child: Row(children: [
                   if (leading != null)
                     leading!
@@ -885,10 +884,6 @@ class DeviceInformation extends StatelessWidget {
                   child: Container(
                       constraints: const BoxConstraints(minHeight: 74),
                       padding: const EdgeInsets.fromLTRB(2, 12, 2, 10),
-                      decoration: BoxDecoration(
-                          border: Border(
-                              top: BorderSide(
-                                  color: Theme.of(context).dividerColor))),
                       child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [

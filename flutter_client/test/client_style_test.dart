@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:p2premote_client/client_style.dart';
 import 'package:p2premote_client/desktop_device_panel.dart';
+import 'package:p2premote_client/published_services.dart';
 import 'package:p2premote_client/ui_preferences.dart';
 
 TextStyle renderedStyle(WidgetTester tester, String text) => tester
@@ -13,6 +14,31 @@ TextStyle renderedStyle(WidgetTester tester, String text) => tester
     .style!;
 
 void main() {
+  testWidgets('Device actions share a borderless surface across themes',
+      (tester) async {
+    for (final brightness in Brightness.values) {
+      final palette = FluentPalette(brightness);
+      await tester.pumpWidget(MaterialApp(
+          theme: clientTheme(brightness),
+          home: Scaffold(
+              body: Column(children: [
+            ActionTile(label: '复制虚拟 IP', onTap: () {}),
+            SplitActionTile(label: '本机 SSH', onTap: () {}),
+            SplitActionTile(label: 'RDP', primary: true, onTap: () {}),
+          ]))));
+      await tester.pumpAndSettle();
+
+      final button = tester.widget<OutlinedButton>(find.byType(OutlinedButton));
+      expect(button.style!.side!.resolve({}), BorderSide.none);
+      expect(button.style!.backgroundColor!.resolve({}), palette.actionSurface);
+      expect(palette.actionSurface, isNot(palette.surface));
+      final tiles = tester.widgetList<Material>(find.descendant(
+          of: find.byType(SplitActionTile), matching: find.byType(Material)));
+      expect(tiles.map((tile) => tile.color),
+          [palette.actionSurface, palette.accent]);
+    }
+  });
+
   testWidgets(
       'Desktop text and input hints follow the font hierarchy across themes',
       (tester) async {

@@ -272,9 +272,7 @@ EvaluatedPublishedService evaluateActivePublishedService(
     );
   }
 
-  final reason = exposedLanCidrs.isEmpty
-      ? '本次隧道未开放 LAN'
-      : '本次网段未覆盖 $lanIp';
+  final reason = exposedLanCidrs.isEmpty ? '本次隧道未开放 LAN' : '本次网段未覆盖 $lanIp';
   return EvaluatedPublishedService(
     status: PublishedServiceSessionStatus.blocked,
     displayText: '$lanIp:$port',
@@ -466,37 +464,30 @@ class SplitActionTile extends StatelessWidget {
     final enabled = onTap != null;
     final bg = primary && enabled
         ? palette.accent
-        : (enabled ? palette.elevated : palette.subtle);
+        : (enabled ? palette.actionSurface : palette.subtle);
     final fg = primary && enabled
         ? palette.onAccent
         : (enabled ? palette.text : palette.disabled);
     final subFg = primary && enabled
         ? palette.onAccent.withOpacity(0.85)
         : palette.tertiary;
-    final borderColor = primary && enabled
-        ? palette.accent
-        : (enabled ? palette.controlBorder : palette.stroke);
-
-    final content = Container(
-      constraints: const BoxConstraints(minHeight: 48),
-      decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: borderColor),
-      ),
+    final tile = Material(
+      color: bg,
+      borderRadius: BorderRadius.circular(6),
+      clipBehavior: Clip.antiAlias,
       child: IntrinsicHeight(
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Expanded(
               child: InkWell(
-                borderRadius: altItems.isNotEmpty
-                    ? const BorderRadius.horizontal(left: Radius.circular(5))
-                    : BorderRadius.circular(5),
+                hoverColor: primary ? fg.withOpacity(.10) : palette.hover,
+                highlightColor: primary ? fg.withOpacity(.16) : palette.pressed,
+                focusColor: fg.withOpacity(.14),
                 onTap: onTap,
                 child: Padding(
                   padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
                   child: Row(
                     children: [
                       if (leading != null) ...[
@@ -533,7 +524,7 @@ class SplitActionTile extends StatelessWidget {
                                     decoration: BoxDecoration(
                                       color: primary && enabled
                                           ? palette.onAccent.withOpacity(0.18)
-                                          : palette.subtle,
+                                          : palette.stroke,
                                       borderRadius: BorderRadius.circular(4),
                                     ),
                                     child: Text(
@@ -583,14 +574,7 @@ class SplitActionTile extends StatelessWidget {
                 ),
               ),
             ),
-            if (altItems.isNotEmpty) ...[
-              VerticalDivider(
-                width: 1,
-                thickness: 1,
-                color: primary && enabled
-                    ? palette.onAccent.withOpacity(0.28)
-                    : palette.stroke,
-              ),
+            if (altItems.isNotEmpty)
               PopupMenuButton<int>(
                 enabled: enabled,
                 tooltip: context.tr('更多连接选项'),
@@ -623,7 +607,7 @@ class SplitActionTile extends StatelessWidget {
                     ),
                 ],
                 child: SizedBox(
-                  width: 30,
+                  width: 32,
                   child: Center(
                     child: Icon(
                       Icons.arrow_drop_down,
@@ -633,12 +617,15 @@ class SplitActionTile extends StatelessWidget {
                   ),
                 ),
               ),
-            ],
           ],
         ),
       ),
     );
 
+    final content = ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 48),
+      child: tile,
+    );
     if (tooltip != null && tooltip!.isNotEmpty) {
       return Tooltip(message: tooltip!, child: content);
     }
@@ -697,7 +684,8 @@ class _PublishedServicesDeviceSectionState
     if (total == 0) return const SizedBox.shrink();
 
     final palette = FluentPalette.of(context);
-    final visible = expanded ? widget.services : widget.services.take(4).toList();
+    final visible =
+        expanded ? widget.services : widget.services.take(4).toList();
 
     return Padding(
       padding: const EdgeInsets.only(top: 18),
@@ -944,7 +932,8 @@ class _PublishedServicesTunnelSectionState
     if (widget.services.isEmpty) return const SizedBox.shrink();
     final palette = FluentPalette.of(context);
     final total = widget.services.length;
-    final visible = expanded ? widget.services : widget.services.take(3).toList();
+    final visible =
+        expanded ? widget.services : widget.services.take(3).toList();
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1024,8 +1013,8 @@ class _PublishedServicesTunnelSectionState
                 name,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style:
-                    const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500),
+                style: const TextStyle(
+                    fontSize: 12.5, fontWeight: FontWeight.w500),
               ),
             ),
           ),

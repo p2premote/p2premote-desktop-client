@@ -8,7 +8,7 @@
 
 | 产物 | 架构 | 编译入口 |
 | --- | --- | --- |
-| Windows GUI 安装包（Windows 7 SP1、10、11 通用） | x64 | `flutter_client/build-windows.ps1`、`flutter_client/build-installer.ps1` |
+| Windows GUI 安装包（Windows 7 SP1、10、11 通用） | x64 | `build/build-windows.ps1` |
 | macOS GUI PKG | Universal（x86_64、arm64） | `flutter_client/build-macos.sh` |
 | Linux GUI DEB、RPM | x86_64、arm64 | `flutter_client/build-linux.sh`、`build-deb.sh`、`build-rpm.sh` |
 | Linux Headless 裸压缩包、DEB、RPM、Docker 镜像 tar | x86_64、aarch64 | `scripts/build-linux.sh` |
@@ -34,14 +34,22 @@ Ubuntu Kylin、openKylin（UKUI）的桌面版本，支持 x86_64
 
 ## Windows GUI
 
-在 PowerShell 中执行。Flutter SDK 不在 PATH 上时，用 `-Flutter` 指定它的 `flutter.bat`：
+在仓库根目录的 PowerShell 中执行，必填参数 `-v` 使用三段版本号。
+
+```powershell
+.\build\build-windows.ps1 -v 1.15.0
+```
+
+`scripts\build-windows.ps1` 也可直接调用。脚本编译 Flutter 客户端、Rust 组件和 Web 管理页，再生成 `artifacts\windows-x64\p2pRemote_1.15.0_x64-setup.exe`。用 `-SkipBuild` 可重新打包同版本的程序目录。用 `-Flutter` 指定 Flutter 3.19.6 的 `flutter.bat`。
+
+分步构建使用以下命令，默认读取 `flutter_client/pubspec.yaml` 中的版本号。
 
 ```powershell
 .\flutter_client\build-windows.ps1 -Flutter C:\sdk\flutter\bin\flutter.bat -Mode release
 .\flutter_client\build-installer.ps1
 ```
 
-第一个脚本编译 Flutter 程序、Rust 桥接库和后台服务（service、CLI、notifier），产物在 `flutter_client\build\windows\x64\runner\Release`。第二个脚本用 NSIS 3 编译 `flutter_client/packaging/windows/installer.nsi`，安装包输出到 `flutter_client\build\p2premote-<version>-windows-x64-setup.exe`。脚本依次在 PATH、`NSISDIR` 和 Program Files 里查找 `makensis.exe`，也可以用 `-NsisPath` 指定。
+第一个脚本编译 Flutter 程序、Rust 桥接库和后台服务（service、CLI、notifier），产物在 `flutter_client\build\windows\x64\runner\Release`。第二个脚本用 NSIS 3 编译 `flutter_client/packaging/windows/installer.nsi`，安装包输出到 `flutter_client\build\p2premote-<version>-windows-x64-setup.exe`。脚本依次在 PATH、`NSISDIR`、`%LOCALAPPDATA%\Programs\NSIS` 和 Program Files 里查找 `makensis.exe`，也可以用 `-NsisPath` 指定。
 
 构建要求 Flutter 3.19.6、Rust 1.77.2、Go、Node.js 和 MSVC 工具链。相邻目录 `../p2premote-punch-rs` 与 `../p2premote-wg-ffi` 必须存在：Punch 由 Cargo 以源码依赖集成，Go 侧只构建 WireGuard FFI。设置 `P2PREMOTE_WG_FFI_DIR` 指向 wg-ffi 仓库后，core 的构建脚本会生成 `resources/p2premote-wg.dll`。缺少任何必需的工具、源码或资源时，构建直接失败。
 

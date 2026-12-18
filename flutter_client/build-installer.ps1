@@ -1,4 +1,5 @@
 param(
+    [string]$Version,
     [string]$Bundle,
     [string]$EngineInstaller,
     [ValidateSet('windows-x64', 'windows-win7-x64')][string]$ReleaseTarget,
@@ -32,7 +33,7 @@ if (Test-Path -LiteralPath (Join-Path $Bundle 'p2premote-service.exe')) {
 }
 
 $versionLine = [IO.File]::ReadAllLines((Join-Path $project 'pubspec.yaml')) | Where-Object { $_.StartsWith('version:') }
-$version = ($versionLine -replace '^version:\s*', '').Split('+')[0]
+if (!$Version) { $Version = ($versionLine -replace '^version:\s*', '').Split('+')[0] }
 $output = Join-Path $project "build\p2premote-$version-$ReleaseTarget-setup.exe"
 $Bundle = (Resolve-Path -LiteralPath $Bundle).Path
 $generated = Join-Path $project 'build\installer'
@@ -86,6 +87,7 @@ foreach ($candidate in @(
     $NsisPath,
     (Get-Command makensis.exe -ErrorAction SilentlyContinue).Source,
     $(if ($env:NSISDIR) { Join-Path $env:NSISDIR 'makensis.exe' }),
+    $(if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Programs\NSIS\makensis.exe' }),
     $(if (${env:ProgramFiles(x86)}) { Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe' }),
     $(if ($env:ProgramFiles) { Join-Path $env:ProgramFiles 'NSIS\makensis.exe' })
 )) {
