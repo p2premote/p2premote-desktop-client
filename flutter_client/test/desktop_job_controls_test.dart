@@ -6,6 +6,7 @@ import 'widget_backend.dart';
 import 'package:p2premote_client/client_style.dart';
 import 'package:p2premote_client/desktop_device_panel.dart';
 import 'package:p2premote_client/desktop_tunnel_panel.dart';
+import 'package:p2premote_client/localization.dart';
 import 'package:p2premote_client/main.dart';
 
 class JobBackend extends WidgetBackend {
@@ -146,14 +147,25 @@ void main() {
     await tester.pumpAndSettle();
     final desktop = find.text('RustDesk');
     expect(desktop, findsOneWidget);
-    expect(find.text('RDP 远程桌面'),
+    expect(find.text('Remote Desktop (RDP)'),
         Platform.isWindows ? findsOneWidget : findsNothing);
+    if (Platform.isWindows) {
+      expect(find.text('Built-in'), findsOneWidget);
+      clientLocale.value = const Locale('zh', 'CN');
+      await tester.pumpAndSettle();
+      expect(find.text('系统内置'), findsOneWidget);
+      expect(find.text('RDP 远程桌面'), findsOneWidget);
+      clientLocale.value = const Locale('en');
+      await tester.pumpAndSettle();
+      expect(find.text('Built-in'), findsOneWidget);
+      expect(find.text('系统内置'), findsNothing);
+    }
     await tester.tap(desktop);
     await tester.pumpAndSettle();
     backend.desktopAvailable = true;
     await tester.tap(find.text('Refresh'));
     await tester.pumpAndSettle();
-    expect(find.text('RDP 远程桌面'),
+    expect(find.text('Remote Desktop (RDP)'),
         Platform.isWindows ? findsOneWidget : findsNothing);
     expect(desktop, findsOneWidget);
     await tester.pumpWidget(const SizedBox());
