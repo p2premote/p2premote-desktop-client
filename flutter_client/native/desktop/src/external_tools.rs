@@ -15,12 +15,6 @@ pub const MANAGED_RUSTDESK_TINY_ID: &str = "rustdesk-tiny";
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 #[cfg(windows)]
-const DETACHED_PROCESS: u32 = 0x0000_0008;
-#[cfg(windows)]
-const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-#[cfg(windows)]
-const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -995,8 +989,6 @@ fn spawn_detached(
             cmd.current_dir(parent);
         }
     }
-    #[cfg(windows)]
-    cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB);
     cmd.spawn().map_err(|e| e.to_string())?;
     Ok(())
 }

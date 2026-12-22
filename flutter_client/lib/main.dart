@@ -1358,10 +1358,11 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
     } catch (failure) {
       if (mounted) {
         if (copied) {
-          _showSnack(context
+          final message = context
               .tr('「{name}」未能自动启动，地址已复制：{address}，请手动打开并粘贴')
               .replaceAll('{name}', toolName)
-              .replaceAll('{address}', addr));
+              .replaceAll('{address}', addr);
+          _showSnack('$message\n$failure');
         } else {
           setState(() => error = failure.toString());
         }
@@ -1473,9 +1474,10 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
     } catch (failure) {
       if (mounted) {
         if (copied) {
-          _showSnack(context
+          final message = context
               .tr('RustDeskTiny 未能自动启动，地址已复制：{address}，请手动打开并粘贴')
-              .replaceAll('{address}', addr));
+              .replaceAll('{address}', addr);
+          _showSnack('$message\n$failure');
         } else {
           setState(() => error = failure.toString());
         }

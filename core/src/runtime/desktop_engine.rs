@@ -1,6 +1,4 @@
 use super::*;
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
 use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -10,13 +8,6 @@ use std::{
 /// A future per-device preference may override the connection target only; p2pRemote must never
 /// write the value into RustDeskTiny's configuration or manage its host lifecycle.
 pub(super) const DEFAULT_RUSTDESK_TINY_PORT: u16 = 21118;
-
-#[cfg(windows)]
-const DETACHED_PROCESS: u32 = 0x00000008;
-#[cfg(windows)]
-const CREATE_NEW_PROCESS_GROUP: u32 = 0x00000200;
-#[cfg(windows)]
-const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x01000000;
 
 pub(super) async fn start_active_desktop_session(
     _shared: &Arc<Mutex<SharedRuntimeState>>,
@@ -53,15 +44,11 @@ pub(super) async fn start_active_desktop_session(
 }
 
 fn launch_controller(executable: &Path, address: &str) -> Result<()> {
-    let mut command = Command::new(executable);
-    command
+    let child = Command::new(executable)
         .args(["--connect", address])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB);
-    let child = command
+        .stderr(Stdio::null())
         .spawn()
         .with_context(|| format!("start RustDeskTiny controller at {address}"))?;
     info!(

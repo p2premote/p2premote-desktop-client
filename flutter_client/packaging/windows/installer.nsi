@@ -77,8 +77,8 @@ Var PassiveMode
   ; Fallback cleanup. Missing processes are expected during first install.
   ; The image name also matches p2pRemote.exe, the WebView-based GUI released
   ; up to 1.14: Windows ignores letter case in file names.
-  nsExec::ExecToLog 'taskkill /F /IM ${MAINBINARYNAME}.exe /T'
-  nsExec::ExecToLog 'taskkill /F /IM p2premote-service.exe /T'
+  nsExec::ExecToLog 'taskkill /F /IM ${MAINBINARYNAME}.exe'
+  nsExec::ExecToLog 'taskkill /F /IM p2premote-service.exe'
   nsExec::ExecToLog 'taskkill /F /IM p2premote-notifier.exe /T'
 !macroend
 
@@ -157,11 +157,13 @@ Var PassiveMode
     DetailPrint "p2premote-service disable exit code: $0"
   ${EndIf}
 
-  ; Restore remote connectivity before starting the slower optional desktop
-  ; engine install. Slim Flutter installers download RustDeskTiny on demand, so
-  ; only invoke the bundled installer when it is actually present.
-  ${If} ${FileExists} "$INSTDIR\resources\RustDeskTiny-install.exe"
-    DetailPrint "Installing or upgrading RustDeskTiny..."
+  ; Component updates are independent of client updates.
+  ${If} ${FileExists} "$INSTDIR\resources\RustDeskTiny\rustdesk.exe"
+  ${OrIf} ${FileExists} "$INSTDIR\resources\RustDeskTiny\RustDeskTiny.exe"
+  ${OrIf} ${FileExists} "$INSTDIR\resources\RustDeskTiny\RustDeskTinyLegacy.exe"
+    DetailPrint "Keeping the installed RustDeskTiny component."
+  ${ElseIf} ${FileExists} "$INSTDIR\resources\RustDeskTiny-install.exe"
+    DetailPrint "Installing RustDeskTiny..."
     ExecWait '"$INSTDIR\resources\RustDeskTiny-install.exe" --silent-install --install-dir "$INSTDIR\resources\RustDeskTiny"' $3
     DetailPrint "RustDeskTiny installer exit code: $3"
     ${If} $3 != 0
@@ -184,8 +186,8 @@ Var PassiveMode
   ExecWait '"$INSTDIR\resources\p2premote-service.exe" --scm uninstall' $0
 
   ; Make sure no process keeps installed files locked.
-  nsExec::ExecToLog 'taskkill /F /IM ${MAINBINARYNAME}.exe /T'
-  nsExec::ExecToLog 'taskkill /F /IM p2premote-service.exe /T'
+  nsExec::ExecToLog 'taskkill /F /IM ${MAINBINARYNAME}.exe'
+  nsExec::ExecToLog 'taskkill /F /IM p2premote-service.exe'
   nsExec::ExecToLog 'taskkill /F /IM p2premote-cli.exe /T'
   nsExec::ExecToLog 'taskkill /F /IM p2premote-notifier.exe /T'
 

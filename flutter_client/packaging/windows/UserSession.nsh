@@ -84,7 +84,7 @@ FunctionEnd
 
   Function ${un}KillProcess
     Push $0
-    nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /F /IM $ProcessName /T'
+    nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /F /IM $ProcessName'
     Pop $0
     Sleep 500
     Call ${un}FindProcess
