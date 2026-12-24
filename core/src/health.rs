@@ -546,6 +546,11 @@ async fn health_server_connection_loop(
                         }
                     }
                     message @ (TunnelControlMessage::SpeedPing { .. } | TunnelControlMessage::SpeedStart) => {
+                        if matches!(message, TunnelControlMessage::SpeedStart) {
+                            // 先停止并等待上一个方向的 one-off server 退出并释放租约，
+                            // 避免连续两次 SpeedStart 时新请求因旧任务尚未回收而误报 busy。
+                            stop_speed_server_task(&mut speed_server_task).await;
+                        }
                         match handle_speed_control_message(
                             &mut conn,
                             message,
@@ -1260,5 +1265,59 @@ mod tests {
             second.next().await.expect("read replacement pong"),
             Some(TunnelControlMessage::Pong { ts: 333 })
         );
+    }
+
+    #[tokio::test]
+    async fn consecutive_speed_start_releases_previous_server_task_before_acquiring_lease() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind test listener");
+        let addr = listener.local_addr().expect("test listener addr");
+        let peer_stops: PeerHealthRegistry = Arc::new(StdMutex::new(HashMap::new()));
+
+        let peer_stops_for_task = peer_stops.clone();
+        let server_task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("accept test stream");
+            health_server_connection_loop(
+                Arc::new(|_, _, _| {}),
+                peer_stops_for_task,
+                stream,
+                test_peer_validator(),
+            )
+            .await;
+        });
+
+        let stream = TcpStream::connect(addr).await.expect("connect health client");
+        let mut conn = TunnelControlConnection::new(stream);
+        conn.send(&TunnelControlMessage::Hello {
+            source_device_id: 444,
+            protocol_version: TUNNEL_CONTROL_PROTOCOL_VERSION,
+        })
+        .await
+        .expect("send hello");
+        assert!(matches!(
+            conn.next().await.expect("read hello ack"),
+            Some(TunnelControlMessage::HelloAck { ok: true, .. })
+        ));
+
+        // 连续发两次 SpeedStart（模拟第一方向刚结束或未及退出时即开启第二方向），
+        // 服务端应先停止旧 server 任务释放租约，两次均应成功返回 SpeedReady。
+        for round in 0..2 {
+            conn.send(&TunnelControlMessage::SpeedStart)
+                .await
+                .expect("send speed start");
+            let reply = tokio::time::timeout(std::time::Duration::from_secs(5), conn.next())
+                .await
+                .expect("speed ready should arrive promptly")
+                .expect("read speed ready");
+            assert_eq!(
+                reply,
+                Some(TunnelControlMessage::SpeedReady),
+                "round {round} should return SpeedReady"
+            );
+        }
+
+        drop(conn);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), server_task).await;
     }
 }

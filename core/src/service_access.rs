@@ -259,10 +259,15 @@ mod linux {
         if policy.mode == AccessMode::All {
             out.push_str(&format!("-A {CHAIN} -j RETURN\n"));
         } else {
-            // The dedicated, peer-validated health listener must stay reachable.
+            // The dedicated, peer-validated health listener and on-demand tunnel
+            // speed-test listener must stay reachable regardless of service policy.
             out.push_str(&format!(
                 "-A {CHAIN} -p tcp --dport {} -j RETURN\n",
                 crate::health::HEALTH_PORT
+            ));
+            out.push_str(&format!(
+                "-A {CHAIN} -p tcp --dport {} -j RETURN\n",
+                crate::speed_test::SPEED_TEST_PORT
             ));
             // Only replies to locally initiated flows bypass the whitelist.
             out.push_str(&format!(
@@ -479,6 +484,10 @@ mod tests {
         );
         assert!(!deny.contains("--dport 1000:2000"));
         assert!(deny.contains(&format!("--dport {}", crate::health::HEALTH_PORT)));
+        assert!(deny.contains(&format!(
+            "-p tcp --dport {} -j RETURN",
+            crate::speed_test::SPEED_TEST_PORT
+        )));
         assert!(!deny.contains("echo-request"));
         let all = linux::rules(&Default::default(), false);
         assert!(!all.contains("DROP"));
