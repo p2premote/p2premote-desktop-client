@@ -20,6 +20,9 @@ struct WsSender {
     grant: String,
 }
 impl WireSender for WsSender {
+    fn supports_training(&self) -> bool {
+        std::env::var_os("P2PREMOTE_DISABLE_NAT_TRAINING").is_none()
+    }
     fn send(&self, data: String, deadline: Instant) -> SendFuture<'_> {
         Box::pin(async move {
             self.ws

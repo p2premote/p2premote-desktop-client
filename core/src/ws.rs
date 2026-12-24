@@ -563,15 +563,24 @@ impl ServiceWsClient {
                                 }
                             }
                             WsSendType::P2PNotify { connection_id, target_device_id, message_id, access_grant, data } => {
-                                let ws_msg = WsMessage::P2PNotify {
+                                let encoded = if let Some(report) = data.strip_prefix("nat_training:") {
+                                    serde_json::to_string(&serde_json::json!({
+                                        "type":"nat_training","payload":{
+                                            "connection_id":connection_id,"target_device_id":target_device_id,
+                                            "message_id":message_id,"access_grant":access_grant,"data":report
+                                        }
+                                    }))
+                                } else {
+                                    serde_json::to_string(&WsMessage::P2PNotify {
                                     connection_id,
                                     source_device_id: 0,
                                     target_device_id,
                                     message_id: message_id.clone(),
                                     access_grant,
                                     data,
+                                    })
                                 };
-                                if let Ok(json) = serde_json::to_string(&ws_msg) {
+                                if let Ok(json) = encoded {
                                     if let Err(err) = write.send(Message::Text(json.into())).await {
                                         error!("[ServiceWS] send p2p_notify failed: {}", err);
                                         fail_pending_notify_ack(
@@ -940,6 +949,7 @@ impl ServiceWsClient {
             message_id: message_id.clone(),
             generation,
         };
+        let training = data.starts_with("nat_training:");
         let channel = self.send_channel.lock().await;
         let send_result = match channel.as_ref() {
             Some((active_generation, tx)) if *active_generation == generation => tx
@@ -966,6 +976,9 @@ impl ServiceWsClient {
         if let Err(err) = send_result {
             remove_pending_notify_ack(&self.p2p_notify_acks, &message_id, generation).await;
             return Err(err);
+        }
+        if training {
+            return Ok(());
         }
         match tokio::time::timeout(budget, ack_rx).await {
             Ok(Ok(result)) => result,
@@ -1194,6 +1207,21 @@ mod tests {
     fn pending_ack(generation: u64) -> (PendingNotifyAck, oneshot::Receiver<Result<(), AppError>>) {
         let (sender, receiver) = oneshot::channel();
         (PendingNotifyAck { generation, sender }, receiver)
+    }
+
+    #[tokio::test]
+    async fn training_returns_after_queueing_without_peer_ack() {
+        let client = ServiceWsClient::new();
+        client.connection_generation.store(1, Ordering::Release);
+        *client.connected.lock().await = true;
+        let (sender, mut outgoing) = mpsc::unbounded_channel();
+        *client.send_channel.lock().await = Some((1, sender));
+        client.send_p2p_notify_for_generation(
+            "test".into(), 2, "report".into(), "grant".into(), "nat_training:{}".into(), 1,
+            std::time::Instant::now() + Duration::from_millis(500),
+        ).await.unwrap();
+        assert!(matches!(outgoing.try_recv(), Ok(WsSendType::P2PNotify { data, .. }) if data=="nat_training:{}"));
+        assert!(client.p2p_notify_acks.lock().await.is_empty());
     }
 
     #[tokio::test]
