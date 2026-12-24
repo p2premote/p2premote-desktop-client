@@ -246,10 +246,28 @@ pub async fn revoke_current(config: &mut MachineConfig) -> Result<()> {
     revoke_session(config, "current").await
 }
 
-pub async fn revoke_session(config: &mut MachineConfig, id: &str) -> Result<()> {
-    if !matches!(id, "current" | "others") {
-        uuid::Uuid::parse_str(id)?;
+fn validate_revoke_target(id: &str) -> Result<()> {
+    if matches!(id, "current" | "others") {
+        return Ok(());
     }
+    if let Some(raw_device_id) = id.strip_prefix("device:") {
+        if raw_device_id
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_digit() && b != b'0')
+            && raw_device_id.bytes().all(|b| b.is_ascii_digit())
+            && raw_device_id.parse::<i64>().is_ok_and(|v| v > 0)
+        {
+            return Ok(());
+        }
+        return Err(anyhow!("invalid device session target: {id}"));
+    }
+    uuid::Uuid::parse_str(id)?;
+    Ok(())
+}
+
+pub async fn revoke_session(config: &mut MachineConfig, id: &str) -> Result<()> {
+    validate_revoke_target(id)?;
     let url = format!(
         "{}/api/v1/auth/sessions/{id}/revoke",
         config.server_url.trim_end_matches('/')
@@ -329,6 +347,30 @@ mod tests {
         })
         .context("refresh failed");
         assert!(is_invalid_saved_session(&error));
+    }
+
+    #[test]
+    fn revoke_target_accepts_device_ids_uuids_and_keywords() {
+        for valid in [
+            "current",
+            "others",
+            "device:123",
+            "550e8400-e29b-41d4-a716-446655440000",
+        ] {
+            assert!(validate_revoke_target(valid).is_ok(), "should accept {valid}");
+        }
+        for invalid in [
+            "",
+            "device:",
+            "device:0",
+            "device:01",
+            "device:-1",
+            "device:abc",
+            "../others",
+            "not-a-uuid",
+        ] {
+            assert!(validate_revoke_target(invalid).is_err(), "should reject {invalid}");
+        }
     }
 }
 

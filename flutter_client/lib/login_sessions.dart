@@ -49,6 +49,16 @@ class _LoginSessionsState extends State<LoginSessions> {
     return date == null ? '—' : date.toString().substring(0, 19);
   }
 
+  String subtitle(BuildContext context, Map row) {
+    final parts = <String>[];
+    final sys = (row['system_version'] ?? '').toString().trim();
+    final ip = (row['lan_ip'] ?? '').toString().trim();
+    if (sys.isNotEmpty) parts.add(sys);
+    if (ip.isNotEmpty) parts.add(ip);
+    parts.add('${context.tr('登录时间')} · ${time(row)}');
+    return parts.join(' · ');
+  }
+
   Future<void> confirm([Map? row]) async {
     final accepted = await showDialog<bool>(
       context: context,
@@ -103,7 +113,8 @@ class _LoginSessionsState extends State<LoginSessions> {
                           Icon(Icons.devices_outlined, color: colors.primary),
                       title: Text(name(row),
                           maxLines: 2, overflow: TextOverflow.ellipsis),
-                      subtitle: Text('${context.tr('登录时间')} · ${time(row)}'),
+                      subtitle: Text(subtitle(context, row),
+                          maxLines: 2, overflow: TextOverflow.ellipsis),
                       isThreeLine: false,
                       trailing: current
                           ? Text(context.tr('当前登录'),
