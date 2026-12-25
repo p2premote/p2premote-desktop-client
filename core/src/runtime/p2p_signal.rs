@@ -39,11 +39,7 @@ pub(super) async fn handle_p2p_start(
         );
         let _ = stop_wgvpn_job(shared, source_device_id).await;
     }
-    let lan_cidrs = if config.wgvpn_lan_access_enabled {
-        config.wgvpn_lan_cidrs.clone()
-    } else {
-        Vec::new()
-    };
+    let lan_cidrs = crate::service_access::effective_lan_cidrs(&config);
     // 新请求开始前丢弃同设备旧健康连接的代次，避免旧连接让新会话跳过首次连接看门狗。
     cancel_passive_health_grace(shared, source_device_id);
     {
@@ -362,11 +358,7 @@ pub(super) async fn handle_p2p_notify(
                     return Ok(());
                 }
             };
-            let lan_cidrs = if config.wgvpn_lan_access_enabled {
-                config.wgvpn_lan_cidrs.clone()
-            } else {
-                Vec::new()
-            };
+            let lan_cidrs = crate::service_access::effective_lan_cidrs(&config);
             if approval_required {
                 let mut state = shared.lock();
                 if let Some(pending) = state

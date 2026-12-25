@@ -42,23 +42,93 @@ bool ipInCidrs(String ip, List<String> cidrs) {
   return false;
 }
 
-/// 判断当前入站策略是否已放行指定传输层协议和端口（严格区分 TCP 与 UDP 及端口区间）。
+bool _ruleMatchesTransportPort(Map<String, dynamic> rule, String transport, int port) {
+  final proto = (rule['protocol']?.toString() ?? '').toLowerCase();
+  final protoOk = proto == 'any' || proto == transport;
+  if (!protoOk) return false;
+  if (rule['port_any'] == true) return true;
+  final ranges = (rule['ports'] as List? ?? const []);
+  for (final item in ranges) {
+    if (item is Map) {
+      final start = (item['start'] as num?)?.toInt() ?? 0;
+      final end = (item['end'] as num?)?.toInt() ?? 0;
+      if (port >= start && port <= end) return true;
+    }
+  }
+  return false;
+}
+
+/// 判断当前访问控制策略是否已放行本机指定传输层协议和端口（支持统一 rules 与旧格式）。
 bool isInboundPortAllowed(
   Map<String, dynamic> policy,
   String protocol,
   int port,
 ) {
   if (port < 1 || port > 65535) return false;
+  final transport = publishedServiceTransport(protocol);
+  final rawRules = policy['rules'];
+  if (rawRules is List) {
+    for (final item in rawRules) {
+      if (item is Map) {
+        final rule = Map<String, dynamic>.from(item);
+        final target = (rule['target']?.toString() ?? '').trim().toLowerCase();
+        if (target == 'local' &&
+            _ruleMatchesTransportPort(rule, transport, port)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
   final mode = (policy['mode']?.toString() ?? 'all').toLowerCase();
   if (mode == 'all') return true;
   if (mode == 'deny') return false;
-  final transport = publishedServiceTransport(protocol);
   final ranges = (policy[transport] as List? ?? const []);
   for (final item in ranges) {
     if (item is Map) {
       final start = (item['start'] as num?)?.toInt() ?? 0;
       final end = (item['end'] as num?)?.toInt() ?? 0;
       if (port >= start && port <= end) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/// 判断当前访问控制策略是否已放行转发目标主机的指定传输层协议和端口。
+bool isForwardedPortAllowed(
+  Map<String, dynamic> policy,
+  String lanIp,
+  String protocol,
+  int port,
+) {
+  if (port < 1 || port > 65535) return false;
+  final cleanIp = lanIp.trim();
+  if (parseIpv4ToU32(cleanIp) == null) return false;
+  final rawRules = policy['rules'];
+  if (rawRules is! List) {
+    // 旧格式未做转发端口拦截，仅依赖 LAN 网段覆盖。
+    return true;
+  }
+  final transport = publishedServiceTransport(protocol);
+  final concreteCidrs = <String>[];
+  for (final item in rawRules) {
+    if (item is Map) {
+      final target = (item['target']?.toString() ?? '').trim().toLowerCase();
+      if (target.isNotEmpty && target != 'local' && target != 'any') {
+        concreteCidrs.add(target);
+      }
+    }
+  }
+  if (!ipInCidrs(cleanIp, concreteCidrs)) return false;
+  for (final item in rawRules) {
+    if (item is Map) {
+      final rule = Map<String, dynamic>.from(item);
+      final target = (rule['target']?.toString() ?? '').trim().toLowerCase();
+      final targetHit = target == 'any' ||
+          (target != 'local' && ipInCidrs(cleanIp, [target]));
+      if (targetHit && _ruleMatchesTransportPort(rule, transport, port)) {
         return true;
       }
     }
@@ -326,40 +396,20 @@ RuleChangeDescription describePublishedServiceRuleChange({
         okText: '规则已放行（$transportUpper $port）',
       );
     }
-    final mode =
-        (serviceAccessPolicy['mode']?.toString() ?? 'all').toLowerCase();
-    if (mode == 'allowlist') {
-      return RuleChangeDescription(
-        needed: true,
-        summary: '当前入站规则未放行 $transportUpper $port。',
-        diffLines: [
-          '变更：在「仅允许指定服务」中新增放行 $transportUpper $port',
-          '生效范围：适用于所有对端（快捷服务目录本身仅同账号可见）',
-        ],
-        checkLabel: '保存并放行 $transportUpper $port',
-        saveButtonLabel: '保存并放行 $transportUpper $port',
-        adjustmentPayload: {
-          'kind': 'allow_inbound_port',
-          'transport': transport,
-          'port': port,
-          'from_deny': false,
-        },
-      );
-    }
     return RuleChangeDescription(
       needed: true,
-      summary: '当前入站规则为「阻止对端访问本机」，未放行 $transportUpper $port。',
+      summary: '当前访问控制未放行本机 $transportUpper $port。',
       diffLines: [
-        '模式变更：阻止对端访问本机 → 仅允许指定服务',
-        '放行规则：仅放行 $transportUpper $port（不恢复此前旧白名单端口），适用于所有对端',
+        '新增规则：本机 · $transportUpper $port',
+        '生效范围：保存后立即生效，适用于所有对端（快捷服务目录本身仅同账号可见）',
       ],
-      checkLabel: '切换为白名单并仅放行 $transportUpper $port',
+      checkLabel: '保存并放行本机 $transportUpper $port',
       saveButtonLabel: '保存并放行 $transportUpper $port',
       adjustmentPayload: {
-        'kind': 'allow_inbound_port',
+        'kind': 'allow_service',
+        'target_type': 'virtual_ip',
         'transport': transport,
         'port': port,
-        'from_deny': true,
       },
     );
   }
@@ -373,34 +423,32 @@ RuleChangeDescription describePublishedServiceRuleChange({
     );
   }
   final covered = ipInCidrs(cleanIp, lanCidrs);
-  if (lanEnabled && covered) {
+  final portAllowed =
+      isForwardedPortAllowed(serviceAccessPolicy, cleanIp, protocol, port);
+  if (lanEnabled && covered && portAllowed) {
     return RuleChangeDescription(
       needed: false,
-      okText: '规则已放行（LAN 已开启且覆盖 $cleanIp）',
+      okText: '规则已放行（转发 $cleanIp · $transportUpper $port）',
     );
   }
-  final nextCidrs =
-      covered ? List<String>.from(lanCidrs) : [...lanCidrs, '$cleanIp/32'];
   final lines = <String>[
-    if (!lanEnabled) '开关变更：关闭 → 开启 LAN 网段访问',
-    '开启后将生效的全部网段：${nextCidrs.join(', ')}',
-    if (!covered) '注意：$cleanIp/32 放开的是该主机的全部端口，而非仅此服务端口',
+    '新增转发规则：$cleanIp/32 · $transportUpper $port（仅放行该主机此端口）',
+    if (!covered || !lanEnabled) '路由提示：新开放的转发目标需重连现有隧道后可路由到达',
   ];
   return RuleChangeDescription(
     needed: true,
-    summary: !lanEnabled
-        ? (covered
-            ? 'LAN 网段访问当前已关闭（$cleanIp 已在已配置网段中）。'
-            : 'LAN 网段访问当前已关闭，且未覆盖 $cleanIp。')
-        : '当前已配置 LAN 网段未覆盖 $cleanIp。',
+    summary: !lanEnabled || !covered
+        ? '当前未开放转发至 $cleanIp（或未放行 $transportUpper $port）。'
+        : '已存在转发路由，但当前规则未放行 $cleanIp 的 $transportUpper $port。',
     diffLines: lines,
-    checkLabel: !lanEnabled
-        ? (covered ? '开启 LAN 访问' : '开启 LAN 访问并加入 $cleanIp/32')
-        : '将 $cleanIp/32 加入 LAN 网段',
-    saveButtonLabel: !lanEnabled ? '保存并开启 LAN' : '保存并加入 $cleanIp/32',
+    checkLabel: '放行 $cleanIp/32 的 $transportUpper $port',
+    saveButtonLabel: '保存并放行 $cleanIp:$port',
     adjustmentPayload: {
-      'kind': 'expose_lan_host',
+      'kind': 'allow_service',
+      'target_type': 'lan_host',
       'lan_ip': cleanIp,
+      'transport': transport,
+      'port': port,
     },
   );
 }

@@ -1176,13 +1176,14 @@ pub(super) async fn handle_data(
                 Ok(c) => c,
                 Err(resp) => return Some(resp),
             };
+            let lan_cidrs = crate::service_access::effective_lan_cidrs(&config);
             Some(cmd_response_with_data(
                 true,
                 "ok",
                 None,
                 serde_json::json!({
-                    "enabled": config.wgvpn_lan_access_enabled,
-                    "cidrs": config.wgvpn_lan_cidrs,
+                    "enabled": !lan_cidrs.is_empty(),
+                    "cidrs": lan_cidrs,
                 }),
             ))
         }
@@ -1199,21 +1200,51 @@ pub(super) async fn handle_data(
                 );
                 return Some(cmd_response(false, &msg, None));
             }
-            let result = crate::config::update_machine_settings(|config| {
-                config.wgvpn_lan_access_enabled = enabled;
-                config.wgvpn_lan_cidrs = if enabled {
-                    normalized.clone()
-                } else {
-                    Vec::new()
-                };
-                Ok(())
-            });
-            Some(response_from_result(result, |_| {
-                serde_json::json!({
-                    "enabled": enabled,
-                    "cidrs": if enabled { normalized } else { Vec::new() },
-                })
-            }))
+            let target_cidrs = if enabled {
+                normalized.clone()
+            } else {
+                Vec::new()
+            };
+            let target_cidrs_for_task = target_cidrs.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                crate::service_access::update_with_settings(
+                    |current| {
+                        let mut rules: Vec<crate::service_access::AccessRule> = current
+                            .rules
+                            .clone()
+                            .unwrap_or_default()
+                            .into_iter()
+                            .filter(|r| r.target == "local")
+                            .collect();
+                        for cidr in &target_cidrs_for_task {
+                            rules.push(crate::service_access::AccessRule {
+                                target: cidr.clone(),
+                                protocol: crate::service_access::AccessProtocol::Any,
+                                port_any: true,
+                                ports: Vec::new(),
+                            });
+                        }
+                        Ok(Some(
+                            crate::service_access::ServiceAccessPolicy {
+                                rules: Some(rules),
+                                ..Default::default()
+                            }
+                            .normalized()?,
+                        ))
+                    },
+                    |_| Ok(()),
+                )
+            })
+            .await;
+            Some(match result {
+                Ok(res) => response_from_result(res, |_| {
+                    serde_json::json!({
+                        "enabled": !target_cidrs.is_empty(),
+                        "cidrs": target_cidrs,
+                    })
+                }),
+                Err(error) => cmd_response(false, &error.to_string(), None),
+            })
         }
         Data::ReloadConfig => {
             let config = match load_machine_config() {

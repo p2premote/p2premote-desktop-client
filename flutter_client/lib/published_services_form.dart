@@ -491,7 +491,7 @@ class PublishedServicesFormState extends State<PublishedServicesForm> {
                   ),
                   items: const [
                     DropdownMenuItem(value: 'virtual_ip', child: Text('本机（虚拟 IP）')),
-                    DropdownMenuItem(value: 'lan_host', child: Text('局域网主机（LAN IP）')),
+                    DropdownMenuItem(value: 'lan_host', child: Text('其他设备（转发）')),
                   ],
                   onChanged: saving
                       ? null

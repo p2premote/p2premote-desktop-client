@@ -1,8 +1,13 @@
-//! Device-local ingress policy. LAN forwarding is outside this policy's scope.
+//! Unified ingress & LAN-forwarding access policy.
+use crate::wgvpn_exchange::{ipv4_mask_from_prefix, ipv4_to_u32, parse_ipv4_cidr};
 use anyhow::{anyhow, Result};
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::net::Ipv4Addr;
+
+pub const MAX_ACCESS_RULES: usize = 256;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -13,6 +18,15 @@ pub enum AccessMode {
     Deny,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccessProtocol {
+    Any,
+    Tcp,
+    Udp,
+    Icmp,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PortRange {
@@ -20,54 +34,446 @@ pub struct PortRange {
     pub end: u16,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccessRule {
+    /// "local" | "any" | canonical IPv4 CIDR (e.g. "192.168.1.50/32", "192.168.1.0/24").
+    pub target: String,
+    pub protocol: AccessProtocol,
+    /// When true, matches any port (always normalized to true for ICMP).
+    #[serde(default)]
+    pub port_any: bool,
+    /// Port ranges (1–65535); empty when `port_any` is true or `protocol == Icmp`.
+    #[serde(default)]
+    pub ports: Vec<PortRange>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServiceAccessPolicy {
+    #[serde(default)]
     pub mode: AccessMode,
+    #[serde(default)]
     pub tcp: Vec<PortRange>,
+    #[serde(default)]
     pub udp: Vec<PortRange>,
+    #[serde(default)]
     pub allow_ping: bool,
+    /// Unified allow-rules union covering both local host and forwarded LAN targets.
+    /// `None` preserves legacy `(mode, tcp, udp, allow_ping)` + `wgvpn_lan_*` configs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules: Option<Vec<AccessRule>>,
+}
+
+fn normalize_port_ranges(ranges: &mut Vec<PortRange>) -> Result<()> {
+    if ranges.len() > 256 {
+        return Err(anyhow!("At most 256 port ranges per protocol"));
+    }
+    if ranges.iter().any(|r| r.start == 0 || r.start > r.end) {
+        return Err(anyhow!("Ports must be 1–65535, with start <= end"));
+    }
+    ranges.sort_by_key(|r| (r.start, r.end));
+    let mut merged: Vec<PortRange> = Vec::new();
+    for range in ranges.drain(..) {
+        if let Some(last) = merged.last_mut() {
+            if u32::from(range.start) <= u32::from(last.end) + 1 {
+                last.end = last.end.max(range.end);
+                continue;
+            }
+        }
+        merged.push(range);
+    }
+    *ranges = merged;
+    Ok(())
+}
+
+pub fn normalize_access_target(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(anyhow!("Target cannot be empty"));
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower == "local" || lower == "any" {
+        return Ok(lower);
+    }
+    if let Some((ip_part, prefix_part)) = trimmed.split_once('/') {
+        let ip: Ipv4Addr = ip_part
+            .trim()
+            .parse()
+            .map_err(|_| anyhow!("Invalid IPv4 CIDR: {trimmed}"))?;
+        let prefix: u8 = prefix_part
+            .trim()
+            .parse()
+            .map_err(|_| anyhow!("Invalid CIDR prefix: {trimmed}"))?;
+        if prefix == 0 || prefix > 32 {
+            return Err(anyhow!("CIDR prefix must be 1–32: {trimmed}"));
+        }
+        let mask = ipv4_mask_from_prefix(prefix);
+        let net = Ipv4Addr::from(u32::from(ip) & mask);
+        Ok(format!("{net}/{prefix}"))
+    } else {
+        let ip: Ipv4Addr = trimmed
+            .parse()
+            .map_err(|_| anyhow!("Invalid IPv4 address or CIDR: {trimmed}"))?;
+        Ok(format!("{ip}/32"))
+    }
+}
+
+fn target_covers_ipv4(target: &str, ip_u32: u32) -> bool {
+    if target == "any" {
+        return true;
+    }
+    if target == "local" {
+        return false;
+    }
+    if let Ok((net, prefix)) = parse_ipv4_cidr(target) {
+        let mask = ipv4_mask_from_prefix(prefix);
+        (ip_u32 & mask) == (net & mask)
+    } else {
+        false
+    }
+}
+
+fn rule_matches_transport_port(rule: &AccessRule, transport: &str, port: u16) -> bool {
+    let proto_ok = match rule.protocol {
+        AccessProtocol::Any => transport == "tcp" || transport == "udp",
+        AccessProtocol::Tcp => transport == "tcp",
+        AccessProtocol::Udp => transport == "udp",
+        AccessProtocol::Icmp => false,
+    };
+    if !proto_ok {
+        return false;
+    }
+    if rule.port_any {
+        return true;
+    }
+    rule.ports.iter().any(|r| port >= r.start && port <= r.end)
 }
 
 impl ServiceAccessPolicy {
     pub fn normalized(mut self) -> Result<Self> {
-        for ranges in [&mut self.tcp, &mut self.udp] {
-            if ranges.len() > 256 {
-                return Err(anyhow!("At most 256 port ranges per protocol"));
+        normalize_port_ranges(&mut self.tcp)?;
+        normalize_port_ranges(&mut self.udp)?;
+
+        if let Some(raw_rules) = self.rules.take() {
+            if raw_rules.len() > MAX_ACCESS_RULES {
+                return Err(anyhow!("At most {MAX_ACCESS_RULES} access rules allowed"));
             }
-            if ranges.iter().any(|r| r.start == 0 || r.start > r.end) {
-                return Err(anyhow!("Ports must be 1–65535, with start <= end"));
+            // Merge rules with identical (target, protocol) into union form.
+            let mut order: Vec<(String, AccessProtocol)> = Vec::new();
+            let mut grouped: BTreeMap<(String, AccessProtocol), (bool, Vec<PortRange>)> =
+                BTreeMap::new();
+            let mut has_any_target = false;
+            let mut has_cidr_target = false;
+
+            for mut rule in raw_rules {
+                let target = normalize_access_target(&rule.target)?;
+                if target == "any" {
+                    has_any_target = true;
+                } else if target != "local" {
+                    has_cidr_target = true;
+                }
+                let port_any = match rule.protocol {
+                    AccessProtocol::Icmp => {
+                        rule.ports.clear();
+                        true
+                    }
+                    _ => {
+                        if rule.port_any {
+                            rule.ports.clear();
+                            true
+                        } else {
+                            if rule.ports.is_empty() {
+                                return Err(anyhow!(
+                                    "Rule for {} ({:?}) requires at least one port range or port_any",
+                                    target,
+                                    rule.protocol
+                                ));
+                            }
+                            normalize_port_ranges(&mut rule.ports)?;
+                            false
+                        }
+                    }
+                };
+
+                let key = (target, rule.protocol);
+                if let Some(entry) = grouped.get_mut(&key) {
+                    if port_any || entry.0 {
+                        entry.0 = true;
+                        entry.1.clear();
+                    } else {
+                        entry.1.extend(rule.ports);
+                        normalize_port_ranges(&mut entry.1)?;
+                    }
+                } else {
+                    order.push(key.clone());
+                    grouped.insert(key, (port_any, rule.ports));
+                }
             }
-            ranges.sort_by_key(|r| (r.start, r.end));
-            let mut merged: Vec<PortRange> = Vec::new();
-            for range in ranges.drain(..) {
-                if let Some(last) = merged.last_mut() {
-                    if u32::from(range.start) <= u32::from(last.end) + 1 {
-                        last.end = last.end.max(range.end);
-                        continue;
+
+            if has_any_target && !has_cidr_target {
+                return Err(anyhow!(
+                    "Forwarding rule with target 'any' requires at least one concrete CIDR or IP rule"
+                ));
+            }
+
+            let mut normalized_rules = Vec::with_capacity(order.len());
+            for key in order {
+                if let Some((port_any, ports)) = grouped.remove(&key) {
+                    normalized_rules.push(AccessRule {
+                        target: key.0,
+                        protocol: key.1,
+                        port_any,
+                        ports,
+                    });
+                }
+            }
+
+            // Project local rules onto legacy fields for backward compatibility.
+            // Target "any" applies only to declared forwarding subnets, never to local host.
+            let local_rules: Vec<&AccessRule> = normalized_rules
+                .iter()
+                .filter(|r| r.target == "local")
+                .collect();
+            if local_rules
+                .iter()
+                .any(|r| r.protocol == AccessProtocol::Any && r.port_any)
+            {
+                self.mode = AccessMode::All;
+                self.tcp.clear();
+                self.udp.clear();
+                self.allow_ping = false;
+            } else if local_rules.is_empty() {
+                self.mode = AccessMode::Deny;
+                self.tcp.clear();
+                self.udp.clear();
+                self.allow_ping = false;
+            } else {
+                self.mode = AccessMode::Allowlist;
+                self.tcp.clear();
+                self.udp.clear();
+                self.allow_ping = false;
+                for rule in local_rules {
+                    match rule.protocol {
+                        AccessProtocol::Any => {
+                            if rule.port_any {
+                                self.tcp.push(PortRange {
+                                    start: 1,
+                                    end: 65535,
+                                });
+                                self.udp.push(PortRange {
+                                    start: 1,
+                                    end: 65535,
+                                });
+                                self.allow_ping = true;
+                            } else {
+                                self.tcp.extend(rule.ports.iter().cloned());
+                                self.udp.extend(rule.ports.iter().cloned());
+                            }
+                        }
+                        AccessProtocol::Tcp => {
+                            if rule.port_any {
+                                self.tcp.push(PortRange {
+                                    start: 1,
+                                    end: 65535,
+                                });
+                            } else {
+                                self.tcp.extend(rule.ports.iter().cloned());
+                            }
+                        }
+                        AccessProtocol::Udp => {
+                            if rule.port_any {
+                                self.udp.push(PortRange {
+                                    start: 1,
+                                    end: 65535,
+                                });
+                            } else {
+                                self.udp.extend(rule.ports.iter().cloned());
+                            }
+                        }
+                        AccessProtocol::Icmp => {
+                            self.allow_ping = true;
+                        }
                     }
                 }
-                merged.push(range);
+                normalize_port_ranges(&mut self.tcp)?;
+                normalize_port_ranges(&mut self.udp)?;
             }
-            *ranges = merged;
+
+            self.rules = Some(normalized_rules);
         }
+
         Ok(self)
+    }
+
+    /// Convert legacy `(mode, tcp, udp, allow_ping)` + `(lan_enabled, lan_cidrs)` into
+    /// unified rules when `self.rules` is `None`.
+    pub fn effective_rules(
+        &self,
+        lan_enabled: bool,
+        lan_cidrs: &[String],
+    ) -> Result<Vec<AccessRule>> {
+        if let Some(ref rules) = self.rules {
+            return Ok(rules.clone());
+        }
+        let legacy = self.clone().normalized()?;
+        let mut rules = Vec::new();
+        match legacy.mode {
+            AccessMode::All => {
+                rules.push(AccessRule {
+                    target: "local".to_string(),
+                    protocol: AccessProtocol::Any,
+                    port_any: true,
+                    ports: Vec::new(),
+                });
+            }
+            AccessMode::Allowlist => {
+                if !legacy.tcp.is_empty() {
+                    rules.push(AccessRule {
+                        target: "local".to_string(),
+                        protocol: AccessProtocol::Tcp,
+                        port_any: false,
+                        ports: legacy.tcp,
+                    });
+                }
+                if !legacy.udp.is_empty() {
+                    rules.push(AccessRule {
+                        target: "local".to_string(),
+                        protocol: AccessProtocol::Udp,
+                        port_any: false,
+                        ports: legacy.udp,
+                    });
+                }
+                if legacy.allow_ping {
+                    rules.push(AccessRule {
+                        target: "local".to_string(),
+                        protocol: AccessProtocol::Icmp,
+                        port_any: true,
+                        ports: Vec::new(),
+                    });
+                }
+            }
+            AccessMode::Deny => {}
+        }
+        if lan_enabled {
+            for raw_cidr in lan_cidrs {
+                let trimmed = raw_cidr.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let cidr = normalize_access_target(trimmed)?;
+                if cidr != "local" && cidr != "any" {
+                    rules.push(AccessRule {
+                        target: cidr,
+                        protocol: AccessProtocol::Any,
+                        port_any: true,
+                        ports: Vec::new(),
+                    });
+                }
+            }
+        }
+        Ok(rules)
+    }
+
+    /// Produce a normalized unified policy with `rules: Some(...)`.
+    pub fn into_unified(&self, lan_enabled: bool, lan_cidrs: &[String]) -> Result<Self> {
+        let rules = self.effective_rules(lan_enabled, lan_cidrs)?;
+        ServiceAccessPolicy {
+            rules: Some(rules),
+            ..Default::default()
+        }
+        .normalized()
+    }
+
+    /// Derive unique canonical LAN CIDRs from unified rules.
+    pub fn derived_lan_cidrs(&self) -> Vec<String> {
+        let mut cidrs = Vec::new();
+        if let Some(ref rules) = self.rules {
+            for rule in rules {
+                if rule.target != "local"
+                    && rule.target != "any"
+                    && !cidrs.iter().any(|existing| existing == &rule.target)
+                {
+                    cidrs.push(rule.target.clone());
+                }
+            }
+        }
+        cidrs
+    }
+
+    /// Unified permission check for published services (local or forwarded LAN host).
+    pub fn allows_service(
+        &self,
+        lan_enabled: bool,
+        lan_cidrs: &[String],
+        target_type: &str,
+        lan_ip: &str,
+        transport: &str,
+        port: u16,
+    ) -> bool {
+        let Ok(unified) = self.into_unified(lan_enabled, lan_cidrs) else {
+            return false;
+        };
+        let rules = unified.rules.as_deref().unwrap_or(&[]);
+        if target_type == "virtual_ip" {
+            return rules
+                .iter()
+                .any(|r| r.target == "local" && rule_matches_transport_port(r, transport, port));
+        }
+        let Ok(ip_u32) = ipv4_to_u32(lan_ip.trim()) else {
+            return false;
+        };
+        let derived = unified.derived_lan_cidrs();
+        let routed = derived.iter().any(|c| target_covers_ipv4(c, ip_u32));
+        if !routed {
+            return false;
+        }
+        rules
+            .iter()
+            .any(|r| target_covers_ipv4(&r.target, ip_u32) && rule_matches_transport_port(r, transport, port))
     }
 }
 
 static APPLIED: Lazy<Mutex<Option<ServiceAccessPolicy>>> = Lazy::new(|| Mutex::new(None));
 
+pub fn effective_lan_cidrs(config: &crate::config::MachineConfig) -> Vec<String> {
+    if config.service_access.rules.is_some() {
+        return config
+            .service_access
+            .clone()
+            .normalized()
+            .map(|p| p.derived_lan_cidrs())
+            .unwrap_or_else(|_| config.service_access.derived_lan_cidrs());
+    }
+    if config.wgvpn_lan_access_enabled {
+        config.wgvpn_lan_cidrs.clone()
+    } else {
+        Vec::new()
+    }
+}
+
 pub fn status() -> Result<serde_json::Value> {
     let applied = APPLIED.lock();
-    let policy = crate::config::load_machine_config()?
+    let config = crate::config::load_machine_config()?;
+    let policy = config
         .service_access
-        .normalized()?;
-    Ok(serde_json::json!({ "policy": policy, "applied": applied.as_ref() == Some(&policy) }))
+        .into_unified(config.wgvpn_lan_access_enabled, &config.wgvpn_lan_cidrs)?;
+    let lan_cidrs = policy.derived_lan_cidrs();
+    Ok(serde_json::json!({
+        "policy": policy,
+        "applied": applied.as_ref() == Some(&policy),
+        "lan_access": {
+            "enabled": !lan_cidrs.is_empty(),
+            "cidrs": lan_cidrs,
+        }
+    }))
 }
 
 pub fn initialize(config: &crate::config::MachineConfig) -> Result<()> {
     let mut applied = APPLIED.lock();
-    let policy = config.service_access.clone().normalized()?;
+    let policy = config
+        .service_access
+        .into_unified(config.wgvpn_lan_access_enabled, &config.wgvpn_lan_cidrs)?;
     if let Err(error) = apply_backend(&policy, config) {
         if let Some(previous) = applied.clone() {
             let _ = rollback_policy(&previous, config, &mut applied);
@@ -79,13 +485,20 @@ pub fn initialize(config: &crate::config::MachineConfig) -> Result<()> {
 }
 
 pub fn save(policy: ServiceAccessPolicy) -> Result<serde_json::Value> {
-    let policy = policy.normalized()?;
     let mut applied = APPLIED.lock();
     let config = crate::config::load_machine_config()?;
-    let previous = applied
-        .clone()
-        .unwrap_or(config.service_access.clone())
-        .normalized()?;
+    let previous = applied.clone().unwrap_or(
+        config
+            .service_access
+            .into_unified(config.wgvpn_lan_access_enabled, &config.wgvpn_lan_cidrs)?,
+    );
+    let policy = if policy.rules.is_some() {
+        policy.normalized()?
+    } else {
+        policy.into_unified(config.wgvpn_lan_access_enabled, &config.wgvpn_lan_cidrs)?
+    };
+    let derived_cidrs = policy.derived_lan_cidrs();
+
     if let Err(error) = apply_backend(&policy, &config) {
         if let Err(rollback) = rollback_policy(&previous, &config, &mut applied) {
             return Err(anyhow!(
@@ -94,8 +507,10 @@ pub fn save(policy: ServiceAccessPolicy) -> Result<serde_json::Value> {
         }
         return Err(error);
     }
-    if let Err(error) = crate::config::update_machine_settings(|config| {
-        config.service_access = policy.clone();
+    if let Err(error) = crate::config::update_machine_settings(|cfg| {
+        cfg.service_access = policy.clone();
+        cfg.wgvpn_lan_access_enabled = !derived_cidrs.is_empty();
+        cfg.wgvpn_lan_cidrs = derived_cidrs.clone();
         Ok(())
     }) {
         if let Err(rollback) = rollback_policy(&previous, &config, &mut applied) {
@@ -106,10 +521,17 @@ pub fn save(policy: ServiceAccessPolicy) -> Result<serde_json::Value> {
         return Err(error);
     }
     *applied = Some(policy.clone());
-    Ok(serde_json::json!({ "policy": policy, "applied": true }))
+    Ok(serde_json::json!({
+        "policy": policy,
+        "applied": true,
+        "lan_access": {
+            "enabled": !derived_cidrs.is_empty(),
+            "cidrs": derived_cidrs,
+        }
+    }))
 }
 
-/// 在 `APPLIED` 策略锁内原子计算并生效入站策略，同时在单次配置写入中持久化策略与附加设置。
+/// 在 `APPLIED` 策略锁内原子计算并生效入站/转发策略，同时在单次配置写入中持久化策略与附加设置。
 /// 若防火墙生效或配置持久化失败，沿用原有回滚机制，避免策略与目录分裂。
 pub fn update_with_settings<F, P>(
     compute_policy: F,
@@ -121,14 +543,19 @@ where
 {
     let mut applied = APPLIED.lock();
     let config = crate::config::load_machine_config()?;
-    let previous = applied
-        .clone()
-        .unwrap_or(config.service_access.clone())
-        .normalized()?;
+    let previous = applied.clone().unwrap_or(
+        config
+            .service_access
+            .into_unified(config.wgvpn_lan_access_enabled, &config.wgvpn_lan_cidrs)?,
+    );
 
     let next_policy = match compute_policy(&previous)? {
         Some(policy) => {
-            let normalized = policy.normalized()?;
+            let normalized = if policy.rules.is_some() {
+                policy.normalized()?
+            } else {
+                policy.into_unified(config.wgvpn_lan_access_enabled, &config.wgvpn_lan_cidrs)?
+            };
             if let Err(error) = apply_backend(&normalized, &config) {
                 if let Err(rollback) = rollback_policy(&previous, &config, &mut applied) {
                     return Err(anyhow!(
@@ -144,7 +571,10 @@ where
 
     if let Err(error) = crate::config::update_machine_settings(|cfg| {
         if let Some(ref policy) = next_policy {
+            let derived = policy.derived_lan_cidrs();
             cfg.service_access = policy.clone();
+            cfg.wgvpn_lan_access_enabled = !derived.is_empty();
+            cfg.wgvpn_lan_cidrs = derived;
         }
         update_extra(cfg)
     }) {
@@ -180,6 +610,7 @@ fn rollback_policy(
 fn fail_closed(config: &crate::config::MachineConfig) {
     let deny = ServiceAccessPolicy {
         mode: AccessMode::Deny,
+        rules: Some(Vec::new()),
         ..Default::default()
     };
     if let Err(error) = apply_backend(&deny, config) {
@@ -224,6 +655,7 @@ mod linux {
     #[cfg(target_os = "linux")]
     use wait_timeout::ChildExt;
     const CHAIN: &str = "P2PREMOTE_SERVICES";
+    const FORWARD_CHAIN: &str = "P2PREMOTE_FORWARD_SERVICES";
 
     #[cfg(target_os = "linux")]
     fn run(program: &str, args: &[&str], input: Option<&str>) -> Result<bool> {
@@ -254,9 +686,91 @@ mod linux {
         }
     }
 
+    fn emit_rule(out: &mut String, chain: &str, dst: Option<&str>, rule: &AccessRule, ipv6: bool) {
+        let dst_arg = match dst {
+            Some(cidr) => format!("-d {cidr} "),
+            None => String::new(),
+        };
+        if rule.protocol == AccessProtocol::Any && rule.port_any {
+            out.push_str(&format!("-A {chain} {dst_arg}-j RETURN\n"));
+            return;
+        }
+        if rule.protocol == AccessProtocol::Icmp {
+            let ping = if ipv6 {
+                "ipv6-icmp --icmpv6-type echo-request"
+            } else {
+                "icmp --icmp-type echo-request"
+            };
+            out.push_str(&format!("-A {chain} {dst_arg}-p {ping} -j RETURN\n"));
+            return;
+        }
+        let protos: &[&str] = match rule.protocol {
+            AccessProtocol::Any => &["tcp", "udp"],
+            AccessProtocol::Tcp => &["tcp"],
+            AccessProtocol::Udp => &["udp"],
+            AccessProtocol::Icmp => &[],
+        };
+        for proto in protos {
+            if rule.port_any {
+                out.push_str(&format!("-A {chain} {dst_arg}-p {proto} -j RETURN\n"));
+            } else {
+                for range in &rule.ports {
+                    out.push_str(&format!(
+                        "-A {chain} {dst_arg}-p {proto} --dport {}:{} -j RETURN\n",
+                        range.start, range.end
+                    ));
+                }
+            }
+        }
+    }
+
     pub(super) fn rules(policy: &ServiceAccessPolicy, ipv6: bool) -> String {
         let mut out = format!("*filter\n:{CHAIN} - [0:0]\n-F {CHAIN}\n");
-        if policy.mode == AccessMode::All {
+        if let Some(ref unified_rules) = policy.rules {
+            let local_rules: Vec<&AccessRule> = unified_rules
+                .iter()
+                .filter(|r| r.target == "local")
+                .collect();
+            let local_all = local_rules
+                .iter()
+                .any(|r| r.protocol == AccessProtocol::Any && r.port_any);
+            if local_all {
+                out.push_str(&format!("-A {CHAIN} -j RETURN\n"));
+            } else {
+                // Reserved local control ports stay reachable even when all local rules are empty.
+                out.push_str(&format!(
+                    "-A {CHAIN} -p tcp --dport {} -j RETURN\n",
+                    crate::health::HEALTH_PORT
+                ));
+                out.push_str(&format!(
+                    "-A {CHAIN} -p tcp --dport {} -j RETURN\n",
+                    crate::speed_test::SPEED_TEST_PORT
+                ));
+                out.push_str(&format!(
+                    "-A {CHAIN} -m conntrack --ctstate ESTABLISHED,RELATED --ctdir REPLY -j RETURN\n"
+                ));
+                for rule in local_rules {
+                    emit_rule(&mut out, CHAIN, None, rule, ipv6);
+                }
+                out.push_str(&format!("-A {CHAIN} -j DROP\n"));
+            }
+
+            if !ipv6 {
+                out.push_str(&format!(":{FORWARD_CHAIN} - [0:0]\n-F {FORWARD_CHAIN}\n"));
+                // Forwarded LAN traffic never exempts local reserved ports 41119 / 48084.
+                out.push_str(&format!(
+                    "-A {FORWARD_CHAIN} -m conntrack --ctstate ESTABLISHED,RELATED --ctdir REPLY -j RETURN\n"
+                ));
+                for rule in unified_rules {
+                    if rule.target == "any" {
+                        emit_rule(&mut out, FORWARD_CHAIN, None, rule, false);
+                    } else if rule.target != "local" {
+                        emit_rule(&mut out, FORWARD_CHAIN, Some(&rule.target), rule, false);
+                    }
+                }
+                out.push_str(&format!("-A {FORWARD_CHAIN} -j DROP\n"));
+            }
+        } else if policy.mode == AccessMode::All {
             out.push_str(&format!("-A {CHAIN} -j RETURN\n"));
         } else {
             // The dedicated, peer-validated health listener and on-demand tunnel
@@ -298,15 +812,45 @@ mod linux {
     }
 
     #[cfg(target_os = "linux")]
+    fn ensure_hook(tool: &str, parent: &str, chain: &str) -> Result<()> {
+        while run(tool, &["-w", "5", "-C", parent, "-i", "wg0", "-j", chain], None)? {
+            if !run(tool, &["-w", "5", "-D", parent, "-i", "wg0", "-j", chain], None)? {
+                return Err(anyhow!("Cannot remove old firewall hook: {tool} {parent}->{chain}"));
+            }
+        }
+        if !run(tool, &["-w", "5", "-I", parent, "1", "-i", "wg0", "-j", chain], None)? {
+            return Err(anyhow!("Cannot attach firewall chain: {tool} {parent}->{chain}"));
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
     pub(super) fn apply(policy: &ServiceAccessPolicy) -> Result<()> {
+        let has_unified = policy.rules.is_some();
+        let local_all = match policy.rules.as_ref() {
+            Some(rules) => rules
+                .iter()
+                .any(|r| r.target == "local" && r.protocol == AccessProtocol::Any && r.port_any),
+            None => policy.mode == AccessMode::All,
+        };
+        let has_forward_rules = policy
+            .rules
+            .as_ref()
+            .is_some_and(|rules| rules.iter().any(|r| r.target != "local"));
+
         for (tool, restore, ipv6) in [
             ("iptables", "iptables-restore", false),
             ("ip6tables", "ip6tables-restore", true),
         ] {
+            let unrestricted = if ipv6 {
+                local_all
+            } else {
+                local_all && !has_forward_rules
+            };
             let exists = match run(tool, &["-w", "5", "-S", CHAIN], None) {
                 Ok(exists) => exists,
                 Err(error)
-                    if policy.mode == AccessMode::All
+                    if unrestricted
                         && error
                             .downcast_ref::<std::io::Error>()
                             .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
@@ -315,11 +859,32 @@ mod linux {
                 }
                 Err(error) => return Err(error),
             };
-            if !exists && policy.mode == AccessMode::All {
+            let fwd_exists = if !ipv6 && has_unified {
+                match run(tool, &["-w", "5", "-S", FORWARD_CHAIN], None) {
+                    Ok(exists) => exists,
+                    Err(error)
+                        if unrestricted
+                            && error
+                                .downcast_ref::<std::io::Error>()
+                                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+                    {
+                        continue
+                    }
+                    Err(error) => return Err(error),
+                }
+            } else {
+                false
+            };
+            if !exists && !fwd_exists && unrestricted {
                 continue;
             }
             if !exists && !run(tool, &["-w", "5", "-N", CHAIN], None)? {
                 return Err(anyhow!("Cannot create service firewall chain: {tool}"));
+            }
+            if !ipv6 && has_unified && !fwd_exists {
+                if !run(tool, &["-w", "5", "-N", FORWARD_CHAIN], None)? {
+                    return Err(anyhow!("Cannot create forward firewall chain: {tool}"));
+                }
             }
             // Populate before attaching; --noflush preserves other firewall rules.
             if !run(
@@ -329,27 +894,9 @@ mod linux {
             )? {
                 return Err(anyhow!("Cannot apply service firewall rules: {restore}"));
             }
-            // Remove every old hook, including duplicates or hooks displaced by
-            // another firewall manager, then recreate one at the head of INPUT.
-            while run(
-                tool,
-                &["-w", "5", "-C", "INPUT", "-i", "wg0", "-j", CHAIN],
-                None,
-            )? {
-                if !run(
-                    tool,
-                    &["-w", "5", "-D", "INPUT", "-i", "wg0", "-j", CHAIN],
-                    None,
-                )? {
-                    return Err(anyhow!("Cannot remove old service firewall hook: {tool}"));
-                }
-            }
-            if !run(
-                tool,
-                &["-w", "5", "-I", "INPUT", "1", "-i", "wg0", "-j", CHAIN],
-                None,
-            )? {
-                return Err(anyhow!("Cannot attach service firewall chain: {tool}"));
+            ensure_hook(tool, "INPUT", CHAIN)?;
+            if !ipv6 && has_unified {
+                ensure_hook(tool, "FORWARD", FORWARD_CHAIN)?;
             }
         }
         Ok(())
@@ -533,5 +1080,164 @@ mod tests {
             r#"{"mode":"allowlist","tcp":[],"udp":[],"allow_ping":false}"#
         )
         .is_ok());
+    }
+
+    #[test]
+    fn unified_rules_normalize_merge_and_derive_lan_cidrs() {
+        let policy = ServiceAccessPolicy {
+            rules: Some(vec![
+                AccessRule {
+                    target: "local".into(),
+                    protocol: AccessProtocol::Tcp,
+                    port_any: false,
+                    ports: vec![PortRange { start: 22, end: 22 }],
+                },
+                AccessRule {
+                    target: "LOCAL".into(),
+                    protocol: AccessProtocol::Tcp,
+                    port_any: false,
+                    ports: vec![PortRange { start: 23, end: 25 }],
+                },
+                AccessRule {
+                    target: "192.168.1.50".into(),
+                    protocol: AccessProtocol::Tcp,
+                    port_any: false,
+                    ports: vec![PortRange {
+                        start: 5000,
+                        end: 5000,
+                    }],
+                },
+                AccessRule {
+                    target: "192.168.1.99/24".into(),
+                    protocol: AccessProtocol::Icmp,
+                    port_any: false,
+                    ports: vec![PortRange { start: 1, end: 1 }],
+                },
+            ]),
+            ..Default::default()
+        }
+        .normalized()
+        .unwrap();
+
+        assert_eq!(policy.mode, AccessMode::Allowlist);
+        assert_eq!(policy.tcp, vec![PortRange { start: 22, end: 25 }]);
+        assert_eq!(
+            policy.derived_lan_cidrs(),
+            vec!["192.168.1.50/32", "192.168.1.0/24"]
+        );
+        let rules = policy.rules.as_ref().unwrap();
+        assert_eq!(rules.len(), 3);
+        assert_eq!(rules[2].target, "192.168.1.0/24");
+        assert!(rules[2].port_any);
+        assert!(rules[2].ports.is_empty());
+    }
+
+    #[test]
+    fn unified_rules_reject_any_target_without_concrete_cidr() {
+        let policy = ServiceAccessPolicy {
+            rules: Some(vec![AccessRule {
+                target: "any".into(),
+                protocol: AccessProtocol::Tcp,
+                port_any: false,
+                ports: vec![PortRange {
+                    start: 443,
+                    end: 443,
+                }],
+            }]),
+            ..Default::default()
+        };
+        assert!(policy.normalized().is_err());
+    }
+
+    #[test]
+    fn unified_linux_dual_chain_exempts_reserved_only_for_local() {
+        let policy = ServiceAccessPolicy {
+            rules: Some(vec![AccessRule {
+                target: "192.168.1.50/32".into(),
+                protocol: AccessProtocol::Tcp,
+                port_any: false,
+                ports: vec![PortRange {
+                    start: 5000,
+                    end: 5000,
+                }],
+            }]),
+            ..Default::default()
+        }
+        .normalized()
+        .unwrap();
+
+        let v4 = linux::rules(&policy, false);
+        let (input_section, forward_section) =
+            v4.split_once(":P2PREMOTE_FORWARD_SERVICES").unwrap();
+        assert!(input_section.contains(&format!("--dport {}", crate::health::HEALTH_PORT)));
+        assert!(input_section.contains(&format!("--dport {}", crate::speed_test::SPEED_TEST_PORT)));
+        assert!(input_section.contains("-A P2PREMOTE_SERVICES -j DROP"));
+
+        assert!(!forward_section.contains(&format!("--dport {}", crate::health::HEALTH_PORT)));
+        assert!(!forward_section.contains(&format!("--dport {}", crate::speed_test::SPEED_TEST_PORT)));
+        assert!(forward_section.contains("-A P2PREMOTE_FORWARD_SERVICES -d 192.168.1.50/32 -p tcp --dport 5000:5000 -j RETURN"));
+        assert!(forward_section.ends_with("-A P2PREMOTE_FORWARD_SERVICES -j DROP\nCOMMIT\n"));
+    }
+
+    #[test]
+    fn allows_service_checks_both_local_and_forwarded_ports() {
+        let policy = ServiceAccessPolicy {
+            rules: Some(vec![
+                AccessRule {
+                    target: "local".into(),
+                    protocol: AccessProtocol::Tcp,
+                    port_any: false,
+                    ports: vec![PortRange {
+                        start: 3389,
+                        end: 3389,
+                    }],
+                },
+                AccessRule {
+                    target: "192.168.1.50/32".into(),
+                    protocol: AccessProtocol::Tcp,
+                    port_any: false,
+                    ports: vec![PortRange {
+                        start: 5000,
+                        end: 5000,
+                    }],
+                },
+            ]),
+            ..Default::default()
+        }
+        .normalized()
+        .unwrap();
+
+        assert!(policy.allows_service(false, &[], "virtual_ip", "", "tcp", 3389));
+        assert!(!policy.allows_service(false, &[], "virtual_ip", "", "tcp", 22));
+        assert!(policy.allows_service(false, &[], "lan_host", "192.168.1.50", "tcp", 5000));
+        assert!(!policy.allows_service(false, &[], "lan_host", "192.168.1.50", "tcp", 80));
+        assert!(!policy.allows_service(false, &[], "lan_host", "192.168.1.51", "tcp", 5000));
+
+        // Forwarding rule with target "any" must NOT open local host.
+        let bastion = ServiceAccessPolicy {
+            rules: Some(vec![
+                AccessRule {
+                    target: "192.168.1.0/24".into(),
+                    protocol: AccessProtocol::Tcp,
+                    port_any: false,
+                    ports: vec![PortRange { start: 80, end: 80 }],
+                },
+                AccessRule {
+                    target: "any".into(),
+                    protocol: AccessProtocol::Any,
+                    port_any: true,
+                    ports: Vec::new(),
+                },
+            ]),
+            ..Default::default()
+        }
+        .normalized()
+        .unwrap();
+        assert_eq!(bastion.mode, AccessMode::Deny);
+        assert!(!bastion.allows_service(false, &[], "virtual_ip", "", "tcp", 3389));
+        assert!(bastion.allows_service(false, &[], "lan_host", "192.168.1.50", "tcp", 5000));
+        let v4 = linux::rules(&bastion, false);
+        let (input_section, _) = v4.split_once(":P2PREMOTE_FORWARD_SERVICES").unwrap();
+        assert!(input_section.contains("-A P2PREMOTE_SERVICES -j DROP"));
     }
 }

@@ -36,7 +36,6 @@ class _SettingsFormState extends State<SettingsForm> {
   // 绕过虚拟网卡偏好（bypass_virtual_nic），与主线 NetworkSettings 第三个开关对齐。
   bool bypassNic = false;
   bool connectionPrefsLoaded = false;
-  bool lan = false;
   bool autoStart = false;
   bool loading = true;
   // 标记错误是否来自偏好/网络设置读取失败，读取失败时展示显式"重试"入口。
@@ -44,31 +43,23 @@ class _SettingsFormState extends State<SettingsForm> {
   int section = 0;
   Map? backgroundService;
   String? error;
-  final cidrs = TextEditingController();
   final serviceKey = GlobalKey<ServiceAccessFormState>();
-  bool savedLan = false;
-  String savedCidrs = '',
-      // 原生 macOS/Linux 没有 hostVersion，统一回退到编译常量
-      // （P2PREMOTE_CLIENT_VERSION，默认 1.15.0），避免版本号空串显示为 "—"。
-      version = ClientPlatform.hostVersion ??
-          const String.fromEnvironment('P2PREMOTE_CLIENT_VERSION',
-              defaultValue: '1.15.0');
+  // 原生 macOS/Linux 没有 hostVersion，统一回退到编译常量
+  // （P2PREMOTE_CLIENT_VERSION，默认 1.15.0），避免版本号空串显示为 "—"。
+  String version = ClientPlatform.hostVersion ??
+      const String.fromEnvironment('P2PREMOTE_CLIENT_VERSION',
+          defaultValue: '1.15.0');
   String? saveMessage;
-  bool get lanDirty => lan != savedLan || cidrs.text != savedCidrs;
 
   @override
   void initState() {
     super.initState();
-    section = ClientPlatform.isBrowserWeb && widget.initialSection == 6
-        ? 0
-        : widget.initialSection;
+    section = widget.initialSection == 2
+        ? 3
+        : (ClientPlatform.isBrowserWeb && widget.initialSection == 6
+            ? 0
+            : widget.initialSection);
     load();
-  }
-
-  @override
-  void dispose() {
-    cidrs.dispose();
-    super.dispose();
   }
 
   Future<void> load() async {
@@ -89,8 +80,6 @@ class _SettingsFormState extends State<SettingsForm> {
           connectionPrefsLoaded = true;
         });
       }
-      final access =
-          await widget.bridge.value('GetWgvpnLanAccessConfig') as Map;
       if (!ClientPlatform.isBrowserWeb) {
         backgroundService =
             await widget.bridge.value('GetBackgroundService') as Map;
@@ -100,10 +89,6 @@ class _SettingsFormState extends State<SettingsForm> {
       autoStart = loginPreferences['auto_start'] == true;
       if (!mounted) return;
       setState(() {
-        lan = access['enabled'] == true;
-        cidrs.text = (access['cidrs'] as List? ?? []).join('\n');
-        savedLan = lan;
-        savedCidrs = cidrs.text;
         // 读取成功后清除旧错误与重试标记。
         error = null;
         loadFailed = false;
@@ -218,22 +203,6 @@ class _SettingsFormState extends State<SettingsForm> {
 
   Future<void> close() async {
     if (loading) return;
-    if (lanDirty) {
-      final discard = await showClientDialog<bool>(
-          context: context,
-          builder: (context) => AlertDialog(
-                  title: Text(context.tr('放弃未保存的修改？')),
-                  content: Text(context.tr('LAN 访问配置尚未保存，关闭并放弃修改？')),
-                  actions: [
-                    TextButton(
-                        onPressed: () => Navigator.pop(context, false),
-                        child: Text(context.tr('继续编辑'))),
-                    FilledButton(
-                        onPressed: () => Navigator.pop(context, true),
-                        child: Text(context.tr('放弃修改')))
-                  ]));
-      if (discard != true) return;
-    }
     if (await serviceKey.currentState?.confirmClose() == false) return;
     if (mounted) Navigator.pop(context);
   }
@@ -267,33 +236,6 @@ class _SettingsFormState extends State<SettingsForm> {
           error = failure.toString();
         });
       }
-    } finally {
-      if (mounted) setState(() => loading = false);
-    }
-  }
-
-  Future<void> saveLanSettings() async {
-    setState(() {
-      loading = true;
-      error = null;
-    });
-    try {
-      final value = await widget.bridge.value('SaveWgvpnLanAccessConfig', {
-        'enabled': lan,
-        'cidrs': cidrs.text
-            .split(RegExp(r'[\s,]+'))
-            .where((item) => item.isNotEmpty)
-            .toSet()
-            .toList()
-      }) as Map;
-      if (mounted) {
-        setState(() {
-          lan = savedLan = value['enabled'] == true;
-          cidrs.text = savedCidrs = (value['cidrs'] as List).join('\n');
-        });
-      }
-    } catch (failure) {
-      if (mounted) setState(() => error = failure.toString());
     } finally {
       if (mounted) setState(() => loading = false);
     }
@@ -521,9 +463,8 @@ class _SettingsFormState extends State<SettingsForm> {
       0: '常规',
       1: '隧道选项',
       if (!ClientPlatform.isBrowserWeb) 6: '外部客户端',
-      2: '局域网访问',
+      3: '访问控制',
       8: '快捷服务',
-      3: '安全',
       if (widget.loggedIn) 4: '账号',
       5: '关于与支持',
       if (ClientPlatform.isBrowserWeb) 7: 'Web 管理',
@@ -715,56 +656,7 @@ class _SettingsFormState extends State<SettingsForm> {
                                   'https://www.p2premote.top/${clientLocale.value.languageCode == 'en' ? 'en' : 'zh'}/docs/advanced-usage#tunnel-options'),
                               child: Text(context.tr('了解隧道选项'))),
                         ]),
-                        scrollSection([
-                          heading('局域网访问', '允许远程设备通过隧道访问这台电脑所在的局域网。'),
-                          DesktopToggleRow(
-                              contentPadding: EdgeInsets.zero,
-                              title: Text(context.tr('允许访问局域网')),
-                              subtitle:
-                                  Text(context.tr('仅向通过隧道连接的远程设备开放下方地址。')),
-                              value: lan,
-                              onChanged: loading || loadFailed
-                                  ? null
-                                  : (value) => setState(() => lan = value)),
-                          if (lan) ...[
-                            const SizedBox(height: 16),
-                            Text(context.tr('允许访问的局域网网段或主机')),
-                            const SizedBox(height: 6),
-                            Text(context.tr('每行填写一个地址。保存后需重新建立隧道才会生效。'),
-                                style: Theme.of(context).textTheme.bodySmall),
-                            const SizedBox(height: 8),
-                            TextField(
-                                controller: cidrs,
-                                enabled: !loading && !loadFailed,
-                                minLines: 5,
-                                maxLines: 5,
-                                onChanged: (_) => setState(() {}),
-                                decoration: const InputDecoration(
-                                    hintText: '192.168.1.0/24')),
-                            ExpansionTile(
-                              tilePadding: EdgeInsets.zero,
-                              title: Text(context.tr('查看填写说明和安全提示'),
-                                  style: Theme.of(context).textTheme.bodySmall),
-                              children: [
-                                Text(
-                                    context.tr(
-                                        '填写示例：\n192.168.1.0/24（整个网段）\n192.168.1.100/32（单台设备）\n\n两端网段重合可能导致路由冲突。所填范围内的设备将暴露给远程设备，请只开放确有需要的最小范围。'),
-                                    style:
-                                        Theme.of(context).textTheme.bodySmall)
-                              ],
-                            ),
-                          ],
-                          if (lanDirty) ...[
-                            const SizedBox(height: 16),
-                            const Divider(),
-                            const SizedBox(height: 12),
-                            Text(context.tr('有未保存的修改')),
-                            FilledButton(
-                                onPressed:
-                                    loading || loadFailed ? null : saveLanSettings,
-                                child: Text(context.tr('保存局域网访问设置')))
-                          ],
-                        ]),
+                        const SizedBox.shrink(),
                         ServiceAccessForm(
                             key: serviceKey,
                             bridge: widget.bridge,
@@ -817,15 +709,9 @@ class _SettingsFormState extends State<SettingsForm> {
                         if (section == 8)
                           PublishedServicesForm(
                             bridge: widget.bridge,
-                            onPolicyChanged: (kind) {
-                              if (kind == 'allow_inbound_port') {
-                                if (serviceKey.currentState?.dirty != true) {
-                                  serviceKey.currentState?.load();
-                                }
-                              } else if (kind == 'expose_lan_host') {
-                                if (!lanDirty) {
-                                  load();
-                                }
+                            onPolicyChanged: (_) {
+                              if (serviceKey.currentState?.dirty != true) {
+                                serviceKey.currentState?.load();
                               }
                             },
                           )

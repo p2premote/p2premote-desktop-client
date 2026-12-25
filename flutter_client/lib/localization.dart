@@ -230,4 +230,26 @@ final english = {
   '验证码已发送': 'Verification code sent',
   '操作成功，请返回登录': 'Completed. You can sign in.',
   '请填写连接码和一次性密码': 'Enter the connection code and one-time password',
+  '访问控制': 'Access control',
+  '本机（无需填写 IP）': 'This device (no IP needed)',
+  '其他设备（转发）': 'Other devices (forwarding)',
+  '允许全部': 'Allow all',
+  '自定义规则': 'Custom rules',
+  '添加本机规则': 'Add local rule',
+  '添加转发规则': 'Add forwarding rule',
+  '保存后立即生效': 'Takes effect immediately',
+  '新网段需重连隧道': 'New subnets require reconnect',
+  '不适用 (Ping)': 'N/A (Ping)',
+  '删除规则': 'Remove rule',
+  '放弃尚未保存的访问控制规则？': 'Discard unsaved access control rules?',
+  '请填写端口（如 443 或 8000-8080）或勾选 Any':
+      'Enter ports (e.g. 443 or 8000-8080) or check Any',
+  '请填写转发目标 IP 或网段（如 192.168.1.50 或 192.168.1.0/24）':
+      'Enter a target IP or CIDR (e.g. 192.168.1.50 or 192.168.1.0/24)',
+  '转发规则中使用了目标 Any，但尚未声明任何具体网段或 IP':
+      'Target Any requires at least one concrete CIDR or IP rule',
+  '常见 TCP 端口：远程桌面 3389、SSH 22、VNC 5900、p2pRemote 桌面 21118。保留端口（健康检查 41119、隧道测速 48084）仅对本机始终豁免。':
+      'Common TCP ports: RDP 3389, SSH 22, VNC 5900, p2pRemote Desktop 21118. Reserved ports (health 41119, speed test 48084) stay exempted on this device only.',
+  '控制远程设备通过隧道连入时，可访问的目标、协议与端口。所有规则取并集放行，未命中默认阻止。':
+      'Control which targets, protocols, and ports remote peers can reach over the tunnel. Rules are combined as an allowlist union; unmatched traffic is blocked.',
 };

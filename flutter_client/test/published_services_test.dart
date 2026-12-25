@@ -81,13 +81,26 @@ void main() {
     expect(covered.primaryCopy, 'http://10.0.0.1');
   });
 
-  test('describePublishedServiceRuleChange separates TCP/UDP and handles deny/LAN', () {
+  test('describePublishedServiceRuleChange separates TCP/UDP and handles unified forwarding rules', () {
     final policy = {
-      'mode': 'allowlist',
-      'tcp': [
-        {'start': 514, 'end': 514}
+      'rules': [
+        {
+          'target': 'local',
+          'protocol': 'tcp',
+          'port_any': false,
+          'ports': [
+            {'start': 514, 'end': 514}
+          ],
+        },
+        {
+          'target': '192.168.1.0/24',
+          'protocol': 'tcp',
+          'port_any': false,
+          'ports': [
+            {'start': 80, 'end': 80}
+          ],
+        },
       ],
-      'udp': [],
     };
     // TCP 514 不能当作 UDP 514 已放行
     final udpDesc = describePublishedServiceRuleChange(
@@ -96,39 +109,42 @@ void main() {
       port: 514,
       lanIp: '',
       serviceAccessPolicy: policy,
-      lanEnabled: false,
-      lanCidrs: const [],
+      lanEnabled: true,
+      lanCidrs: const ['192.168.1.0/24'],
     );
     expect(udpDesc.needed, isTrue);
+    expect(udpDesc.adjustmentPayload['kind'], 'allow_service');
+    expect(udpDesc.adjustmentPayload['target_type'], 'virtual_ip');
     expect(udpDesc.adjustmentPayload['transport'], 'udp');
-    expect(udpDesc.adjustmentPayload['from_deny'], isFalse);
+    expect(udpDesc.adjustmentPayload['port'], 514);
 
-    // deny 模式切换时明确说明清空旧白名单并设 from_deny=true
-    final denyDesc = describePublishedServiceRuleChange(
-      targetType: 'virtual_ip',
-      protocol: 'ssh',
-      port: 22,
-      lanIp: '',
-      serviceAccessPolicy: {'mode': 'deny', 'tcp': [], 'udp': []},
-      lanEnabled: false,
-      lanCidrs: const [],
-    );
-    expect(denyDesc.needed, isTrue);
-    expect(denyDesc.adjustmentPayload['from_deny'], isTrue);
-    expect(denyDesc.diffLines.join(' '), contains('阻止对端访问本机 → 仅允许指定服务'));
-
-    // LAN 关闭且已有网段覆盖时，只提示开启 LAN 访问
-    final lanCovered = describePublishedServiceRuleChange(
+    // 转发目标虽已被 192.168.1.0/24 覆盖，但仅放行了 80 端口，5000 仍应提示放行
+    final lanPortBlocked = describePublishedServiceRuleChange(
       targetType: 'lan_host',
       protocol: 'http',
       port: 5000,
       lanIp: '192.168.1.10',
-      serviceAccessPolicy: {'mode': 'all', 'tcp': [], 'udp': []},
-      lanEnabled: false,
+      serviceAccessPolicy: policy,
+      lanEnabled: true,
       lanCidrs: const ['192.168.1.0/24'],
     );
-    expect(lanCovered.needed, isTrue);
-    expect(lanCovered.checkLabel, '开启 LAN 访问');
+    expect(lanPortBlocked.needed, isTrue);
+    expect(lanPortBlocked.adjustmentPayload['kind'], 'allow_service');
+    expect(lanPortBlocked.adjustmentPayload['target_type'], 'lan_host');
+    expect(lanPortBlocked.adjustmentPayload['lan_ip'], '192.168.1.10');
+    expect(lanPortBlocked.adjustmentPayload['port'], 5000);
+
+    // 转发目标 IP 与端口均已覆盖时无需修改规则
+    final lanAllowed = describePublishedServiceRuleChange(
+      targetType: 'lan_host',
+      protocol: 'http',
+      port: 80,
+      lanIp: '192.168.1.10',
+      serviceAccessPolicy: policy,
+      lanEnabled: true,
+      lanCidrs: const ['192.168.1.0/24'],
+    );
+    expect(lanAllowed.needed, isFalse);
   });
 
   test('matchingExternalToolsForProtocol and formatProtocolLink', () {

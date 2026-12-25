@@ -34,14 +34,8 @@ void main() {
         home: Scaffold(
             body: ServiceAccessForm(bridge: backend, embedded: true))));
     await tester.pumpAndSettle();
-    expect(
-        tester
-            .widget<DropdownButtonFormField<String>>(
-                find.byType(DropdownButtonFormField<String>))
-            .initialValue,
-        'allowlist');
     expect(find.text('22'), findsOneWidget);
-    final tcp = find.widgetWithText(TextField, 'TCP ports');
+    final tcp = find.byType(TextField).first;
     await tester.enterText(tcp, '65536');
     await tester.pump();
     await tester.tap(find.widgetWithText(FilledButton, 'Save'));
@@ -54,7 +48,10 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, 'Save'));
     await tester.pumpAndSettle();
     expect(backend.saves, 1);
-    expect(backend.policy['tcp'], [
+    final rules = backend.policy['rules'] as List;
+    expect(rules.first['target'], 'local');
+    expect(rules.first['protocol'], 'tcp');
+    expect(rules.first['ports'], [
       {'start': 443, 'end': 443},
       {'start': 8000, 'end': 8080}
     ]);
@@ -70,7 +67,7 @@ void main() {
             body: ServiceAccessForm(
                 key: key, bridge: ServicePolicyBackend(), embedded: true))));
     await tester.pumpAndSettle();
-    await tester.enterText(find.widgetWithText(TextField, 'TCP ports'), '443');
+    await tester.enterText(find.widgetWithText(TextField, '22'), '443');
     final decision = key.currentState!.confirmClose();
     await tester.pumpAndSettle();
     await tester.tap(find.text('Keep editing'));

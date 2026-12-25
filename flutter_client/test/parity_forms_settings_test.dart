@@ -67,18 +67,14 @@ class SettingsBackend extends WidgetBackend {
 }
 
 void main() {
-  testWidgets('LAN access stays disabled until settings load successfully',
+  testWidgets('Merged access control section opens for legacy section index 2',
       (tester) async {
-    final backend = SettingsBackend()..failLan = true;
+    final backend = SettingsBackend();
     await tester.pumpWidget(MaterialApp(
         home: Scaffold(body: SettingsForm(bridge: backend, initialSection: 2))));
     await tester.pumpAndSettle();
-    final toggle = find.byType(DesktopToggleRow);
-    expect(tester.widget<DesktopToggleRow>(toggle).onChanged, isNull);
-    backend.failLan = false;
-    await tester.tap(find.widgetWithText(TextButton, 'Retry'));
-    await tester.pumpAndSettle();
-    expect(tester.widget<DesktopToggleRow>(toggle).onChanged, isNotNull);
+    expect(find.text('Access control'), findsWidgets);
+    expect(find.text('Other devices (forwarding)'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
 

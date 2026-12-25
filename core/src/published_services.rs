@@ -1,6 +1,8 @@
 //! 被动端快捷服务目录（仅对同账号设备可见）配置校验与防火墙 / LAN 联动模块。
 
-use crate::service_access::{AccessMode, PortRange, ServiceAccessPolicy};
+use crate::service_access::{
+    AccessMode, AccessProtocol, AccessRule, PortRange, ServiceAccessPolicy,
+};
 use crate::wgvpn_exchange::{ipv4_mask_from_prefix, ipv4_to_u32, parse_ipv4_cidr};
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
@@ -55,6 +57,14 @@ pub enum RuleAdjustment {
     },
     /// 开启 LAN 网段访问，若现有网段未覆盖该主机则追加 `<lan_ip>/32`。
     ExposeLanHost { lan_ip: String },
+    /// 统一最小权限放行：本机或转发目标按精确协议和端口并入统一访问控制规则。
+    AllowService {
+        target_type: String,
+        #[serde(default)]
+        lan_ip: String,
+        transport: String,
+        port: u16,
+    },
 }
 
 fn has_control_char(s: &str) -> bool {
@@ -202,6 +212,36 @@ pub fn compute_adjusted_inbound_policy(
         return Err(anyhow!("传输层协议必须为 tcp 或 udp"));
     }
 
+    let proto = if transport == "tcp" {
+        AccessProtocol::Tcp
+    } else {
+        AccessProtocol::Udp
+    };
+    if let Some(ref existing_rules) = current.rules {
+        if current.mode == AccessMode::Deny && !from_deny {
+            return Err(anyhow!(
+                "当前入站策略为阻止对端访问本机，请明确确认切换为白名单模式"
+            ));
+        }
+        let mut next_rules = existing_rules.clone();
+        next_rules.push(AccessRule {
+            target: "local".to_string(),
+            protocol: proto,
+            port_any: false,
+            ports: vec![PortRange {
+                start: port,
+                end: port,
+            }],
+        });
+        return Ok(Some(
+            ServiceAccessPolicy {
+                rules: Some(next_rules),
+                ..Default::default()
+            }
+            .normalized()?,
+        ));
+    }
+
     match current.mode {
         AccessMode::All => Ok(None),
         AccessMode::Allowlist => {
@@ -240,9 +280,60 @@ pub fn compute_adjusted_inbound_policy(
                     Vec::new()
                 },
                 allow_ping: current.allow_ping,
+                rules: None,
             };
             Ok(Some(next.normalized()?))
         }
+    }
+}
+
+/// 统一最小权限联动：将本机或局域网转发服务的精确目标 + 协议 + 端口并入统一规则集。
+pub fn compute_adjusted_service_policy(
+    current: &ServiceAccessPolicy,
+    target_type: &str,
+    lan_ip: &str,
+    transport: &str,
+    port: u16,
+) -> Result<Option<ServiceAccessPolicy>> {
+    if port == 0 {
+        return Err(anyhow!("端口必须在 1–65535 之间"));
+    }
+    let transport = transport.trim().to_ascii_lowercase();
+    let proto = match transport.as_str() {
+        "tcp" => AccessProtocol::Tcp,
+        "udp" => AccessProtocol::Udp,
+        _ => return Err(anyhow!("传输层协议必须为 tcp 或 udp")),
+    };
+    let target = match target_type.trim().to_ascii_lowercase().as_str() {
+        "virtual_ip" => "local".to_string(),
+        "lan_host" => {
+            let parsed = lan_ip
+                .trim()
+                .parse::<Ipv4Addr>()
+                .map_err(|_| anyhow!("请输入合法的目标局域网 IPv4 地址"))?;
+            format!("{parsed}/32")
+        }
+        other => return Err(anyhow!("不支持的寻址方式: {other}")),
+    };
+    let mut rules = current.rules.clone().unwrap_or_default();
+    rules.push(AccessRule {
+        target,
+        protocol: proto,
+        port_any: false,
+        ports: vec![PortRange {
+            start: port,
+            end: port,
+        }],
+    });
+    let next = ServiceAccessPolicy {
+        rules: Some(rules),
+        ..Default::default()
+    }
+    .normalized()?;
+    if &next == current {
+        Ok(None)
+    } else {
+        Ok(Some(next))
     }
 }
 
@@ -267,18 +358,21 @@ pub fn compute_adjusted_lan_config(
 pub fn get_state() -> Result<serde_json::Value> {
     let config = crate::config::load_machine_config()?;
     let services = normalize_published_services(config.published_services)?;
-    let policy = config.service_access.normalized()?;
+    let policy = config
+        .service_access
+        .into_unified(config.wgvpn_lan_access_enabled, &config.wgvpn_lan_cidrs)?;
+    let lan_cidrs = policy.derived_lan_cidrs();
     Ok(serde_json::json!({
         "services": services,
         "service_access": policy,
         "lan_access": {
-            "enabled": config.wgvpn_lan_access_enabled,
-            "cidrs": config.wgvpn_lan_cidrs,
+            "enabled": !lan_cidrs.is_empty(),
+            "cidrs": lan_cidrs,
         }
     }))
 }
 
-/// 保存快捷服务目录，并按需执行已确认的入站规则或 LAN 网段联动更新。
+/// 保存快捷服务目录，并按需执行已确认的访问控制联动更新。
 pub fn save_with_adjustment(
     items: Vec<PublishedService>,
     adjustment: RuleAdjustment,
@@ -306,14 +400,48 @@ pub fn save_with_adjustment(
             )?;
         }
         RuleAdjustment::ExposeLanHost { lan_ip } => {
-            crate::config::update_machine_settings(|config| {
-                let (enabled, cidrs) =
-                    compute_adjusted_lan_config(&config.wgvpn_lan_cidrs, &lan_ip)?;
-                config.wgvpn_lan_access_enabled = enabled;
-                config.wgvpn_lan_cidrs = cidrs;
-                config.published_services = normalized.clone();
-                Ok(())
-            })?;
+            let parsed = lan_ip
+                .trim()
+                .parse::<Ipv4Addr>()
+                .map_err(|_| anyhow!("请输入合法的局域网 IPv4 地址"))?;
+            let cidr = format!("{parsed}/32");
+            crate::service_access::update_with_settings(
+                |current| {
+                    let mut rules = current.rules.clone().unwrap_or_default();
+                    rules.push(AccessRule {
+                        target: cidr.clone(),
+                        protocol: AccessProtocol::Any,
+                        port_any: true,
+                        ports: Vec::new(),
+                    });
+                    let next = ServiceAccessPolicy {
+                        rules: Some(rules),
+                        ..Default::default()
+                    }
+                    .normalized()?;
+                    Ok(Some(next))
+                },
+                |config| {
+                    config.published_services = normalized.clone();
+                    Ok(())
+                },
+            )?;
+        }
+        RuleAdjustment::AllowService {
+            target_type,
+            lan_ip,
+            transport,
+            port,
+        } => {
+            crate::service_access::update_with_settings(
+                |current| {
+                    compute_adjusted_service_policy(current, &target_type, &lan_ip, &transport, port)
+                },
+                |config| {
+                    config.published_services = normalized.clone();
+                    Ok(())
+                },
+            )?;
         }
     }
 
@@ -404,6 +532,7 @@ mod tests {
                 end: 514,
             }],
             allow_ping: true,
+            rules: None,
         };
 
         // 未显式确认 from_deny 时必须拒绝

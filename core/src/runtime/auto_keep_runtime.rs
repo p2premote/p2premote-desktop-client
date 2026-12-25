@@ -427,11 +427,7 @@ async fn evaluate_auto_keep(shared: &Arc<Mutex<SharedRuntimeState>>) -> Result<(
         defer_auto_keep_probe(shared, target_device_id, AutoKeepWaiting::PeerOnline, now);
         return Ok(());
     }
-    let lan_cidrs = if config.wgvpn_lan_access_enabled {
-        config.wgvpn_lan_cidrs
-    } else {
-        Vec::new()
-    };
+    let lan_cidrs = crate::service_access::effective_lan_cidrs(&config);
     let _ = start_auto_keep_tunnel_job(shared, device.device_id, device.device_uuid, lan_cidrs);
     Ok(())
 }

@@ -2,8 +2,42 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'client_bridge.dart';
 import 'client_style.dart';
+import 'fluent_palette.dart';
 import 'localization.dart';
 
+class _RuleDraft {
+  _RuleDraft({
+    this.target = '',
+    this.targetAny = false,
+    this.protocol = 'tcp',
+    this.ports = '',
+    this.portAny = false,
+  })  : targetCtrl = TextEditingController(text: target),
+        portsCtrl = TextEditingController(text: ports);
+
+  String target;
+  bool targetAny;
+  String protocol;
+  String ports;
+  bool portAny;
+  final TextEditingController targetCtrl;
+  final TextEditingController portsCtrl;
+
+  void dispose() {
+    targetCtrl.dispose();
+    portsCtrl.dispose();
+  }
+
+  Map<String, dynamic> snapshot() => {
+        'target': targetCtrl.text,
+        'target_any': targetAny,
+        'protocol': protocol,
+        'ports': portsCtrl.text,
+        'port_any': portAny,
+      };
+}
+
+/// 合并后的「访问控制」表单（同时管理本机入站与其他设备转发规则，并集放行）。
 class ServiceAccessForm extends StatefulWidget {
   const ServiceAccessForm(
       {super.key, required this.bridge, this.embedded = false});
@@ -14,13 +48,24 @@ class ServiceAccessForm extends StatefulWidget {
 }
 
 class ServiceAccessFormState extends State<ServiceAccessForm> {
-  final tcp = TextEditingController(), udp = TextEditingController();
-  String mode = 'all';
-  bool ping = false, busy = true, loaded = false, applied = false;
+  // 本机快速模式：'all'（允许全部）| 'custom'（自定义规则，空列表即仅放行保留端口）
+  String localMode = 'all';
+  final List<_RuleDraft> localRules = [];
+  final List<_RuleDraft> forwardRules = [];
+
+  bool busy = true, loaded = false, applied = false;
   String? error;
+  String? saveNotice;
   String saved = '';
-  String get draft => jsonEncode([mode, tcp.text, udp.text, ping]);
+  Set<String> savedCidrs = {};
+
+  String get draft => jsonEncode({
+        'local_mode': localMode,
+        'local': localRules.map((r) => r.snapshot()).toList(),
+        'forward': forwardRules.map((r) => r.snapshot()).toList(),
+      });
   bool get dirty => loaded && draft != saved;
+
   @override
   void initState() {
     super.initState();
@@ -29,23 +74,41 @@ class ServiceAccessFormState extends State<ServiceAccessForm> {
 
   @override
   void dispose() {
-    tcp.dispose();
-    udp.dispose();
+    for (final r in localRules) {
+      r.dispose();
+    }
+    for (final r in forwardRules) {
+      r.dispose();
+    }
     super.dispose();
   }
 
-  String formatRanges(List ranges) => ranges
+  void _clearDrafts() {
+    for (final r in localRules) {
+      r.dispose();
+    }
+    for (final r in forwardRules) {
+      r.dispose();
+    }
+    localRules.clear();
+    forwardRules.clear();
+  }
+
+  String _formatRanges(List ranges) => ranges
       .map((range) => range['start'] == range['end']
           ? '${range['start']}'
           : '${range['start']}-${range['end']}')
       .join(', ');
-  List<Map<String, int>> parseRanges(String text) {
+
+  List<Map<String, int>> _parseRanges(String text) {
     final parts = text
         .replaceAll(RegExp(r'\s*-\s*'), '-')
         .split(RegExp(r'[\s,，]+'))
         .where((part) => part.isNotEmpty)
         .toList();
-    // 与主线 ServiceAccessSettings.vue 对齐：每个协议最多 256 个端口条目。
+    if (parts.isEmpty) {
+      throw FormatException(context.tr('请填写端口（如 443 或 8000-8080）或勾选 Any'));
+    }
     if (parts.length > 256) {
       throw FormatException(context.tr('每个协议最多允许 256 个端口条目。'));
     }
@@ -62,15 +125,142 @@ class ServiceAccessFormState extends State<ServiceAccessForm> {
       return {'start': start, 'end': end};
     }).toList();
   }
+
   void accept(Map value) {
     final policy = value['policy'] as Map;
-    mode = policy['mode'] as String;
-    ping = policy['allow_ping'] == true;
-    tcp.text = formatRanges(policy['tcp'] as List);
-    udp.text = formatRanges(policy['udp'] as List);
+    _clearDrafts();
+
+    final rawRules = policy['rules'];
+    if (rawRules is List) {
+      final localList = <Map<String, dynamic>>[];
+      final fwdList = <Map<String, dynamic>>[];
+      for (final item in rawRules) {
+        if (item is! Map) continue;
+        final rule = Map<String, dynamic>.from(item);
+        final target = (rule['target']?.toString() ?? '').trim().toLowerCase();
+        if (target == 'local') {
+          localList.add(rule);
+        } else {
+          fwdList.add(rule);
+        }
+      }
+      final isLocalAll = localList.any((r) =>
+          (r['protocol']?.toString().toLowerCase() ?? '') == 'any' &&
+          r['port_any'] == true);
+      if (isLocalAll) {
+        localMode = 'all';
+      } else {
+        localMode = 'custom';
+        for (final r in localList) {
+          final proto = (r['protocol']?.toString() ?? 'tcp').toLowerCase();
+          final pAny = proto == 'icmp' || r['port_any'] == true;
+          localRules.add(_RuleDraft(
+            target: 'local',
+            protocol: proto,
+            portAny: pAny,
+            ports: pAny ? '' : _formatRanges((r['ports'] as List? ?? const [])),
+          ));
+        }
+      }
+      final cidrs = <String>{};
+      for (final r in fwdList) {
+        final target = (r['target']?.toString() ?? '').trim();
+        final isAny = target.toLowerCase() == 'any';
+        if (!isAny && target.isNotEmpty) cidrs.add(target);
+        final proto = (r['protocol']?.toString() ?? 'tcp').toLowerCase();
+        final pAny = proto == 'icmp' || r['port_any'] == true;
+        forwardRules.add(_RuleDraft(
+          target: isAny ? '' : target,
+          targetAny: isAny,
+          protocol: proto,
+          portAny: pAny,
+          ports: pAny ? '' : _formatRanges((r['ports'] as List? ?? const [])),
+        ));
+      }
+      savedCidrs = cidrs;
+    } else {
+      // 兼容旧格式返回（如未升级的测试桩）。
+      final mode = (policy['mode']?.toString() ?? 'all').toLowerCase();
+      if (mode == 'all') {
+        localMode = 'all';
+      } else {
+        localMode = 'custom';
+        if (mode == 'allowlist') {
+          final tcpList = (policy['tcp'] as List? ?? const []);
+          final udpList = (policy['udp'] as List? ?? const []);
+          if (tcpList.isNotEmpty) {
+            localRules.add(_RuleDraft(
+                target: 'local',
+                protocol: 'tcp',
+                ports: _formatRanges(tcpList)));
+          }
+          if (udpList.isNotEmpty) {
+            localRules.add(_RuleDraft(
+                target: 'local',
+                protocol: 'udp',
+                ports: _formatRanges(udpList)));
+          }
+          if (policy['allow_ping'] == true) {
+            localRules.add(_RuleDraft(
+                target: 'local', protocol: 'icmp', portAny: true));
+          }
+        }
+      }
+      savedCidrs = {};
+    }
+
     applied = value['applied'] == true;
     loaded = true;
     saved = draft;
+  }
+
+  List<Map<String, dynamic>> _buildRulesPayload() {
+    final rules = <Map<String, dynamic>>[];
+    if (localMode == 'all') {
+      rules.add({
+        'target': 'local',
+        'protocol': 'any',
+        'port_any': true,
+        'ports': <Map<String, int>>[],
+      });
+    } else {
+      for (final r in localRules) {
+        final isIcmp = r.protocol == 'icmp';
+        final pAny = isIcmp || r.portAny;
+        rules.add({
+          'target': 'local',
+          'protocol': r.protocol,
+          'port_any': pAny,
+          'ports': pAny ? <Map<String, int>>[] : _parseRanges(r.portsCtrl.text),
+        });
+      }
+    }
+    bool hasAnyTarget = false;
+    bool hasCidrTarget = false;
+    for (final r in forwardRules) {
+      final target = r.targetAny ? 'any' : r.targetCtrl.text.trim();
+      if (target.isEmpty) {
+        throw FormatException(context.tr('请填写转发目标 IP 或网段（如 192.168.1.50 或 192.168.1.0/24）'));
+      }
+      if (r.targetAny) {
+        hasAnyTarget = true;
+      } else {
+        hasCidrTarget = true;
+      }
+      final isIcmp = r.protocol == 'icmp';
+      final pAny = isIcmp || r.portAny;
+      rules.add({
+        'target': target,
+        'protocol': r.protocol,
+        'port_any': pAny,
+        'ports': pAny ? <Map<String, int>>[] : _parseRanges(r.portsCtrl.text),
+      });
+    }
+    if (hasAnyTarget && !hasCidrTarget) {
+      throw FormatException(
+          context.tr('转发规则中使用了目标 Any，但尚未声明任何具体网段或 IP'));
+    }
+    return rules;
   }
 
   Future<void> load() async {
@@ -92,18 +282,22 @@ class ServiceAccessFormState extends State<ServiceAccessForm> {
     setState(() {
       busy = true;
       error = null;
+      saveNotice = null;
     });
     try {
+      final previousCidrs = Set<String>.from(savedCidrs);
+      final rules = _buildRulesPayload();
       final value = await widget.bridge.value('SaveServiceAccessPolicy', {
-        'policy': {
-          'mode': mode,
-          'allow_ping': ping,
-          'tcp': parseRanges(tcp.text),
-          'udp': parseRanges(udp.text),
-        }
+        'policy': {'rules': rules}
       }) as Map;
       if (!mounted) return;
-      setState(() => accept(value));
+      setState(() {
+        accept(value);
+        final added = savedCidrs.difference(previousCidrs);
+        saveNotice = added.isNotEmpty
+            ? context.tr('已保存并生效。新增转发网段需重连现有隧道后生效。')
+            : context.tr('已保存并立即生效');
+      });
       if (!widget.embedded) Navigator.pop(context);
     } catch (failure) {
       if (mounted) setState(() => error = failure.toString());
@@ -119,7 +313,7 @@ class ServiceAccessFormState extends State<ServiceAccessForm> {
             context: context,
             builder: (context) => AlertDialog(
                     title: Text(context.tr('放弃未保存的修改？')),
-                    content: Text(context.tr('放弃尚未保存的服务访问规则？')),
+                    content: Text(context.tr('放弃尚未保存的访问控制规则？')),
                     actions: [
                       TextButton(
                           onPressed: () => Navigator.pop(context, false),
@@ -131,122 +325,469 @@ class ServiceAccessFormState extends State<ServiceAccessForm> {
         true;
   }
 
-  Widget hint(String value) => Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      child: Text(context.tr(value),
-          style: Theme.of(context).textTheme.bodySmall));
-  @override
-  Widget build(BuildContext context) {
-    final content = Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(context.tr('允许访问的服务'),
-              style: Theme.of(context).textTheme.titleMedium),
-          hint('设置所有对端可访问的本机服务。'),
-          if (busy) const LinearProgressIndicator(),
-          if (error != null) ...[
-            Text(error!,
-                style: TextStyle(color: Theme.of(context).colorScheme.error)),
-            if (!loaded)
-              TextButton(
-                  onPressed: busy ? null : load, child: Text(context.tr('重试')))
+  Widget _badge(String text, Color color) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+        decoration: BoxDecoration(
+          color: color.withOpacity(0.12),
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: color.withOpacity(0.3)),
+        ),
+        child: Text(context.tr(text),
+            style: TextStyle(fontSize: 11, color: color)),
+      );
+
+  Widget _protocolDropdown(_RuleDraft rule) => SizedBox(
+        width: 112,
+        child: DropdownButtonFormField<String>(
+          value: rule.protocol,
+          isDense: true,
+          isExpanded: true,
+          dropdownColor: Theme.of(context).cardColor,
+          style: Theme.of(context).textTheme.bodyMedium,
+          decoration: const InputDecoration(
+            contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          ),
+          items: const [
+            DropdownMenuItem(value: 'any', child: Text('Any')),
+            DropdownMenuItem(value: 'tcp', child: Text('TCP')),
+            DropdownMenuItem(value: 'udp', child: Text('UDP')),
+            DropdownMenuItem(value: 'icmp', child: Text('ICMP')),
           ],
-          if (loaded) ...[
-            const SizedBox(height: 14),
-            DropdownButtonFormField<String>(
-                style: Theme.of(context).textTheme.bodyLarge,
-                dropdownColor: Theme.of(context).cardColor,
-                value: mode,
-                isExpanded: true,
-                decoration: InputDecoration(labelText: context.tr('访问模式')),
-                items: [
-                  for (final entry in {
-                    'all': '允许全部服务',
-                    'allowlist': '仅允许指定服务',
-                    'deny': '阻止对端访问本机'
-                  }.entries)
-                    DropdownMenuItem(
-                        value: entry.key, child: Text(context.tr(entry.value)))
-                ],
-                onChanged:
-                    busy ? null : (value) => setState(() => mode = value!)),
-            if (mode == 'allowlist') ...[
-              hint('支持端口或范围，逗号或空格分隔（1–65535）。'),
-              TextField(
-                  controller: tcp,
-                  enabled: !busy,
-                  onChanged: (_) => setState(() {}),
-                  decoration: InputDecoration(
-                      labelText: context.tr('TCP 端口'),
-                      hintText: '22, 443, 1000-2000')),
-              const SizedBox(height: 16),
-              TextField(
-                  controller: udp,
-                  enabled: !busy,
-                  onChanged: (_) => setState(() {}),
-                  decoration: InputDecoration(
-                      labelText: context.tr('UDP 端口'), hintText: '1000-2000')),
-              DesktopToggleRow(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(context.tr('允许 Ping')),
-                  value: ping,
-                  onChanged:
-                      busy ? null : (value) => setState(() => ping = value)),
-              if (tcp.text.trim().isEmpty && udp.text.trim().isEmpty)
-                hint('未填端口，TCP/UDP 均不放行；Ping 单独控制。'),
-              // 与主线 ServiceAccessSettings.vue 的"端口参考"折叠说明对齐：
-              // 常见端口示例 + 规则作用域说明。
-              ExpansionTile(
-                tilePadding: EdgeInsets.zero,
-                title: Text(context.tr('端口参考'),
-                    style: Theme.of(context).textTheme.bodySmall),
-                children: [
-                  Text(
-                      context.tr(
-                          '常见 TCP 端口：远程桌面 3389、VNC 5900、p2pRemote 桌面 21118、隧道测速 48084。端口改过时填实际值。'),
-                      style: Theme.of(context).textTheme.bodySmall),
-                  const SizedBox(height: 6),
-                  Text(context.tr('局域网设备的访问权限在“局域网访问”中设置。'),
-                      style: Theme.of(context).textTheme.bodySmall),
-                ],
+          onChanged: busy
+              ? null
+              : (v) {
+                  if (v == null) return;
+                  setState(() {
+                    rule.protocol = v;
+                    if (v == 'icmp') rule.portAny = true;
+                    saveNotice = null;
+                  });
+                },
+        ),
+      );
+
+  Widget _portControls(_RuleDraft rule) {
+    final isIcmp = rule.protocol == 'icmp';
+    return Expanded(
+      child: Row(
+        children: [
+          Expanded(
+            child: TextField(
+              controller: isIcmp || rule.portAny ? null : rule.portsCtrl,
+              enabled: !busy && !isIcmp && !rule.portAny,
+              onChanged: (_) => setState(() => saveNotice = null),
+              decoration: InputDecoration(
+                isDense: true,
+                contentPadding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                hintText: isIcmp
+                    ? context.tr('不适用 (Ping)')
+                    : (rule.portAny ? 'Any' : '22, 3389, 8000-8080'),
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          InkWell(
+            onTap: busy || isIcmp
+                ? null
+                : () => setState(() {
+                      rule.portAny = !rule.portAny;
+                      saveNotice = null;
+                    }),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: Checkbox(
+                    value: isIcmp ? true : rule.portAny,
+                    onChanged: busy || isIcmp
+                        ? null
+                        : (v) => setState(() {
+                              rule.portAny = v == true;
+                              saveNotice = null;
+                            }),
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Text('Any', style: Theme.of(context).textTheme.bodySmall),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLocalSection(FluentPalette palette) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: palette.elevated,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: palette.stroke),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  context.tr('本机（无需填写 IP）'),
+                  style: const TextStyle(
+                      fontSize: 14, fontWeight: FontWeight.w600),
+                ),
+              ),
+              _badge('保存后立即生效', palette.success),
+            ],
+          ),
+          const SizedBox(height: 10),
+          SegmentedButton<String>(
+            segments: [
+              ButtonSegment(value: 'all', label: Text(context.tr('允许全部'))),
+              ButtonSegment(value: 'custom', label: Text(context.tr('自定义规则'))),
+            ],
+            selected: {localMode},
+            onSelectionChanged: busy
+                ? null
+                : (s) => setState(() {
+                      localMode = s.first;
+                      saveNotice = null;
+                    }),
+          ),
+          const SizedBox(height: 10),
+          if (localMode == 'all')
+            Text(
+              context.tr('允许远程设备访问本机的全部协议与端口。'),
+              style: Theme.of(context).textTheme.bodySmall,
+            )
+          else ...[
+            if (localRules.isEmpty)
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: palette.statusBackground(palette.warning),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Text(
+                  context.tr(
+                      '暂无本机放行规则：远程设备无法访问本机服务。健康检查（TCP 41119）与隧道测速（TCP 48084）保留端口不受影响；本机仍可主动访问对端。'),
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              )
+            else
+              for (int i = 0; i < localRules.length; i++) ...[
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Row(
+                    children: [
+                      _protocolDropdown(localRules[i]),
+                      const SizedBox(width: 8),
+                      _portControls(localRules[i]),
+                      IconButton(
+                        tooltip: context.tr('删除规则'),
+                        icon: const Icon(Icons.close, size: 16),
+                        onPressed: busy
+                            ? null
+                            : () => setState(() {
+                                  localRules.removeAt(i).dispose();
+                                  saveNotice = null;
+                                }),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            const SizedBox(height: 4),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: OutlinedButton.icon(
+                onPressed: busy
+                    ? null
+                    : () => setState(() {
+                          localRules.add(_RuleDraft(target: 'local'));
+                          saveNotice = null;
+                        }),
+                icon: const Icon(Icons.add, size: 16),
+                label: Text(context.tr('添加本机规则')),
+              ),
+            ),
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              title: Text(context.tr('端口参考'),
+                  style: Theme.of(context).textTheme.bodySmall),
+              children: [
+                Text(
+                  context.tr(
+                      '常见 TCP 端口：远程桌面 3389、SSH 22、VNC 5900、p2pRemote 桌面 21118。保留端口（健康检查 41119、隧道测速 48084）仅对本机始终豁免。'),
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildForwardSection(FluentPalette palette) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: palette.elevated,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: palette.stroke),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  context.tr('其他设备（转发）'),
+                  style: const TextStyle(
+                      fontSize: 14, fontWeight: FontWeight.w600),
+                ),
+              ),
+              _badge('新网段需重连隧道', palette.warning),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            context.tr(
+                '通过本机转发访问局域网内的其他主机，规则同样按协议与端口拦截（不豁免本机保留端口）。留空则不开放转发。'),
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          const SizedBox(height: 10),
+          if (forwardRules.isEmpty)
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: palette.stroke),
+              ),
+              child: Text(
+                context.tr('未配置转发规则：当前不向远程设备开放其他设备转发。'),
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            )
+          else
+            for (int i = 0; i < forwardRules.length; i++) ...[
+              Container(
+                margin: const EdgeInsets.only(bottom: 8),
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: palette.surface,
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: palette.stroke),
+                ),
+                child: Column(
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: forwardRules[i].targetAny
+                                ? null
+                                : forwardRules[i].targetCtrl,
+                            enabled: !busy && !forwardRules[i].targetAny,
+                            onChanged: (_) => setState(() => saveNotice = null),
+                            decoration: InputDecoration(
+                              isDense: true,
+                              contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 8, vertical: 8),
+                              hintText: forwardRules[i].targetAny
+                                  ? context.tr('Any（所有已开放网段）')
+                                  : '192.168.1.50 或 192.168.1.0/24',
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        InkWell(
+                          onTap: busy
+                              ? null
+                              : () => setState(() {
+                                    forwardRules[i].targetAny =
+                                        !forwardRules[i].targetAny;
+                                    saveNotice = null;
+                                  }),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              SizedBox(
+                                width: 20,
+                                height: 20,
+                                child: Checkbox(
+                                  value: forwardRules[i].targetAny,
+                                  onChanged: busy
+                                      ? null
+                                      : (v) => setState(() {
+                                            forwardRules[i].targetAny =
+                                                v == true;
+                                            saveNotice = null;
+                                          }),
+                                ),
+                              ),
+                              const SizedBox(width: 4),
+                              Text('Any',
+                                  style: Theme.of(context).textTheme.bodySmall),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: context.tr('删除规则'),
+                          icon: const Icon(Icons.close, size: 16),
+                          onPressed: busy
+                              ? null
+                              : () => setState(() {
+                                    forwardRules.removeAt(i).dispose();
+                                    saveNotice = null;
+                                  }),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        _protocolDropdown(forwardRules[i]),
+                        const SizedBox(width: 8),
+                        _portControls(forwardRules[i]),
+                      ],
+                    ),
+                  ],
+                ),
               ),
             ],
-            if (mode == 'deny') hint('本机仍可访问对端，对端无法访问本机服务。'),
-            hint('保存后立即生效，可能中断现有服务连接。'),
-            const SizedBox(height: 16),
-            const Divider(),
-            const SizedBox(height: 16),
-            Row(children: [
-              Expanded(
-                  child: Text(
-                      context.tr(dirty
-                          ? '有未保存的修改'
-                          : applied
-                              ? '已保存并生效'
-                              : '配置尚未生效，请重新保存'),
-                      style: Theme.of(context).textTheme.bodySmall)),
-              FilledButton(
-                  onPressed: busy || (!dirty && applied) ? null : save,
-                  child: Text(context.tr('保存')))
-            ]),
-          ],
-        ]);
-    if (widget.embedded) return SingleChildScrollView(child: content);
-    return AlertDialog(
-        title: Text(context.tr('本机服务访问')),
-        content:
-            SizedBox(width: 480, child: SingleChildScrollView(child: content)),
-        actions: [
-          TextButton(
+          const SizedBox(height: 6),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton.icon(
               onPressed: busy
                   ? null
-                  : () async {
-                      if (await confirmClose() && context.mounted) {
-                        Navigator.pop(context);
-                      }
-                    },
-              child: Text(context.tr('关闭')))
-        ]);
+                  : () => setState(() {
+                        forwardRules.add(_RuleDraft());
+                        saveNotice = null;
+                      }),
+              icon: const Icon(Icons.add, size: 16),
+              label: Text(context.tr('添加转发规则')),
+            ),
+          ),
+          ExpansionTile(
+            tilePadding: EdgeInsets.zero,
+            title: Text(context.tr('查看填写说明和安全提示'),
+                style: Theme.of(context).textTheme.bodySmall),
+            children: [
+              Text(
+                context.tr(
+                    '填写示例：\n192.168.1.50（单台设备，自动补 /32）\n192.168.1.0/24（整个网段）\n\n目标选 Any 表示匹配所有已声明的转发网段（需至少有一条具体网段/IP 规则）。两端网段重合可能导致路由冲突，请只开放确有需要的最小范围。'),
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = FluentPalette.of(context);
+    final body = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Expanded(
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(context.tr('访问控制'), style: desktopHeadingStyle(context, 16)),
+                Padding(
+                  padding: const EdgeInsets.only(top: 4, bottom: 12),
+                  child: Text(
+                    context.tr(
+                        '控制远程设备通过隧道连入时，可访问的目标、协议与端口。所有规则取并集放行，未命中默认阻止。'),
+                    style: Theme.of(context)
+                        .textTheme
+                        .bodySmall
+                        ?.copyWith(fontSize: 13),
+                  ),
+                ),
+                if (busy) const LinearProgressIndicator(),
+                if (error != null) ...[
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Text(error!,
+                        style: TextStyle(
+                            color: Theme.of(context).colorScheme.error)),
+                  ),
+                  if (!loaded)
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton(
+                          onPressed: busy ? null : load,
+                          child: Text(context.tr('重试'))),
+                    ),
+                ],
+                if (saveNotice != null)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Text(saveNotice!,
+                        style: TextStyle(color: palette.success, fontSize: 12)),
+                  ),
+                if (loaded) ...[
+                  _buildLocalSection(palette),
+                  const SizedBox(height: 12),
+                  _buildForwardSection(palette),
+                  const SizedBox(height: 8),
+                ],
+              ],
+            ),
+          ),
+        ),
+        if (loaded) ...[
+          const Divider(height: 1),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  context.tr(dirty
+                      ? '有未保存的修改'
+                      : applied
+                          ? '已保存并生效'
+                          : '配置尚未生效，请重新保存'),
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
+              FilledButton(
+                onPressed: busy || (!dirty && applied) ? null : save,
+                child: Text(context.tr('保存')),
+              ),
+            ],
+          ),
+        ],
+      ],
+    );
+
+    if (widget.embedded) return body;
+    return AlertDialog(
+      title: Text(context.tr('访问控制')),
+      content: SizedBox(width: 520, height: 460, child: body),
+      actions: [
+        TextButton(
+          onPressed: busy
+              ? null
+              : () async {
+                  if (await confirmClose() && context.mounted) {
+                    Navigator.pop(context);
+                  }
+                },
+          child: Text(context.tr('关闭')),
+        ),
+      ],
+    );
   }
 }

@@ -33,10 +33,12 @@ void main() {
         home: Scaffold(
             body: ServiceAccessForm(bridge: backend, embedded: true))));
     await tester.pumpAndSettle();
-    final tcp = find.widgetWithText(TextField, 'TCP ports');
+    await tester.tap(find.text('Add local rule'));
+    await tester.pumpAndSettle();
+    final portField = find.byType(TextField).first;
     // 257 个条目：拒绝保存并提示上限。
     await tester.enterText(
-        tcp, List.generate(257, (index) => '${index + 1}').join(', '));
+        portField, List.generate(257, (index) => '${index + 1}').join(', '));
     await tester.pump();
     await tester.tap(find.widgetWithText(FilledButton, 'Save'));
     await tester.pumpAndSettle();
@@ -44,15 +46,16 @@ void main() {
     expect(
         find.textContaining('Each protocol supports up to 256 port entries.'),
         findsOneWidget);
-    expect(tester.widget<TextField>(tcp).controller!.text, isNotEmpty);
+    expect(tester.widget<TextField>(portField).controller!.text, isNotEmpty);
     // 256 个条目：允许保存并完整提交。
     await tester.enterText(
-        tcp, List.generate(256, (index) => '${index + 1}').join(', '));
+        portField, List.generate(256, (index) => '${index + 1}').join(', '));
     await tester.pump();
     await tester.tap(find.widgetWithText(FilledButton, 'Save'));
     await tester.pumpAndSettle();
     expect(backend.saves, 1);
-    expect((backend.lastPolicy!['tcp'] as List).length, 256);
+    final rules = backend.lastPolicy!['rules'] as List;
+    expect((rules.first['ports'] as List).length, 256);
     await tester.pumpWidget(const SizedBox());
   });
 
@@ -66,11 +69,9 @@ void main() {
     expect(find.text('Port reference'), findsOneWidget);
     await tester.tap(find.text('Port reference'));
     await tester.pumpAndSettle();
-    // 常见端口示例与规则作用域说明展开后可见。
+    // 常见端口示例与保留端口豁免说明展开后可见。
     expect(find.textContaining('Common TCP ports: RDP 3389'), findsOneWidget);
-    expect(
-        find.textContaining('Set access to LAN devices separately'),
-        findsOneWidget);
+    expect(find.textContaining('41119'), findsWidgets);
     await tester.pumpWidget(const SizedBox());
   });
 }
