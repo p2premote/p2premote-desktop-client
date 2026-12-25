@@ -1197,7 +1197,7 @@ pub(super) async fn handle_data(
             dst_ip,
             protocol,
             port,
-            allow_any_expansion,
+            expected_any_rules,
         } => {
             let (peer_map, peer_routes) = build_firewall_context();
             let result = tokio::task::spawn_blocking(move || {
@@ -1206,7 +1206,7 @@ pub(super) async fn handle_data(
                     &dst_ip,
                     &protocol,
                     port,
-                    allow_any_expansion,
+                    &expected_any_rules,
                 )?;
                 crate::firewall_blocks::snapshot(&peer_map, &peer_routes)
             })

@@ -31,6 +31,7 @@ class _FirewallBlocksPanelState extends State<FirewallBlocksPanel> {
   String mode = 'detail'; // 'detail' | 'count_only'
   int localDropped = 0;
   int forwardDropped = 0;
+  bool policyApplied = true;
   Map<String, dynamic> policy = const {};
   List<String> activeTunnelRoutes = const [];
   List<Map<String, dynamic>> items = const [];
@@ -89,6 +90,7 @@ class _FirewallBlocksPanelState extends State<FirewallBlocksPanel> {
     mode = (raw['mode']?.toString() ?? 'detail');
     localDropped = (raw['local_dropped'] as num?)?.toInt() ?? 0;
     forwardDropped = (raw['forward_dropped'] as num?)?.toInt() ?? 0;
+    policyApplied = raw['policy_applied'] != false;
     policy = raw['policy'] is Map
         ? Map<String, dynamic>.from(raw['policy'] as Map)
         : <String, dynamic>{};
@@ -142,12 +144,17 @@ class _FirewallBlocksPanelState extends State<FirewallBlocksPanel> {
     return out;
   }
 
-  bool _hasAnyForwardRule() {
+  List<Map<String, dynamic>> _currentAnyForwardRules() {
     final rules = policy['rules'];
-    if (rules is! List) return false;
-    return rules.any((r) =>
-        r is Map && (r['target']?.toString() ?? '').trim().toLowerCase() == 'any');
+    if (rules is! List) return const [];
+    return rules
+        .whereType<Map>()
+        .map((r) => Map<String, dynamic>.from(r))
+        .where((r) => (r['target']?.toString() ?? '').trim().toLowerCase() == 'any')
+        .toList();
   }
+
+  bool _hasAnyForwardRule() => _currentAnyForwardRules().isNotEmpty;
 
   bool _isCoveredByPolicy(Map<String, dynamic> item) {
     if (item['diagnostic'] == true) return false;
@@ -248,41 +255,46 @@ class _FirewallBlocksPanelState extends State<FirewallBlocksPanel> {
       notice = null;
     });
     try {
+      final key = _itemKey(item);
       final scope = (item['scope']?.toString() ?? 'local').toLowerCase();
       final dstIp = item['dst_ip']?.toString() ?? '';
       final proto = (item['protocol']?.toString() ?? 'tcp').toLowerCase();
       final port = (item['dst_port'] as num?)?.toInt() ?? 0;
-      final isNewCidr =
-          scope == 'forward' && !ipInCidrs(dstIp, _declaredCidrs());
-      final allowAnyExpansion = isNewCidr && _hasAnyForwardRule();
+      final expectedAnyRules =
+          scope == 'forward' ? _currentAnyForwardRules() : <Map<String, dynamic>>[];
       final raw = await widget.bridge.value('AllowFirewallBlock', {
         'scope': scope,
         'dst_ip': dstIp,
         'protocol': proto,
         'port': port,
-        'allow_any_expansion': allowAnyExpansion,
+        'expected_any_rules': expectedAnyRules,
       });
       if (!mounted) return;
       _applySnapshot(raw);
       pendingConfirmKey = null;
-      final hasRoute =
-          scope == 'local' || ipInCidrs(dstIp, _peerRoutesForItem(item));
-      notice = hasRoute
-          ? context.tr('已加入放行规则并立即生效')
-          : context.tr('已加入放行规则，重连对应隧道后生效');
+      final updatedItem = items.cast<Map<String, dynamic>?>().firstWhere(
+            (e) => e != null && _itemKey(e) == key,
+            orElse: () => null,
+          );
+      final hasRoute = scope == 'local' ||
+          (updatedItem != null &&
+              ipInCidrs(dstIp, _peerRoutesForItem(updatedItem)));
+      notice = !policyApplied
+          ? context.tr('规则已保存，但防火墙尚未生效，请重试')
+          : hasRoute
+              ? context.tr('已加入放行规则并立即生效')
+              : context.tr('已加入放行规则，重连对应隧道后生效');
       setState(() {});
     } catch (e) {
       if (!mounted) return;
       final msg = '$e';
-      setState(() {
-        error = _friendlyError(e);
-        if (msg.contains('SCOPE_EXPANDED_BY_ANY')) {
-          pendingConfirmKey = null;
-        }
-      });
+      final friendly = _friendlyError(e);
       if (msg.contains('SCOPE_EXPANDED_BY_ANY')) {
+        pendingConfirmKey = null;
         await load();
+        if (!mounted) return;
       }
+      setState(() => error = friendly);
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -459,7 +471,7 @@ class _FirewallBlocksPanelState extends State<FirewallBlocksPanel> {
                   ]),
                 ],
                 Text(
-                  context.tr('最近 7 天 · 服务重启后重置'),
+                  context.tr('总数自启动/清空累计 · 明细保留 7 天'),
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
               ],

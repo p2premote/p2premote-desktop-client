@@ -293,4 +293,8 @@ final english = {
   '操作失败，请稍后重试': 'Operation failed. Please try again.',
   '访问控制策略已变更，新增主机将同时受转发 Any 规则覆盖，请核对后重新确认放行。':
       'Access policy changed: adding this host will also match an existing forwarding Any rule. Please review and confirm again.',
+  '总数自启动/清空累计 · 明细保留 7 天':
+      'Totals since start/clear · Details kept for 7 days',
+  '规则已保存，但防火墙尚未生效，请重试':
+      'Rule saved, but firewall policy is not applied yet. Please retry.',
 };

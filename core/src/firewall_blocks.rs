@@ -33,9 +33,11 @@ pub struct BlockEntry {
 pub struct FirewallBlockStore {
     pub started_at_ms: i64,
     pub entries: HashMap<BlockKey, BlockEntry>,
-    pub linux_flushed_local: u64,
+    pub linux_flushed_local_v4: u64,
+    pub linux_flushed_local_v6: u64,
     pub linux_flushed_forward: u64,
-    pub linux_baseline_local: u64,
+    pub linux_baseline_local_v4: u64,
+    pub linux_baseline_local_v6: u64,
     pub linux_baseline_forward: u64,
     pub linux_nflog_degraded: bool,
 }
@@ -52,9 +54,11 @@ impl FirewallBlockStore {
         Self {
             started_at_ms: now_ms,
             entries: HashMap::new(),
-            linux_flushed_local: 0,
+            linux_flushed_local_v4: 0,
+            linux_flushed_local_v6: 0,
             linux_flushed_forward: 0,
-            linux_baseline_local: 0,
+            linux_baseline_local_v4: 0,
+            linux_baseline_local_v6: 0,
             linux_baseline_forward: 0,
             linux_nflog_degraded: false,
         }
@@ -100,20 +104,12 @@ impl FirewallBlockStore {
         );
     }
 
-    pub fn clear(
-        &mut self,
-        now_ms: i64,
-        current_linux_local: Option<u64>,
-        current_linux_fwd: Option<u64>,
-    ) {
+    pub fn clear(&mut self, now_ms: i64, cur_v4: u64, cur_v6: u64, cur_fwd: u64) {
         self.entries.clear();
         self.started_at_ms = now_ms;
-        if let Some(cur_l) = current_linux_local {
-            self.linux_baseline_local = self.linux_flushed_local.saturating_add(cur_l);
-        }
-        if let Some(cur_f) = current_linux_fwd {
-            self.linux_baseline_forward = self.linux_flushed_forward.saturating_add(cur_f);
-        }
+        self.linux_baseline_local_v4 = self.linux_flushed_local_v4.saturating_add(cur_v4);
+        self.linux_baseline_local_v6 = self.linux_flushed_local_v6.saturating_add(cur_v6);
+        self.linux_baseline_forward = self.linux_flushed_forward.saturating_add(cur_fwd);
     }
 
     pub fn sorted_records(&mut self, now_ms: i64) -> Vec<ServiceBlockRecord> {
@@ -151,29 +147,60 @@ pub fn is_linux_nflog_degraded() -> bool {
 }
 
 #[cfg(target_os = "linux")]
+pub fn read_single_linux_chain_drops(tool: &str, chain: &str) -> Result<u64> {
+    let out = std::process::Command::new(tool)
+        .args(["-w", "2", "-nvx", "-L", chain])
+        .output()?;
+    if out.status.success() {
+        Ok(parse_iptables_drop_packets(&String::from_utf8_lossy(
+            &out.stdout,
+        )))
+    } else {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if stderr.contains("No chain/target/match by that name") {
+            Ok(0)
+        } else {
+            Err(anyhow!("Failed reading {tool} {chain}: {}", stderr.trim()))
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
 pub fn initialize_linux_drop_baseline_once() {
     use std::sync::Once;
     static INIT: Once = Once::new();
     INIT.call_once(|| {
-        let (cur_local, cur_fwd) = read_linux_chain_drop_counters();
         let mut store = STORE.lock();
-        if let Some(l) = cur_local {
-            store.linux_baseline_local = l;
+        if let Ok(v4) = read_single_linux_chain_drops("iptables", "P2PREMOTE_SERVICES") {
+            store.linux_baseline_local_v4 = v4;
         }
-        if let Some(f) = cur_fwd {
-            store.linux_baseline_forward = f;
+        if let Ok(v6) = read_single_linux_chain_drops("ip6tables", "P2PREMOTE_SERVICES") {
+            store.linux_baseline_local_v6 = v6;
+        }
+        if let Ok(fwd) = read_single_linux_chain_drops("iptables", "P2PREMOTE_FORWARD_SERVICES") {
+            store.linux_baseline_forward = fwd;
         }
     });
 }
 
 #[cfg(target_os = "linux")]
-pub fn accumulate_linux_flushed_drops(local_drops: Option<u64>, forward_drops: Option<u64>) {
+pub fn accumulate_linux_family_flushed_drops(
+    ipv6: bool,
+    local_drops: Option<u64>,
+    forward_drops: Option<u64>,
+) {
     let mut store = STORE.lock();
-    if let Some(l) = local_drops {
-        store.linux_flushed_local = store.linux_flushed_local.saturating_add(l);
-    }
-    if let Some(f) = forward_drops {
-        store.linux_flushed_forward = store.linux_flushed_forward.saturating_add(f);
+    if ipv6 {
+        if let Some(v6) = local_drops {
+            store.linux_flushed_local_v6 = store.linux_flushed_local_v6.saturating_add(v6);
+        }
+    } else {
+        if let Some(v4) = local_drops {
+            store.linux_flushed_local_v4 = store.linux_flushed_local_v4.saturating_add(v4);
+        }
+        if let Some(fwd) = forward_drops {
+            store.linux_flushed_forward = store.linux_flushed_forward.saturating_add(fwd);
+        }
     }
 }
 
@@ -193,30 +220,21 @@ pub fn parse_iptables_drop_packets(output: &str) -> u64 {
 }
 
 #[cfg(target_os = "linux")]
-pub fn read_linux_chain_drop_counters() -> (Option<u64>, Option<u64>) {
-    fn chain_drops(tool: &str, chain: &str) -> Option<u64> {
-        let out = std::process::Command::new(tool)
-            .args(["-w", "2", "-nvx", "-L", chain])
-            .output()
-            .ok()?;
-        if out.status.success() {
-            Some(parse_iptables_drop_packets(&String::from_utf8_lossy(
-                &out.stdout,
-            )))
-        } else {
-            None
+pub fn read_linux_chain_drop_counters() -> Result<(u64, u64, u64)> {
+    let v4 = read_single_linux_chain_drops("iptables", "P2PREMOTE_SERVICES")?;
+    let v6 = match read_single_linux_chain_drops("ip6tables", "P2PREMOTE_SERVICES") {
+        Ok(v) => v,
+        Err(err)
+            if err
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            0
         }
-    }
-    let v4_local = chain_drops("iptables", "P2PREMOTE_SERVICES");
-    let v6_local = chain_drops("ip6tables", "P2PREMOTE_SERVICES");
-    let local = match (v4_local, v6_local) {
-        (Some(a), Some(b)) => Some(a.saturating_add(b)),
-        (Some(a), None) => Some(a),
-        (None, Some(b)) => Some(b),
-        (None, None) => None,
+        Err(err) => return Err(err),
     };
-    let forward = chain_drops("iptables", "P2PREMOTE_FORWARD_SERVICES");
-    (local, forward)
+    let fwd = read_single_linux_chain_drops("iptables", "P2PREMOTE_FORWARD_SERVICES")?;
+    Ok((v4, v6, fwd))
 }
 
 /// Parse an IPv4 packet payload delivered by Linux NFLOG into a bounded `BlockKey`.
@@ -327,96 +345,118 @@ fn spawn_nflog_thread() -> Result<()> {
 
     // Short receive timeout during setup so ACK verification never hangs.
     let setup_tv = libc::timeval {
-        tv_sec: 2,
+        tv_sec: 1,
         tv_usec: 0,
     };
-    unsafe {
+    let rc_to = unsafe {
         libc::setsockopt(
             fd,
             libc::SOL_SOCKET,
             libc::SO_RCVTIMEO,
             (&setup_tv as *const libc::timeval).cast(),
             std::mem::size_of::<libc::timeval>() as libc::socklen_t,
-        );
+        )
+    };
+    if rc_to < 0 {
+        let err = std::io::Error::last_os_error();
+        unsafe { libc::close(fd) };
+        return Err(anyhow!("setsockopt(SO_RCVTIMEO) failed: {err}"));
     }
 
-    fn send_cfg_and_verify_ack(
+    fn send_group_bind_and_verify_ack(
         fd: libc::c_int,
         seq: u32,
         group: u16,
-        cmd: u8,
         pf: u8,
-        copy_range: Option<u32>,
-        ignore_ack_err: bool,
+        copy_range: u32,
     ) -> Result<()> {
         let mut buf = Vec::with_capacity(64);
-        // nlmsghdr (16 bytes) + nfgenmsg (4 bytes)
         buf.extend_from_slice(&[0u8; 20]);
         let msg_type = (NFNL_SUBSYS_ULOG << 8) | NFULNL_MSG_CONFIG;
         buf[4..6].copy_from_slice(&msg_type.to_ne_bytes());
         buf[6..8].copy_from_slice(&(0x0001u16 | 0x0004u16).to_ne_bytes()); // NLM_F_REQUEST | NLM_F_ACK
         buf[8..12].copy_from_slice(&seq.to_ne_bytes());
-        buf[16] = pf; // nfgen_family
-        buf[17] = 0; // version (NFNETLINK_V0)
-        buf[18..20].copy_from_slice(&group.to_be_bytes()); // res_id = group
+        buf[16] = pf;
+        buf[17] = 0;
+        buf[18..20].copy_from_slice(&group.to_be_bytes());
 
-        // nlattr NFULA_CFG_CMD: struct nfulnl_msg_config_cmd { __u8 command; } => nla_len=5, padded to 8
+        // NFULA_CFG_CMD: nla_len=5, padded to 8
         buf.extend_from_slice(&5u16.to_ne_bytes());
         buf.extend_from_slice(&NFULA_CFG_CMD.to_ne_bytes());
-        buf.push(cmd);
+        buf.push(NFULNL_CFG_CMD_BIND);
         buf.extend_from_slice(&[0u8; 3]);
 
-        if let Some(range) = copy_range {
-            // nlattr NFULA_CFG_MODE: struct nfulnl_msg_config_mode { __be32 copy_range; __u8 copy_mode; __u8 _pad; }
-            // nla_len = 4 + 6 = 10, padded to 12
-            buf.extend_from_slice(&10u16.to_ne_bytes());
-            buf.extend_from_slice(&NFULA_CFG_MODE.to_ne_bytes());
-            buf.extend_from_slice(&range.to_be_bytes());
-            buf.push(NFULNL_COPY_PACKET);
-            buf.push(0);
-            buf.extend_from_slice(&[0u8; 2]);
-        }
+        // NFULA_CFG_MODE: nla_len=10, padded to 12
+        buf.extend_from_slice(&10u16.to_ne_bytes());
+        buf.extend_from_slice(&NFULA_CFG_MODE.to_ne_bytes());
+        buf.extend_from_slice(&copy_range.to_be_bytes());
+        buf.push(NFULNL_COPY_PACKET);
+        buf.push(0);
+        buf.extend_from_slice(&[0u8; 2]);
 
         let total_len = buf.len() as u32;
         buf[0..4].copy_from_slice(&total_len.to_ne_bytes());
         let sent = unsafe { libc::send(fd, buf.as_ptr().cast(), buf.len(), 0) };
         if sent < 0 {
             return Err(anyhow!(
-                "send NFLOG config failed: {}",
+                "send NFLOG group bind failed: {}",
                 std::io::Error::last_os_error()
             ));
         }
 
-        let mut ack = [0u8; 512];
-        let n = unsafe { libc::recv(fd, ack.as_mut_ptr().cast(), ack.len(), 0) };
-        if n < 20 {
-            if ignore_ack_err {
-                return Ok(());
+        // Loop until deadline, skipping interleaved packet notifications until matching NLMSG_ERROR ACK arrives.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let mut ack = [0u8; 4096];
+        while std::time::Instant::now() < deadline {
+            let n = unsafe { libc::recv(fd, ack.as_mut_ptr().cast(), ack.len(), 0) };
+            if n < 20 {
+                continue;
             }
-            return Err(anyhow!("NFLOG config ACK timed out or truncated"));
-        }
-        let ack_type = u16::from_ne_bytes([ack[4], ack[5]]);
-        let ack_seq = u32::from_ne_bytes([ack[8], ack[9], ack[10], ack[11]]);
-        if ack_type == NLMSG_ERROR && ack_seq == seq {
-            let err_code = i32::from_ne_bytes([ack[16], ack[17], ack[18], ack[19]]);
-            if err_code != 0 && !ignore_ack_err {
-                return Err(anyhow!("NFLOG config rejected by kernel: errno={}", -err_code));
+            let total = n as usize;
+            let mut off = 0usize;
+            while off + 20 <= total {
+                let msg_len = u32::from_ne_bytes([
+                    ack[off],
+                    ack[off + 1],
+                    ack[off + 2],
+                    ack[off + 3],
+                ]) as usize;
+                if msg_len < 20 || off + msg_len > total {
+                    break;
+                }
+                let ack_type = u16::from_ne_bytes([ack[off + 4], ack[off + 5]]);
+                let ack_seq = u32::from_ne_bytes([
+                    ack[off + 8],
+                    ack[off + 9],
+                    ack[off + 10],
+                    ack[off + 11],
+                ]);
+                if ack_type == NLMSG_ERROR && ack_seq == seq {
+                    let err_code = i32::from_ne_bytes([
+                        ack[off + 16],
+                        ack[off + 17],
+                        ack[off + 18],
+                        ack[off + 19],
+                    ]);
+                    if err_code != 0 {
+                        return Err(anyhow!(
+                            "NFLOG group {group} bind rejected: errno={}",
+                            -err_code
+                        ));
+                    }
+                    return Ok(());
+                }
+                off += (msg_len + 3) & !3;
             }
-            return Ok(());
         }
-        if ignore_ack_err {
-            Ok(())
-        } else {
-            Err(anyhow!("Unexpected Netlink ACK response (type={ack_type}, seq={ack_seq})"))
-        }
+        Err(anyhow!("NFLOG group {group} bind ACK timed out"))
     }
 
     let af_inet = libc::AF_INET as u8;
+    // Bind only groups 100 & 101; xt_NFLOG already selects the logger without mutating default PF logger.
     let setup_res = (|| -> Result<()> {
-        let _ = send_cfg_and_verify_ack(fd, 1, 0, NFULNL_CFG_CMD_PF_UNBIND, af_inet, None, true);
-        send_cfg_and_verify_ack(fd, 2, 0, NFULNL_CFG_CMD_PF_BIND, af_inet, None, false)?;
-        send_cfg_and_verify_ack(fd, 3, 100, NFULNL_CFG_CMD_BIND, af_inet, Some(128), false)?;
-        send_cfg_and_verify_ack(fd, 4, 101, NFULNL_CFG_CMD_BIND, af_inet, Some(128), false)?;
+        send_group_bind_and_verify_ack(fd, 1, 100, af_inet, 128)?;
+        send_group_bind_and_verify_ack(fd, 2, 101, af_inet, 128)?;
         Ok(())
     })();
     if let Err(err) = setup_res {
@@ -529,15 +569,21 @@ pub fn snapshot(
     #[cfg(target_os = "linux")]
     let (mode, started_at_ms, local_dropped, forward_dropped, raw_items) = {
         let _ = &config;
-        let (cur_local, cur_fwd) = read_linux_chain_drop_counters();
         let mut store = STORE.lock();
+        let (cur_v4, cur_v6, cur_fwd) = read_linux_chain_drop_counters()?;
         let total_local = store
-            .linux_flushed_local
-            .saturating_add(cur_local.unwrap_or(0))
-            .saturating_sub(store.linux_baseline_local);
+            .linux_flushed_local_v4
+            .saturating_add(cur_v4)
+            .saturating_sub(store.linux_baseline_local_v4)
+            .saturating_add(
+                store
+                    .linux_flushed_local_v6
+                    .saturating_add(cur_v6)
+                    .saturating_sub(store.linux_baseline_local_v6),
+            );
         let total_fwd = store
             .linux_flushed_forward
-            .saturating_add(cur_fwd.unwrap_or(0))
+            .saturating_add(cur_fwd)
             .saturating_sub(store.linux_baseline_forward);
         if store.linux_nflog_degraded {
             (
@@ -613,25 +659,58 @@ pub fn clear() -> Result<()> {
     {
         let config = crate::config::load_machine_config()?;
         crate::gonc_ffi::clear_service_access_blocks(std::path::Path::new(&config.p2p_punch_path))?;
-        STORE.lock().clear(now_unix_ms(), None, None);
+        STORE.lock().clear(now_unix_ms(), 0, 0, 0);
     }
     #[cfg(target_os = "linux")]
     {
-        let (cur_local, cur_fwd) = read_linux_chain_drop_counters();
-        STORE.lock().clear(now_unix_ms(), cur_local, cur_fwd);
+        let mut store = STORE.lock();
+        let (cur_v4, cur_v6, cur_fwd) = read_linux_chain_drop_counters()?;
+        store.clear(now_unix_ms(), cur_v4, cur_v6, cur_fwd);
     }
     Ok(())
 }
 
+fn any_rule_covered_by_expected(current: &AccessRule, expected: &[AccessRule]) -> bool {
+    for exp in expected {
+        if exp.target != "any" {
+            continue;
+        }
+        if exp.protocol == AccessProtocol::Any && exp.port_any {
+            return true;
+        }
+        let proto_covers = exp.protocol == current.protocol
+            || (exp.protocol == AccessProtocol::Any
+                && matches!(current.protocol, AccessProtocol::Tcp | AccessProtocol::Udp));
+        if !proto_covers {
+            continue;
+        }
+        if current.protocol == AccessProtocol::Icmp || exp.port_any {
+            return true;
+        }
+        if current.port_any {
+            continue;
+        }
+        let all_ports_covered = current.ports.iter().all(|cr| {
+            exp.ports
+                .iter()
+                .any(|er| cr.start >= er.start && cr.end <= er.end)
+        });
+        if all_ports_covered {
+            return true;
+        }
+    }
+    false
+}
+
 /// Atomically add a minimal-privilege allow rule for a blocked item inside the policy lock.
 /// Rejects the commit with `SCOPE_EXPANDED_BY_ANY` if adding a new forwarding `/32` would
-/// implicitly expand an existing forwarding `any` rule without explicit confirmation.
+/// grant any forwarding `any` permission beyond `expected_any_rules`.
 pub fn allow_blocked_item(
     scope: &str,
     dst_ip: &str,
     protocol: &str,
     port: u16,
-    allow_any_expansion: bool,
+    expected_any_rules: &[AccessRule],
 ) -> Result<()> {
     let is_forward = match scope.trim().to_ascii_lowercase().as_str() {
         "local" => false,
@@ -678,17 +757,30 @@ pub fn allow_blocked_item(
         other => return Err(anyhow!("Unsupported protocol for allow rule: {other}")),
     };
 
+    let normalized_expected: Vec<AccessRule> = expected_any_rules
+        .iter()
+        .filter(|r| r.target.trim().eq_ignore_ascii_case("any"))
+        .cloned()
+        .collect();
+
     crate::service_access::update_with_settings(
         |current| {
             let mut rules = current.rules.clone().unwrap_or_default();
-            if is_forward && !allow_any_expansion {
-                let has_any = rules.iter().any(|r| r.target == "any");
-                let already_covered =
-                    crate::published_services::ip_in_cidrs(dst_ip.trim(), &current.derived_lan_cidrs());
-                if has_any && !already_covered {
-                    return Err(anyhow!(
-                        "SCOPE_EXPANDED_BY_ANY: adding {target} also matches existing forwarding Any rules"
-                    ));
+            if is_forward {
+                let already_covered = crate::published_services::ip_in_cidrs(
+                    dst_ip.trim(),
+                    &current.derived_lan_cidrs(),
+                );
+                if !already_covered {
+                    let has_unconfirmed_any = rules
+                        .iter()
+                        .filter(|r| r.target == "any")
+                        .any(|r| !any_rule_covered_by_expected(r, &normalized_expected));
+                    if has_unconfirmed_any {
+                        return Err(anyhow!(
+                            "SCOPE_EXPANDED_BY_ANY: adding {target} expands unconfirmed forwarding Any rules"
+                        ));
+                    }
                 }
             }
             rules.push(AccessRule {

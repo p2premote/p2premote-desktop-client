@@ -388,7 +388,7 @@ pub enum Data {
         #[serde(default)]
         port: u16,
         #[serde(default)]
-        allow_any_expansion: bool,
+        expected_any_rules: Vec<crate::service_access::AccessRule>,
     },
     /// 读取本机快捷服务目录及关联的入站/LAN 策略快照。
     GetPublishedServices,

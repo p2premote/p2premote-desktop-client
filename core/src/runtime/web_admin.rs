@@ -1521,7 +1521,7 @@ async fn handle_web_command(
                 #[serde(default)]
                 port: u16,
                 #[serde(default)]
-                allow_any_expansion: bool,
+                expected_any_rules: Vec<crate::service_access::AccessRule>,
             }
             let args: AllowBlockArgs = command_args(args)?;
             command_data(
@@ -1531,7 +1531,7 @@ async fn handle_web_command(
                         dst_ip: args.dst_ip,
                         protocol: args.protocol,
                         port: args.port,
-                        allow_any_expansion: args.allow_any_expansion,
+                        expected_any_rules: args.expected_any_rules,
                     },
                     state,
                 )

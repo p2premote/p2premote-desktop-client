@@ -125,7 +125,7 @@ void main() {
       'dst_ip': '100.99.0.1',
       'protocol': 'tcp',
       'port': 445,
-      'allow_any_expansion': false,
+      'expected_any_rules': <Map<String, dynamic>>[],
     });
     expect(find.text('Allowed'), findsOneWidget);
 

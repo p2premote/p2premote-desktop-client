@@ -670,11 +670,18 @@ mod linux {
             .stderr(Stdio::null())
             .spawn()?;
         if let Some(input) = input {
-            child
+            let mut stdin = child
                 .stdin
                 .take()
-                .ok_or_else(|| anyhow!("Missing firewall stdin"))?
-                .write_all(input.as_bytes())?;
+                .ok_or_else(|| anyhow!("Missing firewall stdin"))?;
+            if let Err(err) = stdin.write_all(input.as_bytes()) {
+                if err.kind() != std::io::ErrorKind::BrokenPipe {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(err.into());
+                }
+            }
+            drop(stdin);
         }
         match child.wait_timeout(Duration::from_secs(15))? {
             Some(status) => Ok(status.success()),
@@ -849,7 +856,6 @@ mod linux {
     pub(super) fn apply(policy: &ServiceAccessPolicy) -> Result<()> {
         crate::firewall_blocks::start_linux_nflog_listener_once();
         crate::firewall_blocks::initialize_linux_drop_baseline_once();
-        let (pre_local, pre_fwd) = crate::firewall_blocks::read_linux_chain_drop_counters();
 
         let has_unified = policy.rules.is_some();
         let local_all = match policy.rules.as_ref() {
@@ -912,7 +918,18 @@ mod linux {
                 }
             }
             // Populate before attaching; --noflush preserves other firewall rules.
-            let try_nflog = !ipv6 && has_unified && !crate::firewall_blocks::is_linux_nflog_degraded();
+            let pre_local = if exists {
+                crate::firewall_blocks::read_single_linux_chain_drops(tool, CHAIN).ok()
+            } else {
+                Some(0)
+            };
+            let pre_fwd = if !ipv6 && has_unified && fwd_exists {
+                crate::firewall_blocks::read_single_linux_chain_drops(tool, FORWARD_CHAIN).ok()
+            } else {
+                Some(0)
+            };
+            let try_nflog =
+                !ipv6 && has_unified && !crate::firewall_blocks::is_linux_nflog_degraded();
             let applied = if try_nflog {
                 if run(
                     restore,
@@ -938,9 +955,9 @@ mod linux {
             if !applied {
                 return Err(anyhow!("Cannot apply service firewall rules: {restore}"));
             }
-            if !ipv6 {
-                crate::firewall_blocks::accumulate_linux_flushed_drops(pre_local, pre_fwd);
-            }
+            crate::firewall_blocks::accumulate_linux_family_flushed_drops(
+                ipv6, pre_local, pre_fwd,
+            );
             ensure_hook(tool, "INPUT", CHAIN)?;
             if !ipv6 && has_unified {
                 ensure_hook(tool, "FORWARD", FORWARD_CHAIN)?;
