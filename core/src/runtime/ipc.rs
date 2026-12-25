@@ -202,6 +202,39 @@ pub(super) fn cmd_response_with_data(
     }
 }
 
+pub(super) fn build_firewall_context() -> (
+    std::collections::HashMap<String, (i64, String)>,
+    std::collections::HashMap<String, Vec<String>>,
+) {
+    let mut peer_map = std::collections::HashMap::new();
+    let mut peer_routes: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    for session in crate::p2p::wgvpn_flow::snapshot_sessions() {
+        let peer_ip = session
+            .peer_virtual_ip
+            .split('/')
+            .next()
+            .unwrap_or(&session.peer_virtual_ip)
+            .to_string();
+        if !peer_ip.is_empty() {
+            peer_map.insert(
+                peer_ip.clone(),
+                (
+                    session.peer_device_id,
+                    format!("#{}", session.peer_device_id),
+                ),
+            );
+            if !session.is_active {
+                peer_routes
+                    .entry(peer_ip)
+                    .or_default()
+                    .extend(session.exposed_lan_cidrs);
+            }
+        }
+    }
+    (peer_map, peer_routes)
+}
+
 /// 加载 machine config；失败时返回错误响应（供 handle_data 用 `?`-like 早返回）。
 ///
 /// 消除各 handler 重复的 `match load_machine_config() { Ok(c)=>c, Err(e)=>return Some(cmd_response(false,...)) }` 样板。
@@ -341,6 +374,9 @@ pub(super) fn data_variant(data: &Data) -> &'static str {
         Data::GetWgvpnLanAccessConfig => "GetWgvpnLanAccessConfig",
         Data::GetServiceAccessPolicy => "GetServiceAccessPolicy",
         Data::SaveServiceAccessPolicy { .. } => "SaveServiceAccessPolicy",
+        Data::GetFirewallBlocks => "GetFirewallBlocks",
+        Data::ClearFirewallBlocks => "ClearFirewallBlocks",
+        Data::AllowFirewallBlock { .. } => "AllowFirewallBlock",
         Data::GetPublishedServices => "GetPublishedServices",
         Data::SavePublishedServices { .. } => "SavePublishedServices",
         Data::GetConnectionPreferences => "GetConnectionPreferences",
@@ -1133,6 +1169,48 @@ pub(super) async fn handle_data(
         Data::SaveServiceAccessPolicy { policy } => {
             let result =
                 tokio::task::spawn_blocking(move || crate::service_access::save(policy)).await;
+            Some(match result {
+                Ok(result) => response_from_result(result, |value| value),
+                Err(error) => cmd_response(false, &error.to_string(), None),
+            })
+        }
+        Data::GetFirewallBlocks => {
+            let (peer_map, peer_routes) = build_firewall_context();
+            let result = tokio::task::spawn_blocking(move || {
+                crate::firewall_blocks::snapshot(&peer_map, &peer_routes)
+            })
+            .await;
+            Some(match result {
+                Ok(result) => response_from_result(result, |value| value),
+                Err(error) => cmd_response(false, &error.to_string(), None),
+            })
+        }
+        Data::ClearFirewallBlocks => {
+            let result = tokio::task::spawn_blocking(crate::firewall_blocks::clear).await;
+            Some(match result {
+                Ok(result) => response_from_result(result, |_| serde_json::json!({ "ok": true })),
+                Err(error) => cmd_response(false, &error.to_string(), None),
+            })
+        }
+        Data::AllowFirewallBlock {
+            scope,
+            dst_ip,
+            protocol,
+            port,
+            allow_any_expansion,
+        } => {
+            let (peer_map, peer_routes) = build_firewall_context();
+            let result = tokio::task::spawn_blocking(move || {
+                crate::firewall_blocks::allow_blocked_item(
+                    &scope,
+                    &dst_ip,
+                    &protocol,
+                    port,
+                    allow_any_expansion,
+                )?;
+                crate::firewall_blocks::snapshot(&peer_map, &peer_routes)
+            })
+            .await;
             Some(match result {
                 Ok(result) => response_from_result(result, |value| value),
                 Err(error) => cmd_response(false, &error.to_string(), None),

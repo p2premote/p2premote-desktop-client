@@ -31,6 +31,7 @@ pub mod ws;
 
 pub mod gonc_ffi;
 pub mod published_services;
+pub mod firewall_blocks;
 pub mod service_access;
 pub mod wgvpn;
 pub mod wgvpn_exchange;

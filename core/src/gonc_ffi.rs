@@ -280,6 +280,38 @@ pub struct SubnetRouterResult {
     pub error: String,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ServiceBlockRecord {
+    pub src_ip: String,
+    pub dst_ip: String,
+    pub scope: String,
+    pub protocol: String,
+    #[serde(default)]
+    pub dst_port: u16,
+    #[serde(default)]
+    pub count: u64,
+    #[serde(default)]
+    pub last_seen_ms: i64,
+    #[serde(default)]
+    pub diagnostic: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct ServiceBlocksSnapshot {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub error: String,
+    #[serde(default)]
+    pub started_at_ms: i64,
+    #[serde(default)]
+    pub local_dropped: u64,
+    #[serde(default)]
+    pub forward_dropped: u64,
+    #[serde(default)]
+    pub items: Vec<ServiceBlockRecord>,
+}
+
 // Go owns the userspace-WireGuard ABI. Windows links the deliberately thin
 // p2premote-wg.dll via an import library derived from its actual exports;
 // macOS links the equivalent wgonly
@@ -295,6 +327,8 @@ extern "C" {
     fn GetUserspaceWgPeerStatus(input: *const c_char) -> *mut c_char;
     fn SetUserspaceWgPeerAllowed(input: *const c_char) -> *mut c_char;
     fn SetServiceAccessPolicy(input: *const c_char) -> *mut c_char;
+    fn GetServiceAccessBlocks(input: *const c_char) -> *mut c_char;
+    fn ClearServiceAccessBlocks(input: *const c_char) -> *mut c_char;
     fn StopUserspaceWgEngine(input: *const c_char) -> *mut c_char;
     fn CleanupUserspaceWgPlatform(input: *const c_char) -> *mut c_char;
     fn FreeCString(ptr: *mut c_char);
@@ -318,6 +352,41 @@ pub fn set_service_access_policy(
         )?
     };
     decode_windows_wg_peer_result(&output, "service access policy")?;
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn get_service_access_blocks(library_path: &Path) -> Result<ServiceBlocksSnapshot> {
+    get_wg_capabilities(library_path)?;
+    let output = unsafe {
+        ffi_call(
+            "{}",
+            |ptr| GetServiceAccessBlocks(ptr),
+            "GetServiceAccessBlocks",
+        )?
+    };
+    let result: ServiceBlocksSnapshot = serde_json::from_str(&output)
+        .context("failed to decode service access blocks snapshot")?;
+    if !result.ok {
+        return Err(anyhow!(
+            "get service access blocks failed: {}",
+            result.error
+        ));
+    }
+    Ok(result)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn clear_service_access_blocks(library_path: &Path) -> Result<()> {
+    get_wg_capabilities(library_path)?;
+    let output = unsafe {
+        ffi_call(
+            "{}",
+            |ptr| ClearServiceAccessBlocks(ptr),
+            "ClearServiceAccessBlocks",
+        )?
+    };
+    decode_windows_wg_peer_result(&output, "clear service access blocks")?;
     Ok(())
 }
 

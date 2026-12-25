@@ -17,6 +17,7 @@ import 'client_style.dart';
 import 'desktop_titlebar.dart';
 import 'desktop_device_panel.dart';
 import 'desktop_tunnel_panel.dart';
+import 'firewall_blocks_panel.dart';
 import 'ui_preferences.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
@@ -2414,7 +2415,14 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                                               onCancel: cancelTunnelJob,
                                               onRetry: retryTunnel,
                                               onCopy: copyAddress)
-                                          : desktopWorkspace()))),
+                                          : workspace == 3
+                                              ? FirewallBlocksPanel(
+                                                  bridge: bridge,
+                                                  devices: devices,
+                                                  onOpenAccessControl: () =>
+                                                      openSettingsDialog(
+                                                          initialSection: 3))
+                                              : desktopWorkspace()))),
                     ]);
                   }
                 if (accountReset != null) {

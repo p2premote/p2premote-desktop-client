@@ -1504,6 +1504,40 @@ async fn handle_web_command(
         "get_service_access_policy" => {
             command_data(dispatch_web_data(Data::GetServiceAccessPolicy, state).await?)
         }
+        "get_firewall_blocks" => {
+            command_data(dispatch_web_data(Data::GetFirewallBlocks, state).await?)
+        }
+        "clear_firewall_blocks" => {
+            command_data(dispatch_web_data(Data::ClearFirewallBlocks, state).await?)
+        }
+        "allow_firewall_block" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct AllowBlockArgs {
+                scope: String,
+                #[serde(default)]
+                dst_ip: String,
+                protocol: String,
+                #[serde(default)]
+                port: u16,
+                #[serde(default)]
+                allow_any_expansion: bool,
+            }
+            let args: AllowBlockArgs = command_args(args)?;
+            command_data(
+                dispatch_web_data(
+                    Data::AllowFirewallBlock {
+                        scope: args.scope,
+                        dst_ip: args.dst_ip,
+                        protocol: args.protocol,
+                        port: args.port,
+                        allow_any_expansion: args.allow_any_expansion,
+                    },
+                    state,
+                )
+                .await?,
+            )
+        }
         "save_service_access_policy" => {
             let args: ServiceAccessArgs = command_args(args)?;
             command_data(
@@ -1742,6 +1776,9 @@ fn flutter_web_command_allowed(data: &Data) -> bool {
             | Data::GetWgvpnLanAccessConfig
             | Data::GetServiceAccessPolicy
             | Data::SaveServiceAccessPolicy { .. }
+            | Data::GetFirewallBlocks
+            | Data::ClearFirewallBlocks
+            | Data::AllowFirewallBlock { .. }
             | Data::GetPublishedServices
             | Data::SavePublishedServices { .. }
             | Data::GetConnectionPreferences

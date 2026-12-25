@@ -375,6 +375,21 @@ pub enum Data {
     SaveServiceAccessPolicy {
         policy: crate::service_access::ServiceAccessPolicy,
     },
+    /// 读取后台 service 内存中的防火墙拦截记录快照（最近 7 天，最多 512 条）。
+    GetFirewallBlocks,
+    /// 清空后台 service 内存中的防火墙拦截记录（不影响放行规则）。
+    ClearFirewallBlocks,
+    /// 原子放行某条被拦截的流量（最小权限并入访问控制规则）。
+    AllowFirewallBlock {
+        scope: String,
+        #[serde(default)]
+        dst_ip: String,
+        protocol: String,
+        #[serde(default)]
+        port: u16,
+        #[serde(default)]
+        allow_any_expansion: bool,
+    },
     /// 读取本机快捷服务目录及关联的入站/LAN 策略快照。
     GetPublishedServices,
     /// 保存本机快捷服务目录，可选执行已确认的入站规则或 LAN 网段联动。

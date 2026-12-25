@@ -725,6 +725,14 @@ mod linux {
     }
 
     pub(super) fn rules(policy: &ServiceAccessPolicy, ipv6: bool) -> String {
+        rules_with_nflog(policy, ipv6, false)
+    }
+
+    pub(super) fn rules_with_nflog(
+        policy: &ServiceAccessPolicy,
+        ipv6: bool,
+        with_nflog: bool,
+    ) -> String {
         let mut out = format!("*filter\n:{CHAIN} - [0:0]\n-F {CHAIN}\n");
         if let Some(ref unified_rules) = policy.rules {
             let local_rules: Vec<&AccessRule> = unified_rules
@@ -752,6 +760,11 @@ mod linux {
                 for rule in local_rules {
                     emit_rule(&mut out, CHAIN, None, rule, ipv6);
                 }
+                if with_nflog && !ipv6 {
+                    out.push_str(&format!(
+                        "-A {CHAIN} -m limit --limit 10/sec --limit-burst 20 -j NFLOG --nflog-group 100 --nflog-prefix p2p-local\n"
+                    ));
+                }
                 out.push_str(&format!("-A {CHAIN} -j DROP\n"));
             }
 
@@ -761,12 +774,20 @@ mod linux {
                 out.push_str(&format!(
                     "-A {FORWARD_CHAIN} -m conntrack --ctstate ESTABLISHED,RELATED --ctdir REPLY -j RETURN\n"
                 ));
+                let declared_cidrs = policy.derived_lan_cidrs();
                 for rule in unified_rules {
                     if rule.target == "any" {
-                        emit_rule(&mut out, FORWARD_CHAIN, None, rule, false);
+                        for cidr in &declared_cidrs {
+                            emit_rule(&mut out, FORWARD_CHAIN, Some(cidr), rule, false);
+                        }
                     } else if rule.target != "local" {
                         emit_rule(&mut out, FORWARD_CHAIN, Some(&rule.target), rule, false);
                     }
+                }
+                if with_nflog {
+                    out.push_str(&format!(
+                        "-A {FORWARD_CHAIN} -m limit --limit 10/sec --limit-burst 20 -j NFLOG --nflog-group 101 --nflog-prefix p2p-fwd\n"
+                    ));
                 }
                 out.push_str(&format!("-A {FORWARD_CHAIN} -j DROP\n"));
             }
@@ -826,6 +847,10 @@ mod linux {
 
     #[cfg(target_os = "linux")]
     pub(super) fn apply(policy: &ServiceAccessPolicy) -> Result<()> {
+        crate::firewall_blocks::start_linux_nflog_listener_once();
+        crate::firewall_blocks::initialize_linux_drop_baseline_once();
+        let (pre_local, pre_fwd) = crate::firewall_blocks::read_linux_chain_drop_counters();
+
         let has_unified = policy.rules.is_some();
         let local_all = match policy.rules.as_ref() {
             Some(rules) => rules
@@ -887,12 +912,34 @@ mod linux {
                 }
             }
             // Populate before attaching; --noflush preserves other firewall rules.
-            if !run(
-                restore,
-                &["--noflush", "-w", "5"],
-                Some(&rules(policy, ipv6)),
-            )? {
+            let try_nflog = !ipv6 && has_unified && !crate::firewall_blocks::is_linux_nflog_degraded();
+            let applied = if try_nflog {
+                if run(
+                    restore,
+                    &["--noflush", "-w", "5"],
+                    Some(&rules_with_nflog(policy, ipv6, true)),
+                )? {
+                    true
+                } else {
+                    crate::firewall_blocks::set_linux_nflog_degraded(true);
+                    run(
+                        restore,
+                        &["--noflush", "-w", "5"],
+                        Some(&rules_with_nflog(policy, ipv6, false)),
+                    )?
+                }
+            } else {
+                run(
+                    restore,
+                    &["--noflush", "-w", "5"],
+                    Some(&rules_with_nflog(policy, ipv6, false)),
+                )?
+            };
+            if !applied {
                 return Err(anyhow!("Cannot apply service firewall rules: {restore}"));
+            }
+            if !ipv6 {
+                crate::firewall_blocks::accumulate_linux_flushed_drops(pre_local, pre_fwd);
             }
             ensure_hook(tool, "INPUT", CHAIN)?;
             if !ipv6 && has_unified {
@@ -1237,7 +1284,12 @@ mod tests {
         assert!(!bastion.allows_service(false, &[], "virtual_ip", "", "tcp", 3389));
         assert!(bastion.allows_service(false, &[], "lan_host", "192.168.1.50", "tcp", 5000));
         let v4 = linux::rules(&bastion, false);
-        let (input_section, _) = v4.split_once(":P2PREMOTE_FORWARD_SERVICES").unwrap();
+        let (input_section, forward_section) =
+            v4.split_once(":P2PREMOTE_FORWARD_SERVICES").unwrap();
         assert!(input_section.contains("-A P2PREMOTE_SERVICES -j DROP"));
+        // Forwarding "any" must expand per declared CIDR with explicit -d, never bare RETURN.
+        assert!(forward_section
+            .contains("-A P2PREMOTE_FORWARD_SERVICES -d 192.168.1.0/24 -j RETURN"));
+        assert!(!forward_section.contains("-A P2PREMOTE_FORWARD_SERVICES -j RETURN"));
     }
 }

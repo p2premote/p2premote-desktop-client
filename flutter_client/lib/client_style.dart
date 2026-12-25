@@ -676,8 +676,8 @@ class _WorkspaceNavigationState extends State<WorkspaceNavigation> {
 
   @override
   Widget build(BuildContext context) {
-    final labels = ['我的设备', '远程协助', '隧道状态'];
-    final icons = ['Monitor', 'Connection', 'TunnelStatus'];
+    final labels = ['我的设备', '远程协助', '隧道状态', '防火墙'];
+    final icons = ['Monitor', 'Connection', 'TunnelStatus', ''];
     final theme = Theme.of(context);
     final labelColor = theme.brightness == Brightness.light
         ? theme.colorScheme.onSurface
@@ -741,12 +741,20 @@ class _WorkspaceNavigationState extends State<WorkspaceNavigation> {
                                               borderRadius:
                                                   BorderRadius.circular(3))),
                                       const SizedBox(width: 11),
-                                      SourceIcon(icons[index],
-                                          size: 20,
-                                          color: widget.selected == index
-                                              ? theme.colorScheme.primary
-                                              : theme.colorScheme
-                                                  .onSurfaceVariant),
+                                      if (icons[index].isEmpty)
+                                        Icon(Icons.shield_outlined,
+                                            size: 20,
+                                            color: widget.selected == index
+                                                ? theme.colorScheme.primary
+                                                : theme.colorScheme
+                                                    .onSurfaceVariant)
+                                      else
+                                        SourceIcon(icons[index],
+                                            size: 20,
+                                            color: widget.selected == index
+                                                ? theme.colorScheme.primary
+                                                : theme.colorScheme
+                                                    .onSurfaceVariant),
                                       AnimatedContainer(
                                           width: collapsed ? 0 : 12,
                                           duration: clientMotionDuration(
