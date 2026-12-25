@@ -166,6 +166,78 @@ mod handshake_tests {
         ));
         assert!(!control_secret_matches("short", "0123456789abcdef"));
     }
+
+    /// PR 护栏 #2（IPC 侧）：校验成功与失败响应序列化稳定输出 `code` 与可读 `message`。
+    #[test]
+    fn pr_guardrail_2_ipc_response_serialization_emits_structured_code_and_message() {
+        let ok_resp = super::response_from_result(Ok(42), |n| serde_json::json!({ "value": n }));
+        let ok_json = serde_json::to_value(&ok_resp).unwrap();
+        assert_eq!(ok_json["t"], serde_json::json!("CommandResponse"));
+        assert_eq!(ok_json["c"]["ok"], serde_json::json!(true));
+        assert_eq!(ok_json["c"]["message"], serde_json::json!("ok"));
+        assert!(ok_json["c"].get("error").is_none());
+        assert_eq!(ok_json["c"]["data"]["value"], serde_json::json!(42));
+
+        let scope_err: anyhow::Error = crate::service_access::AccessControlError::new(
+            crate::service_access::ERR_CODE_SCOPE_EXPANDED_BY_ANY,
+            "SCOPE_EXPANDED_BY_ANY: adding 192.168.2.50/32 expands unconfirmed forwarding Any rules",
+        )
+        .with_details(serde_json::json!({
+            "target": "192.168.2.50/32",
+            "inherited_any_rules": [{
+                "target": "any",
+                "protocol": "tcp",
+                "port_any": false,
+                "ports": [{"start": 22, "end": 22}],
+            }],
+        }))
+        .into();
+        let fail_resp = super::response_from_result::<()>(Err(scope_err), |_| serde_json::Value::Null);
+        let fail_json = serde_json::to_value(&fail_resp).unwrap();
+        assert_eq!(fail_json["t"], serde_json::json!("CommandResponse"));
+        assert_eq!(fail_json["c"]["ok"], serde_json::json!(false));
+        assert_eq!(
+            fail_json["c"]["error"]["code"],
+            serde_json::json!("SCOPE_EXPANDED_BY_ANY")
+        );
+        assert_eq!(fail_json["c"]["error"]["retryable"], serde_json::json!(false));
+        assert!(fail_json["c"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("192.168.2.50/32"));
+        assert_eq!(
+            fail_json["c"]["data"]["target"],
+            serde_json::json!("192.168.2.50/32")
+        );
+
+        let generic_resp =
+            super::response_from_result::<()>(Err(anyhow::anyhow!("unexpected failure")), |_| {
+                serde_json::Value::Null
+            });
+        let generic_json = serde_json::to_value(&generic_resp).unwrap();
+        assert_eq!(generic_json["c"]["ok"], serde_json::json!(false));
+        assert_eq!(
+            generic_json["c"]["error"]["code"],
+            serde_json::json!("COMMAND_FAILED")
+        );
+        assert_eq!(
+            generic_json["c"]["message"],
+            serde_json::json!("unexpected failure")
+        );
+    }
+}
+
+fn command_error_from_message(message: &str) -> crate::control::CommandError {
+    crate::control::CommandError::from_legacy_message(message)
+        .unwrap_or_else(|| crate::control::CommandError::new("COMMAND_FAILED", false))
+}
+
+fn command_error_from_anyhow(error: &anyhow::Error) -> crate::control::CommandError {
+    if let Some(err) = crate::service_access::access_control_error_of(error) {
+        return crate::control::CommandError::new(err.code, err.retryable);
+    }
+    crate::control::CommandError::from_error(error)
+        .unwrap_or_else(|| crate::control::CommandError::new("COMMAND_FAILED", false))
 }
 
 pub(super) fn cmd_response(ok: bool, message: &str, status: Option<RuntimeStatus>) -> Data {
@@ -175,7 +247,7 @@ pub(super) fn cmd_response(ok: bool, message: &str, status: Option<RuntimeStatus
         error: if ok {
             None
         } else {
-            crate::control::CommandError::from_legacy_message(message)
+            Some(command_error_from_message(message))
         },
         status,
         data: None,
@@ -195,7 +267,7 @@ pub(super) fn cmd_response_with_data(
         error: if ok {
             None
         } else {
-            crate::control::CommandError::from_legacy_message(message)
+            Some(command_error_from_message(message))
         },
         status,
         data: Some(data),
@@ -271,20 +343,24 @@ pub(super) fn normalize_ipv4_cidr_for_config(cidr: &str) -> std::result::Result<
 }
 
 /// 把 anyhow::Result 统一包装成 cmd_response。
-/// Ok(()) → 成功响应；Err → 失败响应。
+/// Ok(()) → 成功响应；Err → 失败响应（稳定输出结构化 error.code 与可读 message）。
 pub(super) fn response_from_result<T>(
     result: Result<T>,
     ok_data: impl FnOnce(T) -> serde_json::Value,
 ) -> Data {
     match result {
         Ok(v) => cmd_response_with_data(true, "ok", None, ok_data(v)),
-        Err(e) => Data::CommandResponse {
-            ok: false,
-            message: e.to_string(),
-            error: crate::control::CommandError::from_error(&e),
-            status: None,
-            data: None,
-        },
+        Err(e) => {
+            let details = crate::service_access::access_control_error_of(&e)
+                .and_then(|err| err.details.clone());
+            Data::CommandResponse {
+                ok: false,
+                message: e.to_string(),
+                error: Some(command_error_from_anyhow(&e)),
+                status: None,
+                data: details,
+            }
+        }
     }
 }
 
@@ -1201,14 +1277,15 @@ pub(super) async fn handle_data(
         } => {
             let (peer_map, peer_routes) = build_firewall_context();
             let result = tokio::task::spawn_blocking(move || {
-                crate::firewall_blocks::allow_blocked_item(
+                crate::firewall_blocks::allow_blocked_item_with_snapshot(
                     &scope,
                     &dst_ip,
                     &protocol,
                     port,
                     &expected_any_rules,
-                )?;
-                crate::firewall_blocks::snapshot(&peer_map, &peer_routes)
+                    &peer_map,
+                    &peer_routes,
+                )
             })
             .await;
             Some(match result {
@@ -1244,7 +1321,9 @@ pub(super) async fn handle_data(
                     });
                     cmd_response_with_data(true, "ok", None, value)
                 }
-                Ok(Err(error)) => cmd_response(false, &error.to_string(), None),
+                Ok(Err(error)) => {
+                    response_from_result::<()>(Err(error), |_| serde_json::Value::Null)
+                }
                 Err(error) => cmd_response(false, &error.to_string(), None),
             };
             Some(resp)
@@ -1287,38 +1366,22 @@ pub(super) async fn handle_data(
             let result = tokio::task::spawn_blocking(move || {
                 crate::service_access::update_with_settings(
                     |current| {
-                        let mut rules: Vec<crate::service_access::AccessRule> = current
-                            .rules
-                            .clone()
-                            .unwrap_or_default()
-                            .into_iter()
-                            .filter(|r| r.target == "local")
-                            .collect();
-                        for cidr in &target_cidrs_for_task {
-                            rules.push(crate::service_access::AccessRule {
-                                target: cidr.clone(),
-                                protocol: crate::service_access::AccessProtocol::Any,
-                                port_any: true,
-                                ports: Vec::new(),
-                            });
-                        }
-                        Ok(Some(
-                            crate::service_access::ServiceAccessPolicy {
-                                rules: Some(rules),
-                                ..Default::default()
-                            }
-                            .normalized()?,
-                        ))
+                        crate::service_access::compute_legacy_lan_access_policy(
+                            current,
+                            enabled,
+                            &target_cidrs_for_task,
+                        )
                     },
                     |_| Ok(()),
                 )
             })
             .await;
             Some(match result {
-                Ok(res) => response_from_result(res, |_| {
+                Ok(res) => response_from_result(res, |policy| {
+                    let effective_cidrs = policy.derived_lan_cidrs();
                     serde_json::json!({
-                        "enabled": !target_cidrs.is_empty(),
-                        "cidrs": target_cidrs,
+                        "enabled": !effective_cidrs.is_empty(),
+                        "cidrs": effective_cidrs,
                     })
                 }),
                 Err(error) => cmd_response(false, &error.to_string(), None),
@@ -1472,16 +1535,7 @@ pub(super) async fn handle_data(
             if let Err(error) = crate::config::clear_persisted_credentials() {
                 return Some(cmd_response(false, &error.to_string(), None));
             }
-            {
-                let mut state = shared.lock();
-                state.current_user_id = None;
-                state.login_session_enabled = false;
-                state.reconnect_requested = true;
-                state.device_registration_abandoned = false;
-                state.auto_keep_settings.clear();
-                state.auto_keep_retries.clear();
-                state.status.auto_keep_statuses.clear();
-            }
+            reset_session_memory_state(shared, true);
             update_status(shared, |s| {
                 s.logged_in = false;
                 s.last_error = None;

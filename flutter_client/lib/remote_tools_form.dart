@@ -60,6 +60,51 @@ bool externalToolMatchesDevice(
   return true;
 }
 
+/// 判断异常是否属于测试 mock 或未实现该命令的场景（区别于真实配置解析/IO 错误）。
+bool isUnsupportedBridgeCommandError(Object failure, String command) {
+  if (failure is UnimplementedError ||
+      failure is UnsupportedError ||
+      failure is MissingPluginException) {
+    return true;
+  }
+  if (failure is StateError) {
+    final msg = failure.message;
+    return msg == command ||
+        msg.contains('Unexpected one-shot request: $command');
+  }
+  return false;
+}
+
+/// 读取或显式同步外置工具配置：
+/// - `syncManaged == false` 时仅调用只读 `GetExternalTools`，不触发写盘；
+/// - `syncManaged == true` 时调用 `SyncExternalTools` 同步托管项，若测试 mock 未实现该命令则回退到只读 `GetExternalTools`。
+Future<Map<String, dynamic>?> fetchExternalTools(
+  ClientBridge bridge, {
+  bool syncManaged = false,
+  String? rustdeskPath,
+}) async {
+  if (syncManaged) {
+    try {
+      final raw = await bridge.value('SyncExternalTools', {
+        if (rustdeskPath != null && rustdeskPath.isNotEmpty)
+          'rustdesk_tiny_path': rustdeskPath,
+      });
+      if (raw is Map && raw.containsKey('tools')) {
+        return Map<String, dynamic>.from(raw);
+      }
+    } catch (failure) {
+      if (!isUnsupportedBridgeCommandError(failure, 'SyncExternalTools')) {
+        rethrow;
+      }
+    }
+  }
+  final raw = await bridge.value('GetExternalTools');
+  if (raw is Map && raw.containsKey('tools')) {
+    return Map<String, dynamic>.from(raw);
+  }
+  return null;
+}
+
 /// 设置页「远程控制工具」分区：
 /// 1) 托管内置 RustDeskTiny 组件的按需下载、安装、升级与卸载；
 /// 2) 管理 `external_tools.json` 中的全部外置工具（RustDeskTiny 安装后自动落入此表）。
@@ -83,7 +128,9 @@ class _RemoteToolsFormState extends State<RemoteToolsForm> {
   String configPath = '';
   bool loading = true;
   String? error;
+  String? componentError;
   Timer? pollTimer;
+  bool _pollingComponent = false;
 
   bool get _isDesktopNative =>
       !ClientPlatform.isBrowserWeb &&
@@ -107,8 +154,58 @@ class _RemoteToolsFormState extends State<RemoteToolsForm> {
 
   @override
   void dispose() {
-    pollTimer?.cancel();
+    _stopPolling();
     super.dispose();
+  }
+
+  void _stopPolling() {
+    pollTimer?.cancel();
+    pollTimer = null;
+  }
+
+  Future<void> _refreshTools({
+    bool syncManaged = false,
+    String? rustdeskPath,
+  }) async {
+    if (!_isDesktopNative) return;
+    try {
+      final rawTools = await fetchExternalTools(
+        widget.bridge,
+        syncManaged: syncManaged,
+        rustdeskPath: rustdeskPath,
+      );
+      if (!mounted) return;
+      if (rawTools != null) {
+        final loadedPath = rawTools['config_path']?.toString() ?? configPath;
+        final loadedTools = (rawTools['tools'] as List? ?? [])
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+        setState(() {
+          tools = loadedTools;
+          configPath = loadedPath;
+          error = null;
+        });
+      }
+    } catch (failure) {
+      if (!mounted) return;
+      setState(() => error = failure.toString());
+    }
+  }
+
+  Future<void> _handleComponentSettled(
+    Map<String, dynamic> next, {
+    required String prevState,
+  }) async {
+    final state = next['state']?.toString() ?? '';
+    final installedNow = next['installed'] == true || state == 'installed';
+    final uninstalledNow = prevState == 'uninstalling' && !installedNow;
+    if (!installedNow && !uninstalledNow) return;
+    await _refreshTools(
+      syncManaged: true,
+      rustdeskPath: installedNow ? next['executable_path']?.toString() : null,
+    );
+    widget.onChanged?.call();
   }
 
   Future<void> load({bool silent = false}) async {
@@ -116,85 +213,122 @@ class _RemoteToolsFormState extends State<RemoteToolsForm> {
       setState(() {
         loading = true;
         error = null;
+        componentError = null;
       });
     }
+    Map<String, dynamic>? comp;
+    String? nextCompError;
     try {
-      Map<String, dynamic>? comp;
-      try {
-        final raw = await widget.bridge.value('GetDesktopComponentStatus');
-        if (raw is Map) {
-          comp = Map<String, dynamic>.from(raw);
-        }
-      } catch (_) {}
+      final raw = await widget.bridge.value('GetDesktopComponentStatus');
+      if (raw is Map) {
+        comp = Map<String, dynamic>.from(raw);
+      }
+    } catch (failure) {
+      nextCompError = failure.toString();
+    }
 
-      List<Map<String, dynamic>> loadedTools = [];
-      String loadedPath = configPath;
-      if (_isDesktopNative) {
-        final rawTools = await widget.bridge.value('GetExternalTools', {
-          if (comp?['executable_path'] != null)
-            'rustdesk_tiny_path': comp!['executable_path'],
-        });
-        if (rawTools is Map) {
-          loadedPath = rawTools['config_path']?.toString() ?? '';
+    List<Map<String, dynamic>>? loadedTools;
+    String loadedPath = configPath;
+    String? nextToolsError;
+    if (_isDesktopNative) {
+      try {
+        final rawTools = await fetchExternalTools(widget.bridge);
+        if (rawTools != null) {
+          loadedPath = rawTools['config_path']?.toString() ?? loadedPath;
           loadedTools = (rawTools['tools'] as List? ?? [])
               .whereType<Map>()
               .map((e) => Map<String, dynamic>.from(e))
               .toList();
         }
+      } catch (failure) {
+        nextToolsError = failure.toString();
       }
+    }
 
-      if (!mounted) return;
-      final wasBusy = _componentBusy;
-      setState(() {
+    if (!mounted) return;
+    setState(() {
+      if (comp != null) {
         component = comp;
+      }
+      componentError = nextCompError;
+      if (loadedTools != null) {
         tools = loadedTools;
         configPath = loadedPath;
-        loading = false;
-      });
-      _syncPolling();
-      if (wasBusy && !_componentBusy) {
-        widget.onChanged?.call();
+      }
+      error = nextToolsError;
+      loading = false;
+    });
+    _syncPolling();
+  }
+
+  Future<void> _pollComponentStatus() async {
+    if (_pollingComponent || !mounted) return;
+    _pollingComponent = true;
+    try {
+      final raw = await widget.bridge.value('GetDesktopComponentStatus');
+      if (!mounted) return;
+      if (raw is Map) {
+        final next = Map<String, dynamic>.from(raw);
+        final prevState = component?['state']?.toString() ?? '';
+        final wasBusy = _componentBusy;
+        setState(() {
+          component = next;
+          componentError = null;
+        });
+        _syncPolling();
+        if (wasBusy && !_componentBusy) {
+          await _handleComponentSettled(next, prevState: prevState);
+        }
       }
     } catch (failure) {
-      if (!mounted) return;
-      setState(() {
-        error = failure.toString();
-        loading = false;
-      });
+      // 轮询期间读取组件异常时保留最后一次成功状态与轮询，仅展示错误提示。
+      if (mounted) {
+        setState(() => componentError = failure.toString());
+      }
+    } finally {
+      _pollingComponent = false;
     }
   }
 
   void _syncPolling() {
     if (_componentBusy) {
+      if (!mounted) return;
       pollTimer ??= Timer.periodic(
         const Duration(milliseconds: 500),
-        (_) => load(silent: true),
+        (_) => _pollComponentStatus(),
       );
     } else {
-      pollTimer?.cancel();
-      pollTimer = null;
+      _stopPolling();
     }
   }
 
   Future<void> _installComponent() async {
-    setState(() => error = null);
+    setState(() => componentError = null);
     try {
       final raw = await widget.bridge.value('InstallDesktopComponent');
-      if (raw is Map && mounted) {
-        setState(() => component = Map<String, dynamic>.from(raw));
+      if (!mounted) return;
+      if (raw is Map && raw.containsKey('state')) {
+        final next = Map<String, dynamic>.from(raw);
+        setState(() => component = next);
         _syncPolling();
+        if (!_componentBusy &&
+            (next['installed'] == true || next['state'] == 'installed')) {
+          await _handleComponentSettled(next, prevState: 'installing');
+        }
+      } else {
+        await _pollComponentStatus();
       }
     } catch (failure) {
-      if (mounted) setState(() => error = failure.toString());
+      if (mounted) setState(() => componentError = failure.toString());
     }
   }
 
   Future<void> _cancelComponent() async {
     try {
       await widget.bridge.value('CancelDesktopComponentInstall');
-      await load(silent: true);
+      await _pollComponentStatus();
     } catch (failure) {
-      if (mounted) setState(() => error = failure.toString());
+      if (mounted) setState(() => componentError = failure.toString());
     }
   }
 
@@ -216,13 +350,26 @@ class _RemoteToolsFormState extends State<RemoteToolsForm> {
       ),
     );
     if (confirmed != true || !mounted) return;
-    setState(() => error = null);
+    setState(() => componentError = null);
     try {
-      await widget.bridge.value('UninstallDesktopComponent');
-      await load(silent: false);
-      widget.onChanged?.call();
+      final raw = await widget.bridge.value('UninstallDesktopComponent');
+      if (!mounted) return;
+      if (raw is Map && raw.containsKey('state')) {
+        final next = Map<String, dynamic>.from(raw);
+        setState(() => component = next);
+        _syncPolling();
+        if (!_componentBusy) {
+          await _handleComponentSettled(next, prevState: 'uninstalling');
+        }
+      } else {
+        await _pollComponentStatus();
+        if (mounted && !_componentBusy) {
+          await _refreshTools(syncManaged: true);
+          widget.onChanged?.call();
+        }
+      }
     } catch (failure) {
-      if (mounted) setState(() => error = failure.toString());
+      if (mounted) setState(() => componentError = failure.toString());
     }
   }
 
@@ -465,7 +612,12 @@ class _RemoteToolsFormState extends State<RemoteToolsForm> {
             const SizedBox(height: 10),
             LinearProgressIndicator(value: state == 'downloading' ? progress : null),
           ],
-          if (compError != null && compError.isNotEmpty) ...[
+          if (componentError != null && componentError!.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text(componentError!,
+                style: TextStyle(
+                    color: Theme.of(context).colorScheme.error, fontSize: 12)),
+          ] else if (compError != null && compError.isNotEmpty) ...[
             const SizedBox(height: 8),
             Text(compError,
                 style: TextStyle(
@@ -516,8 +668,20 @@ class _RemoteToolsFormState extends State<RemoteToolsForm> {
           if (error != null)
             Padding(
               padding: const EdgeInsets.only(bottom: 10),
-              child: Text(error!,
-                  style: TextStyle(color: Theme.of(context).colorScheme.error)),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: SelectableText(error!,
+                        style: TextStyle(
+                            color: Theme.of(context).colorScheme.error)),
+                  ),
+                  TextButton(
+                    onPressed: loading ? null : () => load(),
+                    child: Text(context.tr('重试')),
+                  ),
+                ],
+              ),
             ),
           _buildComponentCard(context),
           if (_isDesktopNative) ...[
@@ -551,7 +715,7 @@ class _RemoteToolsFormState extends State<RemoteToolsForm> {
               ],
             ),
             const SizedBox(height: 8),
-            if (tools.isEmpty && !loading)
+            if (tools.isEmpty && !loading && error == null)
               Container(
                 padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(
@@ -1065,8 +1229,22 @@ class _OnDemandComponentInstallDialogState
     extends State<OnDemandComponentInstallDialog> {
   Map<String, dynamic>? status;
   bool started = false;
+  bool _starting = false;
+  bool _refreshing = false;
+  bool _completing = false;
+  bool _cancelling = false;
   String? error;
   Timer? pollTimer;
+
+  bool get _isBusyState {
+    final s = status?['state']?.toString() ?? '';
+    return s == 'downloading' || s == 'verifying' || s == 'installing';
+  }
+
+  bool get _isNonCancellableStage {
+    final s = status?['state']?.toString() ?? '';
+    return s == 'verifying' || s == 'installing';
+  }
 
   @override
   void initState() {
@@ -1074,77 +1252,166 @@ class _OnDemandComponentInstallDialogState
     status = widget.initialStatus != null
         ? Map<String, dynamic>.from(widget.initialStatus!)
         : null;
+    final initialState = status?['state']?.toString() ?? '';
+    if (initialState == 'failed') {
+      error = status?['error']?.toString();
+    } else if (_isBusyState) {
+      started = true;
+      _startPolling();
+    }
     _refresh();
   }
 
   @override
   void dispose() {
-    pollTimer?.cancel();
+    _stopPolling();
     super.dispose();
   }
 
-  Future<void> _completeAndPop(Map<String, dynamic> next) async {
+  void _stopPolling() {
     pollTimer?.cancel();
-    // 安装完成后自动同步落入 external_tools.json。
+    pollTimer = null;
+  }
+
+  void _startPolling() {
+    if (!mounted || _completing) return;
+    pollTimer ??= Timer.periodic(
+      const Duration(milliseconds: 400),
+      (_) => _refresh(),
+    );
+  }
+
+  Future<void> _completeAndPop(Map<String, dynamic> next) async {
+    if (_completing) return;
+    _completing = true;
+    _stopPolling();
+    // 安装完成后显式同步落入 external_tools.json。
     try {
-      await widget.bridge.value('GetExternalTools', {
-        if (next['executable_path'] != null)
-          'rustdesk_tiny_path': next['executable_path'],
-      });
-    } catch (_) {}
+      await fetchExternalTools(
+        widget.bridge,
+        syncManaged: true,
+        rustdeskPath: next['executable_path']?.toString(),
+      );
+    } catch (_) {
+      // 同步/配置读取错误由主界面后续 loadExternalTools 明确展示，不阻断已安装组件的收尾。
+    }
     if (mounted) Navigator.pop(context, true);
   }
 
   Future<void> _refresh() async {
+    if (_refreshing || _completing || !mounted) return;
+    _refreshing = true;
     try {
       final raw = await widget.bridge.value('GetDesktopComponentStatus');
-      if (raw is Map && mounted) {
+      if (raw is Map && mounted && !_completing) {
         final next = Map<String, dynamic>.from(raw);
-        setState(() => status = next);
         final state = next['state']?.toString() ?? '';
+        final prevBusy = _isBusyState;
         if (started && next['installed'] == true && state == 'installed') {
+          setState(() {
+            status = next;
+            error = null;
+          });
           await _completeAndPop(next);
-        } else if (state == 'failed') {
-          pollTimer?.cancel();
-          setState(() => error = next['error']?.toString());
+          return;
+        }
+        if (state == 'failed') {
+          _stopPolling();
+          final msg = next['error']?.toString().trim();
+          setState(() {
+            status = next;
+            error = (msg != null && msg.isNotEmpty)
+                ? msg
+                : context.tr('操作失败，请稍后重试');
+          });
+          return;
+        }
+        setState(() {
+          status = next;
+          error = null;
+          if (state == 'downloading' ||
+              state == 'verifying' ||
+              state == 'installing') {
+            started = true;
+          }
+        });
+        if (state == 'downloading' ||
+            state == 'verifying' ||
+            state == 'installing') {
+          _startPolling();
+        } else if (prevBusy) {
+          _stopPolling();
         }
       }
     } catch (failure) {
+      // 轮询期间读取状态异常时保留上次忙态和轮询，仅展示错误提示。
       if (mounted) setState(() => error = failure.toString());
+    } finally {
+      _refreshing = false;
     }
   }
 
   Future<void> _startDownload() async {
+    if (_starting || _completing) return;
+    _stopPolling();
     setState(() {
+      _starting = true;
       started = true;
       error = null;
     });
     try {
       final raw = await widget.bridge.value('InstallDesktopComponent');
-      if (raw is Map && mounted) {
+      if (!mounted) return;
+      if (raw is Map) {
         final next = Map<String, dynamic>.from(raw);
+        final state = next['state']?.toString() ?? '';
         setState(() => status = next);
-        if (next['installed'] == true && next['state'] == 'installed') {
+        if (next['installed'] == true && state == 'installed') {
           await _completeAndPop(next);
           return;
         }
+        if (state == 'failed') {
+          _stopPolling();
+          final msg = next['error']?.toString().trim();
+          setState(() => error = (msg != null && msg.isNotEmpty)
+              ? msg
+              : context.tr('操作失败，请稍后重试'));
+          return;
+        }
       }
-      pollTimer ??= Timer.periodic(
-        const Duration(milliseconds: 400),
-        (_) => _refresh(),
-      );
+      if (!mounted) return;
+      _startPolling();
     } catch (failure) {
+      _stopPolling();
       if (mounted) setState(() => error = failure.toString());
+    } finally {
+      if (mounted) setState(() => _starting = false);
     }
   }
 
   Future<void> _cancel() async {
+    if (_cancelling || _completing || _isNonCancellableStage) return;
     final state = status?['state']?.toString() ?? '';
     if (state == 'downloading') {
+      setState(() => _cancelling = true);
       try {
         await widget.bridge.value('CancelDesktopComponentInstall');
-      } catch (_) {}
+      } catch (failure) {
+        if (!isUnsupportedBridgeCommandError(
+            failure, 'CancelDesktopComponentInstall')) {
+          if (mounted) {
+            setState(() {
+              _cancelling = false;
+              error = failure.toString();
+            });
+          }
+          await _refresh();
+          return;
+        }
+      }
+      if (mounted) setState(() => _cancelling = false);
     }
+    _stopPolling();
     if (mounted) Navigator.pop(context, false);
   }
 
@@ -1161,60 +1428,66 @@ class _OnDemandComponentInstallDialogState
     final busy = state == 'downloading' ||
         state == 'verifying' ||
         state == 'installing';
+    final nonCancellable = state == 'verifying' || state == 'installing';
 
-    return AlertDialog(
-      title: Text(context.tr('下载远程桌面组件')),
-      content: SizedBox(
-        width: 440,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              !supported
-                  ? (status?['unsupported_reason']?.toString() ??
-                      context.tr('当前平台暂不支持自动下载 RustDeskTiny'))
-                  : context
-                      .tr('本机尚未安装 p2pRemote 远程桌面组件（RustDeskTiny，约 {size}）。下载校验并安装后会自动加入外置工具列表并继续连接。')
-                      .replaceAll('{size}', formatComponentBytes(sizeBytes)),
-            ),
-            if (busy) ...[
-              const SizedBox(height: 16),
-              LinearProgressIndicator(
-                  value: state == 'downloading' ? progress : null),
-              const SizedBox(height: 8),
+    return PopScope(
+      canPop: !nonCancellable,
+      child: AlertDialog(
+        title: Text(context.tr('下载远程桌面组件')),
+        content: SizedBox(
+          width: 440,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
               Text(
-                state == 'downloading'
-                    ? context
-                        .tr('正在下载：{downloaded} / {total}')
-                        .replaceAll(
-                            '{downloaded}', formatComponentBytes(downloaded))
-                        .replaceAll('{total}', formatComponentBytes(total))
-                    : state == 'verifying'
-                        ? context.tr('正在校验 SHA-256 完整性…')
-                        : context.tr('正在静默安装并注册服务…'),
-                style: Theme.of(context).textTheme.bodySmall,
+                !supported
+                    ? (status?['unsupported_reason']?.toString() ??
+                        context.tr('当前平台暂不支持自动下载 RustDeskTiny'))
+                    : context
+                        .tr('本机尚未安装 p2pRemote 远程桌面组件（RustDeskTiny，约 {size}）。下载校验并安装后会自动加入外置工具列表并继续连接。')
+                        .replaceAll('{size}', formatComponentBytes(sizeBytes)),
               ),
+              if (busy) ...[
+                const SizedBox(height: 16),
+                LinearProgressIndicator(
+                    value: state == 'downloading' ? progress : null),
+                const SizedBox(height: 8),
+                Text(
+                  state == 'downloading'
+                      ? context
+                          .tr('正在下载：{downloaded} / {total}')
+                          .replaceAll('{downloaded}',
+                              formatComponentBytes(downloaded))
+                          .replaceAll('{total}', formatComponentBytes(total))
+                      : state == 'verifying'
+                          ? context.tr('正在校验 SHA-256 完整性…')
+                          : context.tr('正在静默安装并注册服务…'),
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
+              if (error != null && error!.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Text(error!,
+                    style:
+                        TextStyle(color: Theme.of(context).colorScheme.error)),
+              ],
             ],
-            if (error != null && error!.isNotEmpty) ...[
-              const SizedBox(height: 12),
-              Text(error!,
-                  style: TextStyle(color: Theme.of(context).colorScheme.error)),
-            ],
-          ],
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: state == 'installing' ? null : _cancel,
-          child: Text(context.tr(busy ? '取消下载' : '取消')),
-        ),
-        if (supported && !busy)
-          FilledButton(
-            onPressed: _startDownload,
-            child: Text(context.tr(error != null ? '重试下载' : '下载并启动')),
           ),
-      ],
+        ),
+        actions: [
+          if (!nonCancellable)
+            TextButton(
+              onPressed: _cancelling ? null : _cancel,
+              child: Text(context.tr(state == 'downloading' ? '取消下载' : '取消')),
+            ),
+          if (supported && !busy)
+            FilledButton(
+              onPressed: _starting ? null : _startDownload,
+              child: Text(context.tr(error != null ? '重试下载' : '下载并启动')),
+            ),
+        ],
+      ),
     );
   }
 }

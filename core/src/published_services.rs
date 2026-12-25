@@ -56,7 +56,11 @@ pub enum RuleAdjustment {
         from_deny: bool,
     },
     /// 开启 LAN 网段访问，若现有网段未覆盖该主机则追加 `<lan_ip>/32`。
-    ExposeLanHost { lan_ip: String },
+    ExposeLanHost {
+        lan_ip: String,
+        #[serde(default)]
+        expected_any_rules: Vec<AccessRule>,
+    },
     /// 统一最小权限放行：本机或转发目标按精确协议和端口并入统一访问控制规则。
     AllowService {
         target_type: String,
@@ -64,7 +68,25 @@ pub enum RuleAdjustment {
         lan_ip: String,
         transport: String,
         port: u16,
+        #[serde(default)]
+        expected_any_rules: Vec<AccessRule>,
     },
+}
+
+/// 快捷服务目录联动的结构化预览数据（不含硬编码语言文案，便于前端双语渲染）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServiceLinkagePreview {
+    pub service_id: String,
+    pub target_type: String,
+    /// 规范化访问控制目标："local" 或 "<lan_ip>/32"。
+    pub target: String,
+    /// 传输层协议："tcp" 或 "udp"。
+    pub protocol: String,
+    pub port: u16,
+    pub already_allowed: bool,
+    pub route_covered: bool,
+    /// 若该服务新增转发 `/32`，将同步继承生效的转发 `any` 规则列表。
+    pub inherited_any_rules: Vec<AccessRule>,
 }
 
 fn has_control_char(s: &str) -> bool {
@@ -288,12 +310,14 @@ pub fn compute_adjusted_inbound_policy(
 }
 
 /// 统一最小权限联动：将本机或局域网转发服务的精确目标 + 协议 + 端口并入统一规则集。
+/// 若新增转发 `/32` 会因转发 `any` 规则扩大有效权限且超出 `expected_any_rules` 确认快照，返回 `SCOPE_EXPANDED_BY_ANY`。
 pub fn compute_adjusted_service_policy(
     current: &ServiceAccessPolicy,
     target_type: &str,
     lan_ip: &str,
     transport: &str,
     port: u16,
+    expected_any_rules: &[AccessRule],
 ) -> Result<Option<ServiceAccessPolicy>> {
     if port == 0 {
         return Err(anyhow!("端口必须在 1–65535 之间"));
@@ -311,7 +335,13 @@ pub fn compute_adjusted_service_policy(
                 .trim()
                 .parse::<Ipv4Addr>()
                 .map_err(|_| anyhow!("请输入合法的目标局域网 IPv4 地址"))?;
-            format!("{parsed}/32")
+            let ip_str = parsed.to_string();
+            crate::service_access::validate_forwarding_any_scope_expansion(
+                current,
+                &ip_str,
+                expected_any_rules,
+            )?;
+            format!("{ip_str}/32")
         }
         other => return Err(anyhow!("不支持的寻址方式: {other}")),
     };
@@ -337,21 +367,96 @@ pub fn compute_adjusted_service_policy(
     }
 }
 
-/// 按显式联动指令计算目标 LAN 网段配置（纯函数，便于单元测试）。
-pub fn compute_adjusted_lan_config(
-    current_cidrs: &[String],
+/// 按显式 `ExposeLanHost` 指令计算目标统一策略（复用共享 Any 范围校验，已全开放覆盖时跳过重复 `/32`）。
+pub fn compute_expose_lan_host_policy(
+    current: &ServiceAccessPolicy,
     lan_ip: &str,
-) -> Result<(bool, Vec<String>)> {
+    expected_any_rules: &[AccessRule],
+) -> Result<Option<ServiceAccessPolicy>> {
     let parsed = lan_ip
         .trim()
         .parse::<Ipv4Addr>()
         .map_err(|_| anyhow!("请输入合法的局域网 IPv4 地址"))?;
     let ip_str = parsed.to_string();
-    let mut next_cidrs = current_cidrs.to_vec();
-    if !ip_in_cidrs(&ip_str, &next_cidrs) {
-        next_cidrs.push(format!("{}/32", ip_str));
+    crate::service_access::validate_forwarding_any_scope_expansion(
+        current,
+        &ip_str,
+        expected_any_rules,
+    )?;
+
+    let rules = current.rules.as_deref().unwrap_or(&[]);
+    let already_broadly_exposed = ip_in_cidrs(&ip_str, &current.derived_lan_cidrs())
+        && rules.iter().any(|r| {
+            r.protocol == AccessProtocol::Any
+                && r.port_any
+                && (r.target == "any"
+                    || (r.target != "local" && ip_in_cidrs(&ip_str, std::slice::from_ref(&r.target))))
+        });
+    if already_broadly_exposed {
+        return Ok(None);
     }
-    Ok((true, next_cidrs))
+
+    let mut next_rules = rules.to_vec();
+    next_rules.push(AccessRule {
+        target: format!("{ip_str}/32"),
+        protocol: AccessProtocol::Any,
+        port_any: true,
+        ports: Vec::new(),
+    });
+    let next = ServiceAccessPolicy {
+        rules: Some(next_rules),
+        ..Default::default()
+    }
+    .normalized()?;
+    if &next == current {
+        Ok(None)
+    } else {
+        Ok(Some(next))
+    }
+}
+
+/// 为单条已发布服务生成结构化联动预览（含目标、传输层协议、端口及会新继承的转发 `any` 规则）。
+pub fn build_service_linkage_preview(
+    policy: &ServiceAccessPolicy,
+    service: &PublishedService,
+) -> ServiceLinkagePreview {
+    let transport = if service.protocol.eq_ignore_ascii_case("udp") {
+        "udp"
+    } else {
+        "tcp"
+    };
+    if service.target_type == "lan_host" {
+        let lan_ip = service.lan_ip.trim();
+        let target = format!("{lan_ip}/32");
+        let route_covered = ip_in_cidrs(lan_ip, &policy.derived_lan_cidrs());
+        let already_allowed =
+            policy.allows_service(false, &[], "lan_host", lan_ip, transport, service.port);
+        let inherited_any_rules =
+            crate::service_access::forwarding_inherited_any_rules(policy, lan_ip);
+        ServiceLinkagePreview {
+            service_id: service.id.clone(),
+            target_type: service.target_type.clone(),
+            target,
+            protocol: transport.to_string(),
+            port: service.port,
+            already_allowed,
+            route_covered,
+            inherited_any_rules,
+        }
+    } else {
+        let already_allowed =
+            policy.allows_service(false, &[], "virtual_ip", "", transport, service.port);
+        ServiceLinkagePreview {
+            service_id: service.id.clone(),
+            target_type: service.target_type.clone(),
+            target: "local".to_string(),
+            protocol: transport.to_string(),
+            port: service.port,
+            already_allowed,
+            route_covered: true,
+            inherited_any_rules: Vec::new(),
+        }
+    }
 }
 
 /// 读取当前本机快捷服务目录与策略快照（配置异常时显式报错，避免误当空表覆盖）。
@@ -362,13 +467,27 @@ pub fn get_state() -> Result<serde_json::Value> {
         .service_access
         .into_unified(config.wgvpn_lan_access_enabled, &config.wgvpn_lan_cidrs)?;
     let lan_cidrs = policy.derived_lan_cidrs();
+    let forwarding_any_rules: Vec<AccessRule> = policy
+        .rules
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .filter(|r| r.target == "any")
+        .cloned()
+        .collect();
+    let linkage_previews: Vec<ServiceLinkagePreview> = services
+        .iter()
+        .map(|svc| build_service_linkage_preview(&policy, svc))
+        .collect();
     Ok(serde_json::json!({
         "services": services,
         "service_access": policy,
         "lan_access": {
             "enabled": !lan_cidrs.is_empty(),
             "cidrs": lan_cidrs,
-        }
+        },
+        "forwarding_any_rules": forwarding_any_rules,
+        "linkage_previews": linkage_previews,
     }))
 }
 
@@ -399,28 +518,12 @@ pub fn save_with_adjustment(
                 },
             )?;
         }
-        RuleAdjustment::ExposeLanHost { lan_ip } => {
-            let parsed = lan_ip
-                .trim()
-                .parse::<Ipv4Addr>()
-                .map_err(|_| anyhow!("请输入合法的局域网 IPv4 地址"))?;
-            let cidr = format!("{parsed}/32");
+        RuleAdjustment::ExposeLanHost {
+            lan_ip,
+            expected_any_rules,
+        } => {
             crate::service_access::update_with_settings(
-                |current| {
-                    let mut rules = current.rules.clone().unwrap_or_default();
-                    rules.push(AccessRule {
-                        target: cidr.clone(),
-                        protocol: AccessProtocol::Any,
-                        port_any: true,
-                        ports: Vec::new(),
-                    });
-                    let next = ServiceAccessPolicy {
-                        rules: Some(rules),
-                        ..Default::default()
-                    }
-                    .normalized()?;
-                    Ok(Some(next))
-                },
+                |current| compute_expose_lan_host_policy(current, &lan_ip, &expected_any_rules),
                 |config| {
                     config.published_services = normalized.clone();
                     Ok(())
@@ -432,10 +535,18 @@ pub fn save_with_adjustment(
             lan_ip,
             transport,
             port,
+            expected_any_rules,
         } => {
             crate::service_access::update_with_settings(
                 |current| {
-                    compute_adjusted_service_policy(current, &target_type, &lan_ip, &transport, port)
+                    compute_adjusted_service_policy(
+                        current,
+                        &target_type,
+                        &lan_ip,
+                        &transport,
+                        port,
+                        &expected_any_rules,
+                    )
                 },
                 |config| {
                     config.published_services = normalized.clone();
@@ -575,16 +686,93 @@ mod tests {
 
     #[test]
     fn expose_lan_host_skips_duplicate_when_already_covered() {
-        let existing = vec!["192.168.1.0/24".to_string()];
-        let (enabled, cidrs) = compute_adjusted_lan_config(&existing, "192.168.1.10").unwrap();
-        assert!(enabled);
-        assert_eq!(cidrs, vec!["192.168.1.0/24".to_string()]);
+        let current = ServiceAccessPolicy {
+            rules: Some(vec![AccessRule {
+                target: "192.168.1.0/24".to_string(),
+                protocol: AccessProtocol::Any,
+                port_any: true,
+                ports: Vec::new(),
+            }]),
+            ..Default::default()
+        }
+        .normalized()
+        .unwrap();
 
-        let (enabled2, cidrs2) = compute_adjusted_lan_config(&existing, "192.168.2.50").unwrap();
-        assert!(enabled2);
+        // 已在 192.168.1.0/24 全开放网段内时，不应重复追加 /32。
+        assert!(compute_expose_lan_host_policy(&current, "192.168.1.10", &[])
+            .unwrap()
+            .is_none());
+
+        // 网段外主机应追加精确 /32。
+        let next = compute_expose_lan_host_policy(&current, "192.168.2.50", &[])
+            .unwrap()
+            .unwrap();
         assert_eq!(
-            cidrs2,
+            next.derived_lan_cidrs(),
             vec!["192.168.1.0/24".to_string(), "192.168.2.50/32".to_string()]
         );
+    }
+
+    #[test]
+    fn linkage_preview_reports_structured_inherited_any_rules_without_localized_text() {
+        let policy = ServiceAccessPolicy {
+            rules: Some(vec![
+                AccessRule {
+                    target: "192.168.1.0/24".into(),
+                    protocol: AccessProtocol::Tcp,
+                    port_any: false,
+                    ports: vec![PortRange {
+                        start: 443,
+                        end: 443,
+                    }],
+                },
+                AccessRule {
+                    target: "any".into(),
+                    protocol: AccessProtocol::Tcp,
+                    port_any: false,
+                    ports: vec![PortRange { start: 22, end: 22 }],
+                },
+            ]),
+            ..Default::default()
+        }
+        .normalized()
+        .unwrap();
+
+        let outside_service = PublishedService {
+            id: "svc-out".into(),
+            name: "Outside HTTPS".into(),
+            target_type: "lan_host".into(),
+            lan_ip: "192.168.2.50".into(),
+            protocol: "https".into(),
+            port: 443,
+            username: String::new(),
+            path: String::new(),
+            enabled: true,
+        };
+        let preview = build_service_linkage_preview(&policy, &outside_service);
+        assert_eq!(preview.target, "192.168.2.50/32");
+        assert_eq!(preview.protocol, "tcp");
+        assert_eq!(preview.port, 443);
+        assert!(!preview.route_covered);
+        assert!(!preview.already_allowed);
+        assert_eq!(preview.inherited_any_rules.len(), 1);
+        assert_eq!(preview.inherited_any_rules[0].target, "any");
+        assert_eq!(preview.inherited_any_rules[0].protocol, AccessProtocol::Tcp);
+        assert_eq!(
+            preview.inherited_any_rules[0].ports,
+            vec![PortRange { start: 22, end: 22 }]
+        );
+
+        // 已在 192.168.1.0/24 网段内的主机不新继承转发 Any 规则。
+        let inside_service = PublishedService {
+            id: "svc-in".into(),
+            lan_ip: "192.168.1.20".into(),
+            port: 8080,
+            ..outside_service
+        };
+        let inside_preview = build_service_linkage_preview(&policy, &inside_service);
+        assert!(inside_preview.route_covered);
+        assert!(!inside_preview.already_allowed);
+        assert!(inside_preview.inherited_any_rules.is_empty());
     }
 }

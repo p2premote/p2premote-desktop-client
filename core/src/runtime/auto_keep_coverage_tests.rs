@@ -165,3 +165,113 @@ fn jitter_and_failure_saturation_remain_bounded() {
     note_auto_keep_job_failed(&mut state, 42, 9999);
     assert_eq!(state.auto_keep_retries[&42].next_retry_at, previous);
 }
+
+#[tokio::test]
+async fn active_logout_clears_sleep_suppression_for_same_process_relogin() {
+    let mut config = config();
+    save_local_setting(&mut config, 42, true).unwrap();
+
+    let shared = Arc::new(Mutex::new(SharedRuntimeState::default()));
+    {
+        let mut state = shared.lock();
+        state.current_user_id = Some(7);
+        state.login_session_enabled = true;
+        state.device_registration_abandoned = true;
+        state.status.logged_in = true;
+        state.status.ws_connected = true;
+        state.status.device_id = Some(100);
+        state.status.last_error = Some("stale".into());
+        state.status.device_registration_error = Some("stale".into());
+        apply_local_settings(&mut state, &config);
+        state
+            .auto_keep_retries
+            .insert(42, AutoKeepRetryRuntime::default());
+    }
+
+    // 模拟系统休眠唤醒：目标 42 进入休眠抑制集合，被自动恢复过滤。
+    suppress_auto_keep_after_suspend(&shared, SUSPEND_GAP_SECS + 1);
+    {
+        let mut state = shared.lock();
+        assert!(state.auto_keep_sleep_suppressed.contains(&42));
+        assert_eq!(select_next_auto_keep_target(&mut state, now_ts()), None);
+    }
+
+    // 走真实主动登出 IPC 路径。
+    let response = super::super::handle_data(Data::Logout, &shared).await;
+    assert!(matches!(
+        response,
+        Some(Data::CommandResponse { ok: true, message, .. }) if message == "logged out"
+    ));
+
+    {
+        let state = shared.lock();
+        assert!(state.current_user_id.is_none());
+        assert!(!state.login_session_enabled);
+        assert!(state.reconnect_requested);
+        assert!(!state.device_registration_abandoned);
+        assert!(state.auto_keep_settings.is_empty());
+        assert!(state.auto_keep_retries.is_empty());
+        assert!(state.auto_keep_sleep_suppressed.is_empty());
+        assert!(state.status.auto_keep_statuses.is_empty());
+        assert!(!state.status.logged_in);
+        assert!(state.status.last_error.is_none());
+        assert!(state.status.device_registration_error.is_none());
+    }
+
+    // 同一服务进程重新登录同账号并恢复本地自动保持设置：原目标不再被 suppressed 过滤。
+    {
+        let mut state = shared.lock();
+        state.current_user_id = Some(7);
+        state.login_session_enabled = true;
+        state.status.logged_in = true;
+        state.status.ws_connected = true;
+        apply_local_settings(&mut state, &config);
+        assert!(!state.auto_keep_sleep_suppressed.contains(&42));
+        assert_eq!(select_next_auto_keep_target(&mut state, now_ts()), Some(42));
+    }
+}
+
+#[tokio::test]
+async fn invalidate_saved_session_clears_sleep_suppression_and_preserves_revocation_semantics() {
+    let mut config = config();
+    save_local_setting(&mut config, 42, true).unwrap();
+
+    let shared = Arc::new(Mutex::new(SharedRuntimeState::default()));
+    {
+        let mut state = shared.lock();
+        state.current_user_id = Some(7);
+        state.login_session_enabled = true;
+        state.reconnect_requested = true;
+        state.device_registration_abandoned = true;
+        state.status.logged_in = true;
+        state.status.ws_connected = true;
+        state.status.device_id = Some(100);
+        state.status.locale = Some("en".into());
+        apply_local_settings(&mut state, &config);
+    }
+
+    suppress_auto_keep_after_suspend(&shared, SUSPEND_GAP_SECS + 1);
+    assert!(shared.lock().auto_keep_sleep_suppressed.contains(&42));
+
+    super::super::invalidate_saved_session(&shared)
+        .await
+        .unwrap();
+
+    let state = shared.lock();
+    assert!(state.current_user_id.is_none());
+    assert!(!state.login_session_enabled);
+    assert!(!state.reconnect_requested);
+    assert!(!state.device_registration_abandoned);
+    assert!(state.auto_keep_settings.is_empty());
+    assert!(state.auto_keep_retries.is_empty());
+    assert!(state.auto_keep_sleep_suppressed.is_empty());
+    assert!(state.status.auto_keep_statuses.is_empty());
+    assert!(!state.status.logged_in);
+    assert!(!state.status.ws_connected);
+    assert!(state.status.device_id.is_none());
+    assert!(state.status.device_registration_error.is_none());
+    assert_eq!(
+        state.status.last_error,
+        Some(localized_message(Some("en"), "auth.token_expired", &[]))
+    );
+}

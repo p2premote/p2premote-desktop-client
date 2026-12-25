@@ -26,8 +26,15 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Regression configuration or credential references are invalid' }
     & python -m unittest discover -s scripts/regression -p 'test_*.py'
     if ($LASTEXITCODE -ne 0) { throw 'Regression driver unit tests failed' }
-    & cargo test -p p2premote-core -p p2premote-cli -p p2premote-notifier
+    & cargo test -p p2premote-core -p p2premote-cli -p p2premote-notifier -p p2premote-flutter
     if ($LASTEXITCODE -ne 0) { throw 'Desktop unit tests failed' }
+    Push-Location (Join-Path $root 'flutter_client')
+    try {
+        & $Flutter test
+        if ($LASTEXITCODE -ne 0) { throw 'Flutter unit tests failed' }
+    } finally {
+        Pop-Location
+    }
     $arguments = @('scripts/regression/run.py', '--output', $OutputDirectory, '--repeat', [string]$Repeat)
     if (-not $UseInstalledBuild) {
         & (Join-Path $root 'flutter_client/build-windows.ps1') -Flutter $Flutter -ReleaseTarget windows-x64 -Mode release

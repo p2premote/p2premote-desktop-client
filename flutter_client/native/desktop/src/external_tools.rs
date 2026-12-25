@@ -188,16 +188,34 @@ fn check_executable_exists(executable_path: &str) -> bool {
     false
 }
 
-/// 读取 external_tools.json，并自动把本机已安装的 RustDeskTiny 同步为 managed 条目。
+/// 从指定路径严格读取 external_tools.json：
+/// 仅在文件确实不存在（首次运行）时返回默认空配置；权限错误、路径异常或 JSON 损坏一律返回明确错误。
+fn read_config_from_path(path: &Path) -> Result<ExternalToolsConfig, String> {
+    match std::fs::read_to_string(path) {
+        Ok(raw) => serde_json::from_str::<ExternalToolsConfig>(&raw)
+            .map_err(|e| format!("解析 external_tools.json 失败（{}）：{e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(ExternalToolsConfig::default()),
+        Err(e) => Err(format!(
+            "读取外置工具配置失败（{}）：{e}",
+            path.display()
+        )),
+    }
+}
+
+/// 仅读取 external_tools.json，不执行托管项同步，也不触发任何写盘（适合高频轮询与工具启动）。
+pub fn load_config() -> Result<ExternalToolsConfig, String> {
+    let mut cfg = read_config_from_path(&config_file_path())?;
+    cfg.tools.sort_by_key(|t| t.order);
+    for tool in &mut cfg.tools {
+        tool.executable_exists = check_executable_exists(&tool.executable_path);
+    }
+    Ok(cfg)
+}
+
+/// 读取 external_tools.json，并显式把本机已安装的 RustDeskTiny 同步为 managed 条目。
 pub fn load_and_sync(explicit_rustdesk_path: Option<&str>) -> Result<ExternalToolsConfig, String> {
     let path = config_file_path();
-    let mut cfg = if path.is_file() {
-        let raw = std::fs::read_to_string(&path).map_err(|e| format!("读取外置工具配置失败：{e}"))?;
-        serde_json::from_str::<ExternalToolsConfig>(&raw)
-            .map_err(|e| format!("解析 external_tools.json 失败：{e}"))?
-    } else {
-        ExternalToolsConfig::default()
-    };
+    let mut cfg = read_config_from_path(&path)?;
 
     let detected_tiny = explicit_rustdesk_path
         .map(str::trim)
@@ -268,7 +286,7 @@ pub fn load_and_sync(explicit_rustdesk_path: Option<&str>) -> Result<ExternalToo
 
     cfg.tools.sort_by_key(|t| t.order);
     if mutated {
-        persist_config(&cfg)?;
+        persist_config_to_path(&path, &cfg)?;
     }
 
     for tool in &mut cfg.tools {
@@ -278,18 +296,14 @@ pub fn load_and_sync(explicit_rustdesk_path: Option<&str>) -> Result<ExternalToo
 }
 
 fn persist_config(cfg: &ExternalToolsConfig) -> Result<(), String> {
-    let path = config_file_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("创建配置目录失败：{e}"))?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    let content = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
-    std::fs::write(&tmp, content).map_err(|e| format!("写入临时配置失败：{e}"))?;
-    if path.exists() {
-        let _ = std::fs::remove_file(&path);
-    }
-    std::fs::rename(&tmp, &path).map_err(|e| format!("保存 external_tools.json 失败：{e}"))?;
-    Ok(())
+    persist_config_to_path(&config_file_path(), cfg)
+}
+
+/// 原子替换写入 external_tools.json（Windows 使用 MoveFileExW 覆盖写入，非 Windows 直接 rename，
+/// 绝不提前删除旧文件），确保替换失败时原配置文件完整保留。
+fn persist_config_to_path(path: &Path, cfg: &ExternalToolsConfig) -> Result<(), String> {
+    p2premote_core::config::atomic_write_json(path, cfg)
+        .map_err(|e| format!("保存 external_tools.json 失败：{e}"))
 }
 
 /// 校验并保存用户编辑的外置工具列表。
@@ -879,7 +893,7 @@ pub fn launch_tool(
     device_name: Option<&str>,
     username: Option<&str>,
 ) -> Result<serde_json::Value, String> {
-    let cfg = load_and_sync(None)?;
+    let cfg = load_config()?;
     let tool = cfg
         .tools
         .iter()
@@ -994,11 +1008,34 @@ fn spawn_detached(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::Mutex;
 
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
+    pub(crate) static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    pub(crate) struct EnvVarGuard {
+        key: &'static str,
+        prev: Option<std::ffi::OsString>,
+    }
+
+    impl EnvVarGuard {
+        pub(crate) fn set(key: &'static str, value: &Path) -> Self {
+            let prev = std::env::var_os(key);
+            std::env::set_var(key, value);
+            Self { key, prev }
+        }
+    }
+
+    impl Drop for EnvVarGuard {
+        fn drop(&mut self) {
+            if let Some(prev) = &self.prev {
+                std::env::set_var(self.key, prev);
+            } else {
+                std::env::remove_var(self.key);
+            }
+        }
+    }
 
     #[test]
     fn resolve_launch_args_substitutes_placeholders_without_shell() {
@@ -1089,6 +1126,125 @@ mod tests {
 
         // 3. 清理测试目录
         std::env::remove_var("P2PREMOTE_EXTERNAL_TOOLS_FILE");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn load_config_distinguishes_missing_corrupted_and_unreadable_paths() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let tmp = std::env::temp_dir().join(format!(
+            "p2p-ext-tools-read-err-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        // 1. 首次运行文件不存在 -> 返回默认空配置且不落盘
+        let missing = tmp.join("missing.json");
+        {
+            let _env = EnvVarGuard::set("P2PREMOTE_EXTERNAL_TOOLS_FILE", &missing);
+            let cfg = load_config().unwrap();
+            assert!(cfg.tools.is_empty());
+            assert!(!missing.exists());
+        }
+
+        // 2. 配置文件损坏 -> load_config 与 load_and_sync 均返回解析错误且不覆盖损坏文件
+        let broken = tmp.join("broken.json");
+        let broken_content = "{invalid json";
+        std::fs::write(&broken, broken_content).unwrap();
+        {
+            let _env = EnvVarGuard::set("P2PREMOTE_EXTERNAL_TOOLS_FILE", &broken);
+            let err = load_config().unwrap_err();
+            assert!(err.contains("解析 external_tools.json 失败"), "got: {err}");
+
+            let sync_err = load_and_sync(Some("C:\\fake\\rustdesk.exe")).unwrap_err();
+            assert!(
+                sync_err.contains("解析 external_tools.json 失败"),
+                "got: {sync_err}"
+            );
+            assert_eq!(std::fs::read_to_string(&broken).unwrap(), broken_content);
+        }
+
+        // 3. 路径不可作为文件读取（例如是目录）-> 返回读取错误而非静默回退为空配置
+        let dir_as_file = tmp.join("dir_as_config");
+        std::fs::create_dir_all(&dir_as_file).unwrap();
+        {
+            let _env = EnvVarGuard::set("P2PREMOTE_EXTERNAL_TOOLS_FILE", &dir_as_file);
+            let err = load_config().unwrap_err();
+            assert!(err.contains("读取外置工具配置失败"), "got: {err}");
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn persist_config_atomically_replaces_and_preserves_old_file_on_failure() {
+        let tmp = std::env::temp_dir().join(format!(
+            "p2p-ext-tools-atomic-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let cfg_path = tmp.join("external_tools.json");
+
+        let v1 = ExternalToolsConfig {
+            version: 1,
+            tools: vec![ExternalTool {
+                id: "tool-v1".to_string(),
+                name: "Old Tool".to_string(),
+                executable_path: "vncviewer".to_string(),
+                ..Default::default()
+            }],
+        };
+        let v2 = ExternalToolsConfig {
+            version: 1,
+            tools: vec![ExternalTool {
+                id: "tool-v2".to_string(),
+                name: "New Tool".to_string(),
+                executable_path: "mstsc.exe".to_string(),
+                ..Default::default()
+            }],
+        };
+
+        // 初始写入 + 正常覆盖替换
+        persist_config_to_path(&cfg_path, &v1).unwrap();
+        assert_eq!(read_config_from_path(&cfg_path).unwrap().tools[0].id, "tool-v1");
+
+        // 替换失败时，原配置文件必须完整保留
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let locked = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(&cfg_path)
+                .unwrap();
+            let err = persist_config_to_path(&cfg_path, &v2).unwrap_err();
+            assert!(err.contains("保存 external_tools.json 失败"), "got: {err}");
+            drop(locked);
+            let preserved = read_config_from_path(&cfg_path).unwrap();
+            assert_eq!(preserved.tools.len(), 1);
+            assert_eq!(preserved.tools[0].id, "tool-v1");
+            assert_eq!(preserved.tools[0].name, "Old Tool");
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let orig_mode = std::fs::metadata(&tmp).unwrap().permissions().mode();
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o555)).unwrap();
+            let err = persist_config_to_path(&cfg_path, &v2);
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(orig_mode)).unwrap();
+            assert!(err.is_err());
+            let preserved = read_config_from_path(&cfg_path).unwrap();
+            assert_eq!(preserved.tools.len(), 1);
+            assert_eq!(preserved.tools[0].id, "tool-v1");
+        }
+
+        // 解锁后再次原子替换成功
+        persist_config_to_path(&cfg_path, &v2).unwrap();
+        let replaced = read_config_from_path(&cfg_path).unwrap();
+        assert_eq!(replaced.tools.len(), 1);
+        assert_eq!(replaced.tools[0].id, "tool-v2");
+
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

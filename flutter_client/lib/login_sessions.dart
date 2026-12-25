@@ -13,29 +13,88 @@ class _LoginSessionsState extends State<LoginSessions> {
   List<Map> rows = [];
   bool busy = true;
   bool failed = false;
+  bool refreshFailedAfterRevoke = false;
+  String? notice;
+  String? error;
 
   @override
   void initState() {
     super.initState();
-    load();
+    refresh();
   }
 
-  Future<void> load([String? id]) async {
+  /// 只读刷新登录设备列表，不触发任何写操作。
+  Future<void> refresh() async {
     setState(() {
       busy = true;
       failed = false;
+      error = null;
     });
     try {
-      if (id != null) {
-        await widget.bridge.value('RevokeLoginSession', {'id': id});
-      }
       final result = await widget.bridge.value('GetLoginSessions') as List;
-      rows = result.cast<Map>();
+      if (!mounted) return;
+      setState(() {
+        rows = result.cast<Map>();
+        failed = false;
+        refreshFailedAfterRevoke = false;
+        notice = null;
+        error = null;
+      });
     } catch (_) {
-      failed = true;
-      rows = [];
+      if (!mounted) return;
+      setState(() {
+        if (rows.isEmpty) {
+          failed = true;
+        } else if (!refreshFailedAfterRevoke) {
+          error = context.tr('刷新登录设备列表失败，请重试');
+        }
+      });
     } finally {
       if (mounted) setState(() => busy = false);
+    }
+  }
+
+  /// 吊销指定会话并随后只读刷新列表；若吊销已提交但刷新失败，保留已提交状态并提供只读重试刷新。
+  Future<void> revoke(String id) async {
+    setState(() {
+      busy = true;
+      error = null;
+      notice = null;
+      refreshFailedAfterRevoke = false;
+    });
+    try {
+      await widget.bridge.value('RevokeLoginSession', {'id': id});
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        busy = false;
+        error = context.tr('退出登录失败，请重试');
+      });
+      return;
+    }
+    if (!mounted) return;
+    rows = rows
+        .where((row) =>
+            id == 'others' ? row['current'] == true : row['id'] != id)
+        .toList();
+    try {
+      final result = await widget.bridge.value('GetLoginSessions') as List;
+      if (!mounted) return;
+      setState(() {
+        rows = result.cast<Map>();
+        failed = false;
+        refreshFailedAfterRevoke = false;
+        notice = null;
+        busy = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        busy = false;
+        failed = false;
+        refreshFailedAfterRevoke = true;
+        notice = context.tr('已退出登录，但设备列表刷新失败');
+      });
     }
   }
 
@@ -80,26 +139,63 @@ class _LoginSessionsState extends State<LoginSessions> {
       ),
     );
     if (mounted && accepted == true) {
-      await load(row == null ? 'others' : row['id'] as String);
+      await revoke(row == null ? 'others' : row['id'] as String);
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final refresh = IconButton(
+    final refreshButton = IconButton(
         tooltip: context.tr('刷新'),
-        onPressed: busy ? null : () => load(),
+        onPressed: busy ? null : refresh,
         icon: const Icon(Icons.refresh));
     final content = Column(children: [
       if (busy) const LinearProgressIndicator(),
+      if (notice != null)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 8, 0),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  notice!,
+                  style: TextStyle(color: colors.primary, fontSize: 13),
+                ),
+              ),
+              if (refreshFailedAfterRevoke)
+                TextButton(
+                  onPressed: busy ? null : refresh,
+                  child: Text(context.tr('重试刷新')),
+                ),
+            ],
+          ),
+        ),
+      if (error != null)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 8, 0),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  error!,
+                  style: TextStyle(color: colors.error, fontSize: 13),
+                ),
+              ),
+              TextButton(
+                onPressed: busy ? null : refresh,
+                child: Text(context.tr('重试刷新')),
+              ),
+            ],
+          ),
+        ),
       Expanded(
           child: failed
               ? Center(
                   child: Column(mainAxisSize: MainAxisSize.min, children: [
                   Text(context.tr('无法更新登录设备，请重试')),
                   TextButton(
-                      onPressed: () => load(), child: Text(context.tr('重试')))
+                      onPressed: refresh, child: Text(context.tr('重试')))
                 ]))
               : ListView.separated(
                   itemCount: rows.length,
@@ -148,7 +244,7 @@ class _LoginSessionsState extends State<LoginSessions> {
                     Expanded(
                         child: Text(context.tr('登录设备管理'),
                             style: Theme.of(context).textTheme.titleLarge)),
-                    refresh,
+                    refreshButton,
                     IconButton(
                         tooltip: MaterialLocalizations.of(context)
                             .closeButtonTooltip,

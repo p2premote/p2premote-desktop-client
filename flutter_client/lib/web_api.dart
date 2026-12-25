@@ -66,13 +66,11 @@ Future<Map<String, dynamic>> webRequest(String path,
     throw ClientException(
         '${webErrorMessage('暂时无法连接本地服务，请确认客户端服务正在运行后重试')} (${request.status})');
   }
-  if (request.status! >= 400 || result['ok'] == false) {
-    final error = result['error'];
-    throw ClientException(webErrorMessage(error is Map
-        ? '${error['code']}'
-        : '${error ?? '请求失败 (${request.status})'}'));
-  }
-  return result;
+  return decodeWebApiResponse(
+    request.status ?? 0,
+    result,
+    translateCode: webErrorMessage,
+  );
 }
 
 void downloadWebLogs() {

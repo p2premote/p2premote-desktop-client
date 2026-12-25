@@ -355,55 +355,68 @@ pub(super) async fn set_auto_keep_setting(
     ))
 }
 
+/// 清空自动保持运行时的内存状态（含休眠唤醒抑制集合），登出或会话吊销时调用。
+pub(super) fn clear_auto_keep_runtime_state(state: &mut SharedRuntimeState) {
+    state.auto_keep_settings.clear();
+    state.auto_keep_retries.clear();
+    // 登出/重置同时清除休眠唤醒抑制集合，重新登录后不残留旧抑制。
+    state.auto_keep_sleep_suppressed.clear();
+    state.status.auto_keep_statuses.clear();
+}
+
+fn select_next_auto_keep_target(state: &mut SharedRuntimeState, now: i64) -> Option<i64> {
+    if !state.status.logged_in || !state.status.ws_connected {
+        return None;
+    }
+    let connected_targets = state
+        .status
+        .tunnel_lifecycles
+        .iter()
+        .filter(|lifecycle| lifecycle.state == TunnelLifecycleState::Connected)
+        .map(|lifecycle| lifecycle.peer_device_id)
+        .collect::<Vec<_>>();
+    for target in connected_targets {
+        state.auto_keep_retries.remove(&target);
+    }
+    rebuild_auto_keep_statuses(state);
+    if !state.active_tunnel_job_cancels.is_empty() {
+        return None;
+    }
+    state
+        .auto_keep_settings
+        .iter()
+        .filter(|setting| {
+            !setting.paused_remote_stop
+                // 休眠/唤醒被抑制的目标不自动恢复,等待手动操作清除抑制。
+                && !state
+                    .auto_keep_sleep_suppressed
+                    .contains(&setting.target_device_id)
+                && !has_passive_tunnel(state, setting.target_device_id)
+        })
+        .find(|setting| {
+            let lifecycle = state
+                .status
+                .tunnel_lifecycles
+                .iter()
+                .find(|lifecycle| lifecycle.peer_device_id == setting.target_device_id);
+            let not_established = lifecycle
+                .map(|lifecycle| lifecycle.state == TunnelLifecycleState::NotEstablished)
+                .unwrap_or(true);
+            let retry_ready = state
+                .auto_keep_retries
+                .get(&setting.target_device_id)
+                .map(|retry| retry.next_retry_at <= now)
+                .unwrap_or(true);
+            not_established && retry_ready
+        })
+        .map(|setting| setting.target_device_id)
+}
+
 async fn evaluate_auto_keep(shared: &Arc<Mutex<SharedRuntimeState>>) -> Result<()> {
     let now = now_ts();
     let target = {
         let mut state = shared.lock();
-        if !state.status.logged_in || !state.status.ws_connected {
-            return Ok(());
-        }
-        let connected_targets = state
-            .status
-            .tunnel_lifecycles
-            .iter()
-            .filter(|lifecycle| lifecycle.state == TunnelLifecycleState::Connected)
-            .map(|lifecycle| lifecycle.peer_device_id)
-            .collect::<Vec<_>>();
-        for target in connected_targets {
-            state.auto_keep_retries.remove(&target);
-        }
-        rebuild_auto_keep_statuses(&mut state);
-        if !state.active_tunnel_job_cancels.is_empty() {
-            return Ok(());
-        }
-        state
-            .auto_keep_settings
-            .iter()
-            .filter(|setting| {
-                !setting.paused_remote_stop
-                    // 休眠/唤醒被抑制的目标不自动恢复,等待手动操作清除抑制。
-                    && !state
-                        .auto_keep_sleep_suppressed
-                        .contains(&setting.target_device_id)
-                    && !has_passive_tunnel(&state, setting.target_device_id)
-            })
-            .find(|setting| {
-                let lifecycle = state
-                    .status
-                    .tunnel_lifecycles
-                    .iter()
-                    .find(|lifecycle| lifecycle.peer_device_id == setting.target_device_id);
-                let not_established = lifecycle
-                    .map(|lifecycle| lifecycle.state == TunnelLifecycleState::NotEstablished)
-                    .unwrap_or(true);
-                let retry_ready = state
-                    .auto_keep_retries
-                    .get(&setting.target_device_id)
-                    .map(|retry| retry.next_retry_at <= now)
-                    .unwrap_or(true);
-                not_established && retry_ready
-            })
-            .map(|setting| setting.target_device_id)
+        select_next_auto_keep_target(&mut state, now)
     };
     let Some(target_device_id) = target else {
         return Ok(());

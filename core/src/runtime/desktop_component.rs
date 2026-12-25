@@ -1197,77 +1197,285 @@ fn uninstall_platform_component() -> Result<()> {
     Ok(())
 }
 
+#[cfg(any(target_os = "macos", test))]
+struct StageCleanupGuard<F: FnOnce(&Path)> {
+    stage_dir: PathBuf,
+    mounted_dir: Option<PathBuf>,
+    detach: Option<F>,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl<F: FnOnce(&Path)> StageCleanupGuard<F> {
+    fn new(stage_dir: PathBuf, detach: F) -> Self {
+        Self {
+            stage_dir,
+            mounted_dir: None,
+            detach: Some(detach),
+        }
+    }
+
+    fn set_mounted(&mut self, mount_point: PathBuf) {
+        self.mounted_dir = Some(mount_point);
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl<F: FnOnce(&Path)> Drop for StageCleanupGuard<F> {
+    fn drop(&mut self) {
+        if let (Some(dir), Some(detach)) = (self.mounted_dir.take(), self.detach.take()) {
+            detach(&dir);
+        }
+        let _ = std::fs::remove_dir_all(&self.stage_dir);
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+struct DirCleanupGuard {
+    path: Option<PathBuf>,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl DirCleanupGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path: Some(path) }
+    }
+
+    fn disarm(&mut self) {
+        self.path = None;
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl Drop for DirCleanupGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            let _ = std::fs::remove_dir_all(&path);
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn validate_macos_app_bundle(app_dir: &Path) -> Result<()> {
+    if !app_dir.join("Contents/MacOS/RustDesk").is_file()
+        || !app_dir.join("Contents/MacOS/service").is_file()
+    {
+        return Err(anyhow!("RustDesk.app 缺少核心可执行文件"));
+    }
+    Ok(())
+}
+
+/// 将已就绪的同卷新目录原子替换到目标目录：
+/// 先把旧目录移至备份路径，再移入新目录；移入失败时回滚旧目录，替换成功后再清理备份目录。
+#[cfg(any(target_os = "macos", test))]
+fn replace_dir_atomically(target_dir: &Path, staged_new_dir: &Path, backup_dir: &Path) -> Result<()> {
+    replace_dir_atomically_with(target_dir, staged_new_dir, backup_dir, |from, to| {
+        std::fs::rename(from, to)
+    })
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn replace_dir_atomically_with<F>(
+    target_dir: &Path,
+    staged_new_dir: &Path,
+    backup_dir: &Path,
+    mut rename_fn: F,
+) -> Result<()>
+where
+    F: FnMut(&Path, &Path) -> std::io::Result<()>,
+{
+    if !staged_new_dir.is_dir() {
+        return Err(anyhow!(
+            "待替换的新目录不存在: {}",
+            staged_new_dir.display()
+        ));
+    }
+    if backup_dir.exists() {
+        std::fs::remove_dir_all(backup_dir)
+            .with_context(|| format!("清理残留备份目录失败: {}", backup_dir.display()))?;
+    }
+
+    let had_existing = target_dir.exists();
+    if had_existing {
+        rename_fn(target_dir, backup_dir).with_context(|| {
+            format!(
+                "备份旧目录失败 ({} -> {})",
+                target_dir.display(),
+                backup_dir.display()
+            )
+        })?;
+    }
+
+    if let Err(swap_err) = rename_fn(staged_new_dir, target_dir) {
+        if had_existing {
+            if let Err(rollback_err) = rename_fn(backup_dir, target_dir) {
+                return Err(anyhow!(
+                    "替换目录失败 ({} -> {}): {swap_err}；且回滚旧版本失败（备份保留在 {}）: {rollback_err}",
+                    staged_new_dir.display(),
+                    target_dir.display(),
+                    backup_dir.display()
+                ));
+            }
+            return Err(anyhow!(
+                "替换目录失败 ({} -> {}): {swap_err}（已恢复旧版本）",
+                staged_new_dir.display(),
+                target_dir.display()
+            ));
+        }
+        return Err(anyhow!(
+            "移入新目录失败 ({} -> {}): {swap_err}",
+            staged_new_dir.display(),
+            target_dir.display()
+        ));
+    }
+
+    if had_existing {
+        if let Err(err) = std::fs::remove_dir_all(backup_dir) {
+            warn!(
+                backup = %backup_dir.display(),
+                error = %err,
+                "删除旧版本备份目录失败"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+const MACOS_DAEMON_SERVICE: &str = "system/com.carriez.RustDesk_service";
+#[cfg(target_os = "macos")]
+const MACOS_DAEMON_PLIST: &str = "/Library/LaunchDaemons/com.carriez.RustDesk_service.plist";
+#[cfg(target_os = "macos")]
+const MACOS_AGENT_PLIST: &str = "/Library/LaunchAgents/com.carriez.RustDesk_server.plist";
+
+#[cfg(target_os = "macos")]
+fn restore_stopped_macos_services(stopped_daemon: bool, stopped_agent_uid: Option<&str>) {
+    if stopped_daemon && Path::new(MACOS_DAEMON_PLIST).is_file() {
+        let _ = Command::new("/bin/launchctl")
+            .args(["enable", MACOS_DAEMON_SERVICE])
+            .output();
+        let _ = Command::new("/bin/launchctl")
+            .args(["bootstrap", "system", MACOS_DAEMON_PLIST])
+            .output();
+    }
+    if let Some(uid) = stopped_agent_uid {
+        if Path::new(MACOS_AGENT_PLIST).is_file() {
+            let _ = Command::new("/bin/launchctl")
+                .args([
+                    "asuser",
+                    uid,
+                    "/bin/launchctl",
+                    "enable",
+                    &format!("gui/{uid}/com.carriez.RustDesk_server"),
+                ])
+                .output();
+            let _ = Command::new("/bin/launchctl")
+                .args([
+                    "asuser",
+                    uid,
+                    "/bin/launchctl",
+                    "bootstrap",
+                    &format!("gui/{uid}"),
+                    MACOS_AGENT_PLIST,
+                ])
+                .output();
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn install_platform_package(_target: &str, pkg_path: &Path) -> Result<()> {
-    let stage = install_data_dir().join("downloads").join("rustdesk-stage");
-    let _ = std::fs::remove_dir_all(&stage);
-    std::fs::create_dir_all(&stage).context("创建 macOS 暂存目录失败")?;
+    let target_app = Path::new("/Applications/RustDesk.app");
+    let unique = format!(
+        "{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default()
+    );
+    let staged_new_app = PathBuf::from(format!("/Applications/.RustDesk.app.new-{unique}"));
+    let backup_old_app = PathBuf::from(format!("/Applications/.RustDesk.app.old-{unique}"));
+    let mut staged_app_guard = DirCleanupGuard::new(staged_new_app.clone());
 
-    let is_dmg = pkg_path
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("dmg"));
-    let mut mounted_dir: Option<PathBuf> = None;
-
-    let extracted_app = if is_dmg {
-        let mount_point = stage.join("mnt");
-        std::fs::create_dir_all(&mount_point).context("创建 DMG 挂载目录失败")?;
-        let attach = Command::new("/usr/bin/hdiutil")
-            .args(["attach", "-nobrowse", "-readonly", "-mountpoint"])
-            .arg(&mount_point)
-            .arg(pkg_path)
-            .output()
-            .context("挂载 RustDesk.dmg 失败")?;
-        if !attach.status.success() {
-            let _ = std::fs::remove_dir_all(&stage);
-            return Err(anyhow!(
-                "hdiutil 挂载失败: {}",
-                String::from_utf8_lossy(&attach.stderr).trim()
-            ));
-        }
-        mounted_dir = Some(mount_point.clone());
-        mount_point.join("RustDesk.app")
-    } else {
-        let unpack = Command::new("/usr/bin/ditto")
-            .args(["-x", "-k"])
-            .arg(pkg_path)
-            .arg(&stage)
-            .output()
-            .context("解压 RustDesk.app 失败")?;
-        if !unpack.status.success() {
-            let _ = std::fs::remove_dir_all(&stage);
-            return Err(anyhow!(
-                "ditto 解压失败: {}",
-                String::from_utf8_lossy(&unpack.stderr).trim()
-            ));
-        }
-        stage.join("RustDesk.app")
-    };
-
-    let cleanup = |mounted: &Option<PathBuf>| {
-        if let Some(dir) = mounted {
+    // 先解压/挂载并拷贝到 /Applications 同卷临时目录完成校验；
+    // 作用域退出或任何 `?` 提前返回时由 StageCleanupGuard 必然卸载 DMG 并清理暂存目录。
+    {
+        let stage = install_data_dir()
+            .join("downloads")
+            .join(format!("rustdesk-stage-{unique}"));
+        let _ = std::fs::remove_dir_all(&stage);
+        std::fs::create_dir_all(&stage).context("创建 macOS 暂存目录失败")?;
+        let mut stage_guard = StageCleanupGuard::new(stage.clone(), |dir| {
             let _ = Command::new("/usr/bin/hdiutil")
                 .args(["detach", "-force"])
                 .arg(dir)
                 .output();
-        }
-        let _ = std::fs::remove_dir_all(&stage);
-    };
+        });
 
-    if !extracted_app.join("Contents/MacOS/RustDesk").is_file()
-        || !extracted_app.join("Contents/MacOS/service").is_file()
-    {
-        cleanup(&mounted_dir);
-        return Err(anyhow!("解压后的 RustDesk.app 缺少核心可执行文件"));
+        let is_dmg = pkg_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("dmg"));
+
+        let extracted_app = if is_dmg {
+            let mount_point = stage.join("mnt");
+            std::fs::create_dir_all(&mount_point).context("创建 DMG 挂载目录失败")?;
+            let attach = Command::new("/usr/bin/hdiutil")
+                .args(["attach", "-nobrowse", "-readonly", "-mountpoint"])
+                .arg(&mount_point)
+                .arg(pkg_path)
+                .output()
+                .context("挂载 RustDesk.dmg 失败")?;
+            if !attach.status.success() {
+                return Err(anyhow!(
+                    "hdiutil 挂载失败: {}",
+                    String::from_utf8_lossy(&attach.stderr).trim()
+                ));
+            }
+            stage_guard.set_mounted(mount_point.clone());
+            mount_point.join("RustDesk.app")
+        } else {
+            let unpack = Command::new("/usr/bin/ditto")
+                .args(["-x", "-k"])
+                .arg(pkg_path)
+                .arg(&stage)
+                .output()
+                .context("解压 RustDesk.app 失败")?;
+            if !unpack.status.success() {
+                return Err(anyhow!(
+                    "ditto 解压失败: {}",
+                    String::from_utf8_lossy(&unpack.stderr).trim()
+                ));
+            }
+            stage.join("RustDesk.app")
+        };
+
+        validate_macos_app_bundle(&extracted_app).context("解压后的 RustDesk.app 校验失败")?;
+
+        let copy = Command::new("/usr/bin/ditto")
+            .arg(&extracted_app)
+            .arg(&staged_new_app)
+            .output()
+            .context("拷贝新版本 RustDesk.app 到同卷临时目录失败")?;
+        if !copy.status.success() {
+            return Err(anyhow!(
+                "拷贝 RustDesk.app 失败: {}",
+                String::from_utf8_lossy(&copy.stderr).trim()
+            ));
+        }
+        validate_macos_app_bundle(&staged_new_app)
+            .context("同卷临时目录中的 RustDesk.app 校验失败")?;
+        let _ = Command::new("/usr/bin/xattr")
+            .args(["-dr", "com.apple.quarantine"])
+            .arg(&staged_new_app)
+            .output();
     }
 
-    let target_app = Path::new("/Applications/RustDesk.app");
     let console = Command::new("/usr/bin/stat")
         .args(["-f", "%u", "/dev/console"])
         .output()
         .context("查询 macOS 控制台用户失败")?;
     if !console.status.success() {
-        cleanup(&mounted_dir);
         return Err(anyhow!("查询 macOS 控制台用户失败"));
     }
     let uid = String::from_utf8_lossy(&console.stdout).trim().to_string();
@@ -1276,46 +1484,57 @@ fn install_platform_package(_target: &str, pkg_path: &Path) -> Result<()> {
     } else {
         None
     };
-    let mut services = vec!["system/com.carriez.RustDesk_service".to_string()];
-    if let Some(uid) = &console_uid {
-        services.push(format!("gui/{uid}/com.carriez.RustDesk_server"));
+
+    let mut stopped_daemon = false;
+    let mut stopped_agent_uid: Option<String> = None;
+
+    if Command::new("/bin/launchctl")
+        .args(["print", MACOS_DAEMON_SERVICE])
+        .output()
+        .context("查询 RustDesk 服务失败")?
+        .status
+        .success()
+    {
+        run_component_command(
+            Command::new("/bin/launchctl").args(["bootout", MACOS_DAEMON_SERVICE]),
+            "停止 RustDesk 服务失败",
+        )?;
+        stopped_daemon = true;
     }
-    for service in services {
-        if Command::new("/bin/launchctl")
-            .args(["print", &service])
+
+    if let Some(uid) = &console_uid {
+        let agent_service = format!("gui/{uid}/com.carriez.RustDesk_server");
+        let query = Command::new("/bin/launchctl")
+            .args(["print", &agent_service])
             .output()
-            .context("查询 RustDesk 服务失败")?
-            .status
-            .success()
-        {
-            if let Err(err) = run_component_command(
-                Command::new("/bin/launchctl").args(["bootout", &service]),
-                "停止 RustDesk 服务失败",
-            ) {
-                cleanup(&mounted_dir);
+            .context("查询 RustDesk 用户服务失败");
+        match query {
+            Ok(out) if out.status.success() => {
+                if let Err(err) = run_component_command(
+                    Command::new("/bin/launchctl").args(["bootout", &agent_service]),
+                    "停止 RustDesk 用户服务失败",
+                ) {
+                    restore_stopped_macos_services(stopped_daemon, None);
+                    return Err(err);
+                }
+                stopped_agent_uid = Some(uid.clone());
+            }
+            Ok(_) => {}
+            Err(err) => {
+                restore_stopped_macos_services(stopped_daemon, None);
                 return Err(err);
             }
         }
     }
-    let _ = std::fs::remove_dir_all(target_app);
-    let copy = Command::new("/usr/bin/ditto")
-        .arg(&extracted_app)
-        .arg(target_app)
-        .output()
-        .context("安装 RustDesk.app 到 /Applications 失败")?;
-    cleanup(&mounted_dir);
-    if !copy.status.success() {
-        return Err(anyhow!(
-            "拷贝 RustDesk.app 失败: {}",
-            String::from_utf8_lossy(&copy.stderr).trim()
-        ));
-    }
-    let _ = Command::new("/usr/bin/xattr")
-        .args(["-dr", "com.apple.quarantine", "/Applications/RustDesk.app"])
-        .output();
 
-    let daemon_plist = "/Library/LaunchDaemons/com.carriez.RustDesk_service.plist";
-    let agent_plist = "/Library/LaunchAgents/com.carriez.RustDesk_server.plist";
+    if let Err(err) = replace_dir_atomically(target_app, &staged_new_app, &backup_old_app) {
+        restore_stopped_macos_services(stopped_daemon, stopped_agent_uid.as_deref());
+        return Err(err);
+    }
+    staged_app_guard.disarm();
+
+    let daemon_plist = MACOS_DAEMON_PLIST;
+    let agent_plist = MACOS_AGENT_PLIST;
     let daemon_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -1606,5 +1825,117 @@ mod tests {
                 origin.to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn replace_dir_atomically_succeeds_and_cleans_backup() {
+        let root = std::env::temp_dir().join(format!(
+            "p2p-dir-replace-ok-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let target = root.join("RustDesk.app");
+        let staged = root.join(".RustDesk.app.new");
+        let backup = root.join(".RustDesk.app.old");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::create_dir_all(&staged).unwrap();
+        std::fs::write(target.join("version.txt"), "old").unwrap();
+        std::fs::write(staged.join("version.txt"), "new").unwrap();
+
+        let mut staged_guard = DirCleanupGuard::new(staged.clone());
+        replace_dir_atomically(&target, &staged, &backup).unwrap();
+        staged_guard.disarm();
+        drop(staged_guard);
+
+        assert_eq!(
+            std::fs::read_to_string(target.join("version.txt")).unwrap(),
+            "new"
+        );
+        assert!(!staged.exists());
+        assert!(!backup.exists());
+
+        // 验证 disarm 后不会删除仍存在的目录
+        let keep_dir = root.join("keep");
+        std::fs::create_dir_all(&keep_dir).unwrap();
+        {
+            let mut keep_guard = DirCleanupGuard::new(keep_dir.clone());
+            keep_guard.disarm();
+        }
+        assert!(keep_dir.is_dir());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn replace_dir_atomically_rolls_back_old_dir_when_swap_fails() {
+        let root = std::env::temp_dir().join(format!(
+            "p2p-dir-replace-rollback-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let target = root.join("RustDesk.app");
+        let staged = root.join(".RustDesk.app.new");
+        let backup = root.join(".RustDesk.app.old");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::create_dir_all(&staged).unwrap();
+        std::fs::write(target.join("version.txt"), "old-v1").unwrap();
+        std::fs::write(staged.join("version.txt"), "new-v2").unwrap();
+
+        let err = replace_dir_atomically_with(&target, &staged, &backup, |from, to| {
+            if from == staged.as_path() && to == target.as_path() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "simulated swap failure",
+                ));
+            }
+            std::fs::rename(from, to)
+        })
+        .unwrap_err();
+
+        assert!(err.to_string().contains("已恢复旧版本"));
+        assert_eq!(
+            std::fs::read_to_string(target.join("version.txt")).unwrap(),
+            "old-v1"
+        );
+        assert!(!backup.exists());
+        assert!(staged.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn stage_and_dir_cleanup_guards_run_on_early_error_return() {
+        let root = std::env::temp_dir().join(format!(
+            "p2p-stage-guard-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let stage = root.join("stage");
+        let mount_point = stage.join("mnt");
+        let staged_new = root.join(".RustDesk.app.new");
+        std::fs::create_dir_all(&mount_point).unwrap();
+        std::fs::create_dir_all(&staged_new).unwrap();
+        std::fs::write(staged_new.join("marker"), "partial").unwrap();
+
+        let detached = Arc::new(AtomicBool::new(false));
+        let stage_existed_during_detach = Arc::new(AtomicBool::new(false));
+
+        let run = || -> Result<()> {
+            let _staged_guard = DirCleanupGuard::new(staged_new.clone());
+            let detached_clone = Arc::clone(&detached);
+            let existed_clone = Arc::clone(&stage_existed_during_detach);
+            let stage_for_check = stage.clone();
+            let mut stage_guard = StageCleanupGuard::new(stage.clone(), move |dir| {
+                assert_eq!(dir, mount_point.as_path());
+                existed_clone.store(stage_for_check.exists(), Ordering::SeqCst);
+                detached_clone.store(true, Ordering::SeqCst);
+            });
+            stage_guard.set_mounted(stage.join("mnt"));
+            // 模拟命令执行中途通过 `?` 提前返回错误
+            validate_macos_app_bundle(&staged_new)?;
+            Ok(())
+        };
+
+        assert!(run().is_err());
+        assert!(detached.load(Ordering::SeqCst));
+        assert!(stage_existed_during_detach.load(Ordering::SeqCst));
+        assert!(!stage.exists());
+        assert!(!staged_new.exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -101,4 +101,94 @@ const formsEnglish = <String, String>{
   'SSH / 终端': 'SSH / Terminal',
   '浏览器 / Web': 'Browser / Web',
   '通用应用': 'Application',
+  // 快捷服务目录与访问控制联动双语模板。
+  '快捷服务目录': 'Quick service directory',
+  '在主控端可快捷使用勾选了“展示”的服务目录':
+      'Services marked "Show" appear as shortcuts on connecting peers',
+  '+ 添加服务': '+ Add service',
+  '暂未配置快捷服务，可从常用预设快速添加：':
+      'No quick services yet. Add one from a preset:',
+  '+ 本机 SSH (22)': '+ Local SSH (22)',
+  '+ 文件共享 SMB (445)': '+ File sharing SMB (445)',
+  '本机 SSH': 'Local SSH',
+  'Web 服务': 'Web service',
+  'HTTPS 管理台': 'HTTPS console',
+  '文件共享 SMB': 'File sharing SMB',
+  'p2pRemote 桌面': 'p2pRemote Desktop',
+  'UDP 服务': 'UDP service',
+  '新增快捷服务': 'Add quick service',
+  '服务名称': 'Service name',
+  '例如：本机 SSH / 群晖 NAS': 'e.g. Local SSH / Synology NAS',
+  '寻址方式': 'Target',
+  '本机（虚拟 IP）': 'This device (Virtual IP)',
+  '协议': 'Protocol',
+  '自定义 TCP': 'Custom TCP',
+  '自定义 UDP': 'Custom UDP',
+  '端口': 'Port',
+  '目标局域网 IPv4': 'Target LAN IPv4',
+  '例如 192.168.1.50': 'e.g. 192.168.1.50',
+  '用户名（可选，不存密码）': 'Username (optional, no password stored)',
+  '例如 root': 'e.g. root',
+  '路径（可选）': 'Path (optional)',
+  '例如 /admin': 'e.g. /admin',
+  '在主控端展示（目录仅同账号设备可见）':
+      'Show on connecting peers (visible only to devices on this account)',
+  '保存目录': 'Save directory',
+  '请输入服务名称': 'Enter a service name',
+  '端口必须在 1–65535 之间': 'Port must be between 1 and 65535',
+  '请输入合法的目标局域网 IPv4 地址': 'Enter a valid target LAN IPv4 address',
+  '请输入合法的目标局域网 IPv4 地址（例如 192.168.1.50）。':
+      'Enter a valid target LAN IPv4 address (e.g. 192.168.1.50).',
+  '已保存目录': 'Directory saved',
+  '已保存目录并更新访问规则': 'Directory saved and access rules updated',
+  '已更新访问规则': 'Access rules updated',
+  '调整访问规则 — {name}': 'Adjust access rules — {name}',
+  '确认应用规则': 'Confirm and apply rule',
+  '本机虚拟地址 :{port}': 'Local virtual IP :{port}',
+  '规则已放行': 'Allowed by rules',
+  '规则已放行（{transport} {port}）': 'Allowed by rules ({transport} {port})',
+  '规则已放行（转发 {ip} · {transport} {port}）':
+      'Allowed by rules (Forward {ip} · {transport} {port})',
+  '当前访问控制未放行本机 {transport} {port}。':
+      'Current access control does not allow local {transport} {port}.',
+  '当前未开放转发至 {ip}（或未放行 {transport} {port}）。':
+      'Forwarding to {ip} is not enabled (or {transport} {port} is not allowed).',
+  '已存在转发路由，但当前规则未放行 {ip} 的 {transport} {port}。':
+      'Forwarding route exists, but current rules do not allow {transport} {port} to {ip}.',
+  '新增规则：本机 · {transport} {port}': 'Add rule: This device · {transport} {port}',
+  '生效范围：保存后立即生效，适用于所有对端（快捷服务目录本身仅同账号可见）':
+      'Scope: Takes effect immediately for all connected peers (the directory itself is visible only to this account)',
+  '新增转发规则：{target} · {transport} {port}（仅放行该主机此端口）':
+      'Add forwarding rule: {target} · {transport} {port} (allows only this host and port)',
+  '路由提示：新开放的转发目标需重连现有隧道后可路由到达':
+      'Routing note: Reconnect active tunnels before routing to a newly exposed forwarding target',
+  '继承规则提示：新增 {target} 后，还将同步继承以下已有转发 Any 规则：':
+      'Inherited rules: Adding {target} will also inherit these existing forwarding Any rules:',
+  '保存并放行本机 {transport} {port}': 'Save and allow local {transport} {port}',
+  '放行 {target} 的 {transport} {port}': 'Allow {transport} {port} on {target}',
+  '保存并放行 {transport} {port}': 'Save and allow {transport} {port}',
+  '保存并放行 {ip}:{port}': 'Save and allow {ip}:{port}',
+  '调整入站规则…': 'Adjust inbound rule…',
+  '调整 LAN 规则…': 'Adjust LAN rule…',
+  '已设为展示': 'Shown in directory',
+  '已隐藏该目录项（已有访问规则仍保留）':
+      'Hidden from directory (existing access rules are kept)',
+  '展示': 'Show',
+  '删除（已有访问规则仍保留）': 'Delete (existing access rules are kept)',
+  '已删除目录项（已有访问规则仍保留）':
+      'Removed from directory (existing access rules are kept)',
+  '转发 Any': 'Forwarding Any',
+  '访问控制策略已变更，新增主机将同时受转发 Any 规则覆盖，已刷新最新规则预览，请核对后重新确认。':
+      'Access policy changed: adding this host will also match existing forwarding Any rules. The preview has been refreshed; please review and confirm again.',
+  // 访问控制脏草稿保护。
+  '访问控制有未保存的修改': 'Unsaved access control changes',
+  '当前访问控制页存在未保存的草稿。继续前往会联动修改访问控制规则的页面前，请先保存或放弃当前修改，以免后续保存覆盖已生效放行。':
+      'Access control has unsaved changes. Save or discard them before opening a page that updates access rules so later saves do not overwrite newly allowed rules.',
+  '先保存': 'Save first',
+  // 防火墙放行与登录会话吊销分离状态提示。
+  '已保存，记录刷新失败': 'Saved, but failed to refresh block records',
+  '重试刷新': 'Retry refresh',
+  '已退出登录，但设备列表刷新失败': 'Signed out, but failed to refresh the session list',
+  '刷新登录设备列表失败，请重试': 'Failed to refresh the session list. Please retry.',
+  '退出登录失败，请重试': 'Failed to sign out. Please try again.',
 };

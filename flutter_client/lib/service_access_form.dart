@@ -267,6 +267,7 @@ class ServiceAccessFormState extends State<ServiceAccessForm> {
     setState(() {
       busy = true;
       error = null;
+      saveNotice = null;
     });
     try {
       final value = await widget.bridge.value('GetServiceAccessPolicy') as Map;
@@ -278,7 +279,7 @@ class ServiceAccessFormState extends State<ServiceAccessForm> {
     }
   }
 
-  Future<void> save() async {
+  Future<bool> save() async {
     setState(() {
       busy = true;
       error = null;
@@ -290,7 +291,7 @@ class ServiceAccessFormState extends State<ServiceAccessForm> {
       final value = await widget.bridge.value('SaveServiceAccessPolicy', {
         'policy': {'rules': rules}
       }) as Map;
-      if (!mounted) return;
+      if (!mounted) return true;
       setState(() {
         accept(value);
         final added = savedCidrs.difference(previousCidrs);
@@ -299,11 +300,51 @@ class ServiceAccessFormState extends State<ServiceAccessForm> {
             : context.tr('已保存并立即生效');
       });
       if (!widget.embedded) Navigator.pop(context);
+      return true;
     } catch (failure) {
       if (mounted) setState(() => error = failure.toString());
+      return false;
     } finally {
       if (mounted) setState(() => busy = false);
     }
+  }
+
+  /// 切入或执行会联动修改访问控制策略的操作前，要求用户先保存或放弃未保存的脏草稿。
+  Future<bool> resolveDirtyBeforePolicyLinkage() async {
+    if (busy) return false;
+    if (!dirty) return true;
+    final choice = await showClientDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(context.tr('访问控制有未保存的修改')),
+        content: Text(context.tr(
+            '当前访问控制页存在未保存的草稿。继续前往会联动修改访问控制规则的页面前，请先保存或放弃当前修改，以免后续保存覆盖已生效放行。')),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, 'cancel'),
+            child: Text(context.tr('取消')),
+          ),
+          OutlinedButton(
+            onPressed: () => Navigator.pop(context, 'discard'),
+            child: Text(context.tr('放弃修改')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, 'save'),
+            child: Text(context.tr('先保存')),
+          ),
+        ],
+      ),
+    );
+    if (!mounted) return false;
+    if (choice == 'save') {
+      final ok = await save();
+      return ok && !dirty;
+    }
+    if (choice == 'discard') {
+      await load();
+      return !dirty;
+    }
+    return false;
   }
 
   Future<bool> confirmClose() async {

@@ -119,6 +119,27 @@ fn execute(request: &str) -> Result<String, String> {
             .to_string());
         }
         Some("GetExternalTools") => {
+            let sync_managed = value["c"]["sync_managed"].as_bool().unwrap_or(false);
+            let cfg = if sync_managed {
+                let explicit_tiny = value["c"]["rustdesk_tiny_path"].as_str();
+                external_tools::load_and_sync(explicit_tiny)?
+            } else {
+                external_tools::load_config()?
+            };
+            return Ok(serde_json::json!({
+                "t": "CommandResponse",
+                "c": {
+                    "ok": true,
+                    "data": {
+                        "version": cfg.version,
+                        "config_path": external_tools::config_file_path().to_string_lossy(),
+                        "tools": cfg.tools,
+                    }
+                }
+            })
+            .to_string());
+        }
+        Some("SyncExternalTools") => {
             let explicit_tiny = value["c"]["rustdesk_tiny_path"].as_str();
             let cfg = external_tools::load_and_sync(explicit_tiny)?;
             return Ok(serde_json::json!({
@@ -492,5 +513,53 @@ mod tests {
         send_notifier_shutdown_to(addr);
         let received = server.join().unwrap();
         assert_eq!(received, r#"{"command":"shutdown"}"#);
+    }
+
+    #[test]
+    fn get_external_tools_is_readonly_and_propagates_parse_errors() {
+        let _guard = external_tools::tests::ENV_LOCK.lock().unwrap();
+        let tmp = std::env::temp_dir().join(format!(
+            "p2p-lib-ext-tools-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let cfg_path = tmp.join("external_tools.json");
+        let fake_tiny = tmp.join("RustDeskTiny.exe");
+        std::fs::write(&fake_tiny, b"stub").unwrap();
+        let _env = external_tools::tests::EnvVarGuard::set("P2PREMOTE_EXTERNAL_TOOLS_FILE", &cfg_path);
+
+        // 1. 默认 GetExternalTools 仅只读，即使带 rustdesk_tiny_path 也不会隐式写盘
+        let get_req = serde_json::json!({
+            "t": "GetExternalTools",
+            "c": {"rustdesk_tiny_path": fake_tiny.to_string_lossy()}
+        })
+        .to_string();
+        let get_resp: serde_json::Value =
+            serde_json::from_str(&execute(&get_req).unwrap()).unwrap();
+        assert_eq!(get_resp["c"]["ok"], true);
+        assert_eq!(get_resp["c"]["data"]["tools"].as_array().unwrap().len(), 0);
+        assert!(!cfg_path.exists());
+
+        // 2. 显式 SyncExternalTools 同步托管项并落盘
+        let sync_req = serde_json::json!({
+            "t": "SyncExternalTools",
+            "c": {"rustdesk_tiny_path": fake_tiny.to_string_lossy()}
+        })
+        .to_string();
+        let sync_resp: serde_json::Value =
+            serde_json::from_str(&execute(&sync_req).unwrap()).unwrap();
+        assert_eq!(sync_resp["c"]["ok"], true);
+        assert_eq!(sync_resp["c"]["data"]["tools"].as_array().unwrap().len(), 1);
+        assert!(cfg_path.is_file());
+
+        // 3. 配置文件损坏时，GetExternalTools 与 SyncExternalTools 均返回明确错误而不是空列表
+        std::fs::write(&cfg_path, "{broken").unwrap();
+        let err = execute(&get_req).unwrap_err();
+        assert!(err.contains("解析 external_tools.json 失败"), "got: {err}");
+        let sync_err = execute(&sync_req).unwrap_err();
+        assert!(sync_err.contains("解析 external_tools.json 失败"), "got: {sync_err}");
+
+        drop(_env);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

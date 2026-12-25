@@ -207,6 +207,23 @@ class _SettingsFormState extends State<SettingsForm> {
     if (mounted) Navigator.pop(context);
   }
 
+  Future<void> _selectSection(int targetSection) async {
+    if (targetSection == section) return;
+    // 切入快捷服务等会联动修改访问控制策略的页面前，先保护访问控制未保存草稿。
+    if (targetSection == 8 && serviceKey.currentState?.dirty == true) {
+      final canProceed =
+          await serviceKey.currentState!.resolveDirtyBeforePolicyLinkage();
+      if (!mounted) return;
+      if (!canProceed) {
+        if (serviceKey.currentState?.error != null && section != 3) {
+          setState(() => section = 3);
+        }
+        return;
+      }
+    }
+    setState(() => section = targetSection);
+  }
+
   Future<void> saveConnection(
       bool nextIpv6, bool nextTcp, bool nextBypass) async {
     if (!connectionPrefsLoaded) return;
@@ -534,7 +551,7 @@ class _SettingsFormState extends State<SettingsForm> {
                                                       : .08)
                                               : null),
                                       onPressed: () =>
-                                          setState(() => section = entry.key),
+                                          _selectSection(entry.key),
                                       child: Padding(
                                           padding: const EdgeInsets.symmetric(vertical: 8),
                                           child: Text(context.tr(entry.value)))))
@@ -709,10 +726,12 @@ class _SettingsFormState extends State<SettingsForm> {
                         if (section == 8)
                           PublishedServicesForm(
                             bridge: widget.bridge,
+                            onBeforePolicyLinkage: () async =>
+                                await serviceKey.currentState
+                                    ?.resolveDirtyBeforePolicyLinkage() ??
+                                true,
                             onPolicyChanged: (_) {
-                              if (serviceKey.currentState?.dirty != true) {
-                                serviceKey.currentState?.load();
-                              }
+                              serviceKey.currentState?.load();
                             },
                           )
                         else

@@ -24,6 +24,8 @@ class FirewallBlocksPanel extends StatefulWidget {
 
 class _FirewallBlocksPanelState extends State<FirewallBlocksPanel> {
   bool loading = true;
+  bool loadFailed = false;
+  bool snapshotRefreshFailed = false;
   bool busy = false;
   String? error;
   String? notice;
@@ -58,8 +60,7 @@ class _FirewallBlocksPanelState extends State<FirewallBlocksPanel> {
       '${item['src_ip']}|${item['scope']}|${item['dst_ip']}|${item['protocol']}|${item['dst_port']}';
 
   String _friendlyError(Object e) {
-    final msg = '$e';
-    if (msg.contains('SCOPE_EXPANDED_BY_ANY')) {
+    if (ClientException.matchesCode(e, 'SCOPE_EXPANDED_BY_ANY')) {
       return context.tr('访问控制策略已变更，新增主机将同时受转发 Any 规则覆盖，请核对后重新确认放行。');
     }
     return context.tr('操作失败，请稍后重试');
@@ -69,17 +70,26 @@ class _FirewallBlocksPanelState extends State<FirewallBlocksPanel> {
     final gen = ++_loadGeneration;
     setState(() {
       loading = true;
+      loadFailed = false;
       error = null;
     });
     try {
       final raw = await widget.bridge.value('GetFirewallBlocks');
       if (!mounted || gen != _loadGeneration) return;
       _applySnapshot(raw);
-      setState(() => loading = false);
+      setState(() {
+        loading = false;
+        loadFailed = false;
+        if (snapshotRefreshFailed) {
+          snapshotRefreshFailed = false;
+          notice = null;
+        }
+      });
     } catch (e) {
       if (!mounted || gen != _loadGeneration) return;
       setState(() {
         loading = false;
+        loadFailed = true;
         error = _friendlyError(e);
       });
     }
@@ -253,6 +263,7 @@ class _FirewallBlocksPanelState extends State<FirewallBlocksPanel> {
       busy = true;
       error = null;
       notice = null;
+      snapshotRefreshFailed = false;
     });
     try {
       final key = _itemKey(item);
@@ -270,26 +281,52 @@ class _FirewallBlocksPanelState extends State<FirewallBlocksPanel> {
         'expected_any_rules': expectedAnyRules,
       });
       if (!mounted) return;
-      _applySnapshot(raw);
+      final responseMap = raw is Map ? raw : const <String, dynamic>{};
+      final hasRefreshFlag = responseMap.containsKey('snapshot_refreshed');
+      final snapshotRefreshed = !hasRefreshFlag
+          ? true
+          : (responseMap['snapshot_refreshed'] == true &&
+              (responseMap['snapshot'] is Map || responseMap['items'] is List));
       pendingConfirmKey = null;
-      final updatedItem = items.cast<Map<String, dynamic>?>().firstWhere(
-            (e) => e != null && _itemKey(e) == key,
-            orElse: () => null,
-          );
-      final hasRoute = scope == 'local' ||
-          (updatedItem != null &&
-              ipInCidrs(dstIp, _peerRoutesForItem(updatedItem)));
-      notice = !policyApplied
-          ? context.tr('规则已保存，但防火墙尚未生效，请重试')
-          : hasRoute
-              ? context.tr('已加入放行规则并立即生效')
-              : context.tr('已加入放行规则，重连对应隧道后生效');
+
+      if (snapshotRefreshed) {
+        final snap = responseMap['snapshot'] is Map
+            ? responseMap['snapshot']
+            : responseMap;
+        _applySnapshot(snap);
+        if (responseMap['policy'] is Map && policy.isEmpty) {
+          policy = Map<String, dynamic>.from(responseMap['policy'] as Map);
+        }
+        if (responseMap.containsKey('policy_applied')) {
+          policyApplied = responseMap['policy_applied'] != false;
+        }
+        snapshotRefreshFailed = false;
+        final updatedItem = items.cast<Map<String, dynamic>?>().firstWhere(
+              (e) => e != null && _itemKey(e) == key,
+              orElse: () => null,
+            );
+        final hasRoute = scope == 'local' ||
+            (updatedItem != null &&
+                ipInCidrs(dstIp, _peerRoutesForItem(updatedItem)));
+        notice = !policyApplied
+            ? context.tr('规则已保存，但防火墙尚未生效，请重试')
+            : hasRoute
+                ? context.tr('已加入放行规则并立即生效')
+                : context.tr('已加入放行规则，重连对应隧道后生效');
+      } else {
+        // 放行写入已提交但拦截快照刷新失败：保留现有列表，先同步新策略并提示只读重试刷新。
+        policyApplied = responseMap['policy_applied'] != false;
+        if (responseMap['policy'] is Map) {
+          policy = Map<String, dynamic>.from(responseMap['policy'] as Map);
+        }
+        snapshotRefreshFailed = true;
+        notice = context.tr('已保存，记录刷新失败');
+      }
       setState(() {});
     } catch (e) {
       if (!mounted) return;
-      final msg = '$e';
       final friendly = _friendlyError(e);
-      if (msg.contains('SCOPE_EXPANDED_BY_ANY')) {
+      if (ClientException.matchesCode(e, 'SCOPE_EXPANDED_BY_ANY')) {
         pendingConfirmKey = null;
         await load();
         if (!mounted) return;
@@ -310,22 +347,8 @@ class _FirewallBlocksPanelState extends State<FirewallBlocksPanel> {
     return '${diffSec ~/ 86400} ${context.tr('天前')}';
   }
 
-  String _formatRuleSummary(Map rule) {
-    final target = (rule['target']?.toString() ?? '').trim();
-    final tLabel = target == 'local'
-        ? context.tr('本机')
-        : (target == 'any' ? context.tr('转发 Any') : target);
-    final proto = (rule['protocol']?.toString() ?? '').toUpperCase();
-    final portAny = rule['port_any'] == true;
-    final ports = (rule['ports'] as List? ?? const [])
-        .whereType<Map>()
-        .map((p) => p['start'] == p['end']
-            ? '${p['start']}'
-            : '${p['start']}-${p['end']}')
-        .join(', ');
-    final pLabel = proto == 'ICMP' ? 'Ping' : (portAny ? 'Any' : ports);
-    return '$tLabel · $proto · $pLabel';
-  }
+  String _formatRuleSummary(Map rule) =>
+      formatAccessRuleSummary(context, Map<String, dynamic>.from(rule));
 
   void _showRulesDialog() {
     final rawRules = (policy['rules'] as List? ?? const []).whereType<Map>().toList();
@@ -483,12 +506,42 @@ class _FirewallBlocksPanelState extends State<FirewallBlocksPanel> {
           ],
           if (error != null) ...[
             const SizedBox(height: 8),
-            Text(error!,
-                style: TextStyle(color: Theme.of(context).colorScheme.error)),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(error!,
+                      style: TextStyle(color: Theme.of(context).colorScheme.error)),
+                ),
+                if (loadFailed)
+                  TextButton(
+                    onPressed: loading || busy ? null : load,
+                    child: Text(context.tr('重试刷新')),
+                  ),
+              ],
+            ),
           ],
           if (notice != null) ...[
             const SizedBox(height: 8),
-            Text(notice!, style: TextStyle(color: palette.success, fontSize: 12.5)),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    notice!,
+                    style: TextStyle(
+                      color: snapshotRefreshFailed
+                          ? palette.warning
+                          : palette.success,
+                      fontSize: 12.5,
+                    ),
+                  ),
+                ),
+                if (snapshotRefreshFailed)
+                  TextButton(
+                    onPressed: loading || busy ? null : load,
+                    child: Text(context.tr('重试刷新')),
+                  ),
+              ],
+            ),
           ],
           const SizedBox(height: 12),
           if (isCountOnly)

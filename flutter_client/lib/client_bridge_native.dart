@@ -7,6 +7,31 @@ import 'package:ffi/ffi.dart';
 
 import 'client_exception.dart';
 
+/// 解码原生 FFI 通道返回的内层 `CommandResponse` JSON。
+Map<String, dynamic> decodeNativeCommandResponse(String response) =>
+    decodeIpcCommandResponse(response);
+
+/// 解包原生 FFI `p2premote_command` 外层信封并提取内层响应字符串。
+String unwrapNativeFfiEnvelope(String raw) {
+  final Object? decoded;
+  try {
+    decoded = jsonDecode(raw);
+  } catch (_) {
+    throw ClientException('原生命令返回格式无效');
+  }
+  if (decoded is! Map) {
+    throw ClientException('原生命令返回格式无效');
+  }
+  if (decoded.containsKey('error') && decoded['error'] != null) {
+    throw parseStructuredError(decoded['error']);
+  }
+  final response = decoded['response'];
+  if (response is! String) {
+    throw ClientException('客户端后台没有返回结果');
+  }
+  return response;
+}
+
 class ClientBridge {
   Stream<Map<String, dynamic>> watchChanges() =>
       Platform.isWindows ? _windowsEvents() : const Stream.empty();
@@ -15,14 +40,7 @@ class ClientBridge {
       [Map<String, dynamic>? content]) async {
     final request = jsonEncode({'t': type, if (content != null) 'c': content});
     final response = await Isolate.run(() => _desktopCommand(request));
-    final envelope = jsonDecode(response) as Map<String, dynamic>;
-    final body = envelope['c'];
-    if (envelope['t'] == 'CommandResponse' &&
-        body is Map &&
-        body['ok'] != true) {
-      throw ClientException(body['message']?.toString() ?? '操作失败');
-    }
-    return envelope;
+    return decodeNativeCommandResponse(response);
   }
 
   Future<dynamic> value(String type, [Map<String, dynamic>? content]) async {
@@ -141,12 +159,7 @@ String _desktopCommand(String request) {
   try {
     final output = invoke(input);
     try {
-      final envelope =
-          jsonDecode(output.toDartString()) as Map<String, dynamic>;
-      if (envelope.containsKey('error')) {
-        throw ClientException(envelope['error'] as String);
-      }
-      return envelope['response'] as String;
+      return unwrapNativeFfiEnvelope(output.toDartString());
     } finally {
       release(output);
     }

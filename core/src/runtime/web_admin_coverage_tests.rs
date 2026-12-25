@@ -20,9 +20,7 @@ async fn auto_start_save_failure_rolls_back_and_keeps_original_error_even_if_rol
                 async {
                     calls.borrow_mut().push("save".into());
                     if fail == "save" || fail == "rollback" {
-                        Err(crate::control::CommandFailure::Structured(
-                            crate::control::CommandError::new("SAVE_FAILED", false),
-                        ))
+                        Err(WebCommandError::new("SAVE_FAILED", "SAVE_FAILED", false))
                     } else {
                         Ok(Data::Ping)
                     }
@@ -665,4 +663,94 @@ fn browser_origins_reject_missing_malformed_or_unmatched_authority() {
     assert!(web_first_trust_origin_allowed(&headers));
     headers.insert(header::HOST, HeaderValue::from_static("other.test:48083"));
     assert!(!web_origin_allowed(&headers));
+}
+
+/// PR 护栏 #2（Web Admin 侧）：校验成功与失败响应序列化稳定输出结构化 `code` 与可读 `message`。
+#[tokio::test]
+async fn pr_guardrail_2_web_admin_invoke_response_serializes_code_and_message() {
+    let ok_payload = WebInvokeResponse {
+        ok: true,
+        value: Some(serde_json::json!({ "allowed": true })),
+        error: None,
+    };
+    let ok_json = serde_json::to_value(&ok_payload).unwrap();
+    assert_eq!(ok_json["ok"], serde_json::json!(true));
+    assert_eq!(ok_json["value"]["allowed"], serde_json::json!(true));
+    assert!(ok_json.get("error").is_none());
+
+    let scope_err = command_data(Data::CommandResponse {
+        ok: false,
+        message: "SCOPE_EXPANDED_BY_ANY: adding 192.168.2.50/32 expands unconfirmed forwarding Any rules".into(),
+        error: Some(crate::control::CommandError::new(
+            "SCOPE_EXPANDED_BY_ANY",
+            false,
+        )),
+        status: None,
+        data: Some(serde_json::json!({
+            "target": "192.168.2.50/32",
+            "inherited_any_rules": [{
+                "target": "any",
+                "protocol": "tcp",
+                "port_any": false,
+                "ports": [{"start": 22, "end": 22}],
+            }],
+        })),
+    })
+    .unwrap_err();
+    let fail_json = serde_json::to_value(WebInvokeResponse {
+        ok: false,
+        value: None,
+        error: Some(scope_err),
+    })
+    .unwrap();
+    assert_eq!(fail_json["ok"], serde_json::json!(false));
+    assert!(fail_json.get("value").is_none());
+    assert_eq!(
+        fail_json["error"]["code"],
+        serde_json::json!("SCOPE_EXPANDED_BY_ANY")
+    );
+    assert!(fail_json["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("192.168.2.50/32"));
+    assert_eq!(fail_json["error"]["retryable"], serde_json::json!(false));
+    assert_eq!(
+        fail_json["error"]["details"]["target"],
+        serde_json::json!("192.168.2.50/32")
+    );
+
+    // 通过真实 web_invoke HTTP 端点验证未知命令与鉴权拒绝也统一输出 error.code + error.message。
+    let state = web_state(Some("unit-code"));
+    let now = Instant::now();
+    state.security.replace_session(WebSession {
+        token: "valid".into(),
+        source_ip: peer().0.ip(),
+        created_at: now,
+        last_active_at: now,
+    });
+    let mut headers = origin();
+    headers.insert(
+        header::COOKIE,
+        HeaderValue::from_str(&format!("{WEB_SESSION_COOKIE}=valid")).unwrap(),
+    );
+    let response = web_invoke(
+        Path("unknown-command".into()),
+        peer(),
+        headers,
+        State(state),
+        Json(serde_json::json!({})),
+    )
+    .await
+    .into_response();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["ok"], serde_json::json!(false));
+    assert_eq!(body["error"]["code"], serde_json::json!("COMMAND_FAILED"));
+    assert!(body["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("unknown-command"));
 }

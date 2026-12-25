@@ -200,4 +200,183 @@ void main() {
     expect(find.text('—'), findsNothing);
     await tester.pumpWidget(const SizedBox());
   });
+
+  testWidgets(
+      'PR guardrail #1: dirty access control draft must be saved before directory linkage and refreshes afterwards',
+      (tester) async {
+    final backend = _SettingsLinkageBackend();
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: SettingsForm(bridge: backend, initialSection: 3),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    // 在访问控制页修改本机规则但暂不保存（形成脏草稿）。
+    await tester.tap(find.text('Add local rule'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, '8080');
+    await tester.pump();
+    expect(find.text('You have unsaved changes'), findsOneWidget);
+
+    // 切入快捷服务：拦截并弹出脏草稿保护对话框；选取消留在访问控制页。
+    await tester.tap(find.widgetWithText(TextButton, 'Quick services').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Unsaved access control changes'), findsOneWidget);
+    await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.text('You have unsaved changes'), findsOneWidget);
+
+    // 再次切入快捷服务，选择“先保存”：先持久化 8080，再进入快捷服务页。
+    await tester.tap(find.widgetWithText(TextButton, 'Quick services').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Save first'));
+    await tester.pumpAndSettle();
+    expect(backend.serviceAccessSaves, 1);
+
+    // 在快捷服务页执行目录联动放行本机 TCP 22。
+    await tester.tap(find.text('Adjust inbound rule…'));
+    await tester.pumpAndSettle();
+    final confirmBtn = find.text('Confirm and apply rule');
+    await tester.ensureVisible(confirmBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(confirmBtn);
+    await tester.pumpAndSettle();
+
+    // 切回访问控制页：状态已同步刷新包含 8080 与 22，且处于干净态，无法用旧草稿覆盖已生效放行。
+    await tester.tap(find.widgetWithText(TextButton, 'Access control').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Saved and applied'), findsOneWidget);
+    expect(find.text('8080'), findsOneWidget);
+    expect(find.text('22'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets(
+      'PR guardrail #1: discarding dirty access control draft drops stale edit before directory linkage',
+      (tester) async {
+    final backend = _SettingsLinkageBackend();
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: SettingsForm(bridge: backend, initialSection: 3),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Add local rule'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, '9999');
+    await tester.pump();
+    expect(find.text('You have unsaved changes'), findsOneWidget);
+
+    // 切入快捷服务选择“放弃修改”，旧脏草稿被回滚，随后联动放行 22。
+    await tester.tap(find.widgetWithText(TextButton, 'Quick services').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Discard changes'));
+    await tester.pumpAndSettle();
+    expect(backend.serviceAccessSaves, 0);
+
+    await tester.tap(find.text('Adjust inbound rule…'));
+    await tester.pumpAndSettle();
+    final confirmBtn = find.text('Confirm and apply rule');
+    await tester.ensureVisible(confirmBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(confirmBtn);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.widgetWithText(TextButton, 'Access control').first);
+    await tester.pumpAndSettle();
+    expect(find.text('9999'), findsNothing);
+    expect(find.text('22'), findsOneWidget);
+    expect(find.text('Saved and applied'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+}
+
+class _SettingsLinkageBackend extends SettingsBackend {
+  List<Map<String, dynamic>> rules = [
+    {
+      'target': 'local',
+      'protocol': 'tcp',
+      'port_any': false,
+      'ports': [
+        {'start': 443, 'end': 443}
+      ],
+    },
+  ];
+  List<Map<String, dynamic>> services = [
+    {
+      'id': 'svc-ssh',
+      'name': 'Local SSH',
+      'target_type': 'virtual_ip',
+      'protocol': 'ssh',
+      'port': 22,
+      'enabled': true,
+    },
+  ];
+  int serviceAccessSaves = 0;
+
+  Map<String, dynamic> _publishedSnapshot() => {
+        'services': services,
+        'service_access': {'rules': rules},
+        'lan_access': {'enabled': false, 'cidrs': <String>[]},
+        'forwarding_any_rules': <Map<String, dynamic>>[],
+        'linkage_previews': [
+          {
+            'service_id': 'svc-ssh',
+            'target_type': 'virtual_ip',
+            'target': 'local',
+            'protocol': 'tcp',
+            'port': 22,
+            'already_allowed': rules.any((r) =>
+                r['target'] == 'local' &&
+                r['protocol'] == 'tcp' &&
+                (r['ports'] as List).any((p) => p['start'] == 22)),
+            'route_covered': true,
+            'inherited_any_rules': <Map<String, dynamic>>[],
+          },
+        ],
+      };
+
+  @override
+  Future<dynamic> value(String type, [Map<String, dynamic>? content]) async {
+    switch (type) {
+      case 'GetServiceAccessPolicy':
+        return {
+          'policy': {'rules': rules},
+          'applied': true,
+        };
+      case 'SaveServiceAccessPolicy':
+        serviceAccessSaves++;
+        final policy = Map<String, dynamic>.from(content!['policy'] as Map);
+        rules = (policy['rules'] as List)
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+        return {
+          'policy': {'rules': rules},
+          'applied': true,
+        };
+      case 'GetPublishedServices':
+        return _publishedSnapshot();
+      case 'SavePublishedServices':
+        final adjustment =
+            Map<String, dynamic>.from(content!['adjustment'] as Map);
+        if (adjustment['kind'] == 'allow_service') {
+          rules.add({
+            'target': adjustment['target_type'] == 'lan_host'
+                ? '${adjustment['lan_ip']}/32'
+                : 'local',
+            'protocol': adjustment['transport'],
+            'port_any': false,
+            'ports': [
+              {'start': adjustment['port'], 'end': adjustment['port']}
+            ],
+          });
+        }
+        return _publishedSnapshot();
+      default:
+        return super.value(type, content);
+    }
+  }
 }

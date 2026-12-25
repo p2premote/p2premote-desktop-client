@@ -46,27 +46,11 @@ Map<String, dynamic> decodeNativeWebCommandResponse(String raw) {
     throw ClientException('原生命令返回格式无效');
   }
   if (outerDecoded.containsKey('error') && outerDecoded['error'] != null) {
-    throw ClientException(outerDecoded['error'].toString());
+    throw parseStructuredError(outerDecoded['error']);
   }
   final responseText = outerDecoded['response'];
   if (responseText is! String) {
     throw ClientException('客户端后台没有返回结果');
   }
-  final Object? innerDecoded;
-  try {
-    innerDecoded = jsonDecode(responseText);
-  } catch (_) {
-    throw ClientException('客户端响应解析失败');
-  }
-  if (innerDecoded is! Map) {
-    throw ClientException('客户端响应解析失败');
-  }
-  final envelope = Map<String, dynamic>.from(innerDecoded);
-  final body = envelope['c'];
-  if (envelope['t'] == 'CommandResponse' &&
-      body is Map &&
-      body['ok'] != true) {
-    throw ClientException(body['message']?.toString() ?? '操作失败');
-  }
-  return envelope;
+  return decodeIpcCommandResponse(responseText);
 }

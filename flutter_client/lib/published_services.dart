@@ -354,29 +354,195 @@ EvaluatedPublishedService evaluateActivePublishedService(
   );
 }
 
+/// 从访问控制策略中提取所有 `target == "any"` 的转发规则列表。
+List<Map<String, dynamic>> extractForwardingAnyRules(
+  Map<String, dynamic> policy,
+) {
+  final rawRules = policy['rules'];
+  if (rawRules is! List) return const [];
+  return rawRules
+      .whereType<Map>()
+      .map((item) => Map<String, dynamic>.from(item))
+      .where(
+          (rule) => (rule['target']?.toString() ?? '').trim().toLowerCase() == 'any')
+      .toList();
+}
+
+/// 将单条访问控制规则格式化为可读摘要（支持中英文）。
+String formatAccessRuleSummary(
+  BuildContext context,
+  Map<String, dynamic> rule,
+) {
+  final target = (rule['target']?.toString() ?? '').trim();
+  final tLabel = target == 'local'
+      ? context.tr('本机')
+      : (target == 'any' ? context.tr('转发 Any') : target);
+  final proto = (rule['protocol']?.toString() ?? '').toUpperCase();
+  final portAny = rule['port_any'] == true;
+  final ports = (rule['ports'] as List? ?? const [])
+      .whereType<Map>()
+      .map((p) => p['start'] == p['end']
+          ? '${p['start']}'
+          : '${p['start']}-${p['end']}')
+      .join(', ');
+  final pLabel = proto == 'ICMP' ? 'Ping' : (portAny ? 'Any' : ports);
+  return '$tLabel · $proto · $pLabel';
+}
+
+enum PublishedServiceRuleChangeKind {
+  alreadyAllowedLocal,
+  alreadyAllowedForward,
+  allowLocalPort,
+  allowForwardNewTarget,
+  allowForwardExistingRoute,
+  invalidLanIp,
+}
+
 class RuleChangeDescription {
   const RuleChangeDescription({
+    required this.kind,
     required this.needed,
     this.invalid = false,
-    this.okText = '规则已放行',
-    this.summary = '',
-    this.diffLines = const [],
-    this.checkLabel = '',
-    this.saveButtonLabel = '保存目录',
+    this.targetType = 'virtual_ip',
+    this.target = 'local',
+    this.lanIp = '',
+    this.transport = 'tcp',
+    this.port = 0,
+    this.routeCovered = true,
+    this.inheritedAnyRules = const [],
     this.adjustmentPayload = const {'kind': 'none'},
   });
 
+  final PublishedServiceRuleChangeKind kind;
   final bool needed;
   final bool invalid;
-  final String okText;
-  final String summary;
-  final List<String> diffLines;
-  final String checkLabel;
-  final String saveButtonLabel;
+  final String targetType;
+  final String target;
+  final String lanIp;
+  final String transport;
+  final int port;
+  final bool routeCovered;
+  final List<Map<String, dynamic>> inheritedAnyRules;
   final Map<String, dynamic> adjustmentPayload;
+
+  String get transportUpper => transport.toUpperCase();
+
+  String localizedOkText(BuildContext context) {
+    if (kind == PublishedServiceRuleChangeKind.alreadyAllowedForward) {
+      return context
+          .tr('规则已放行（转发 {ip} · {transport} {port}）')
+          .replaceAll('{ip}', lanIp)
+          .replaceAll('{transport}', transportUpper)
+          .replaceAll('{port}', '$port');
+    }
+    return context
+        .tr('规则已放行（{transport} {port}）')
+        .replaceAll('{transport}', transportUpper)
+        .replaceAll('{port}', '$port');
+  }
+
+  String localizedSummary(BuildContext context) {
+    switch (kind) {
+      case PublishedServiceRuleChangeKind.alreadyAllowedLocal:
+      case PublishedServiceRuleChangeKind.alreadyAllowedForward:
+        return localizedOkText(context);
+      case PublishedServiceRuleChangeKind.allowLocalPort:
+        return context
+            .tr('当前访问控制未放行本机 {transport} {port}。')
+            .replaceAll('{transport}', transportUpper)
+            .replaceAll('{port}', '$port');
+      case PublishedServiceRuleChangeKind.invalidLanIp:
+        return context.tr('请输入合法的目标局域网 IPv4 地址（例如 192.168.1.50）。');
+      case PublishedServiceRuleChangeKind.allowForwardNewTarget:
+        return context
+            .tr('当前未开放转发至 {ip}（或未放行 {transport} {port}）。')
+            .replaceAll('{ip}', lanIp)
+            .replaceAll('{transport}', transportUpper)
+            .replaceAll('{port}', '$port');
+      case PublishedServiceRuleChangeKind.allowForwardExistingRoute:
+        return context
+            .tr('已存在转发路由，但当前规则未放行 {ip} 的 {transport} {port}。')
+            .replaceAll('{ip}', lanIp)
+            .replaceAll('{transport}', transportUpper)
+            .replaceAll('{port}', '$port');
+    }
+  }
+
+  List<String> localizedDiffLines(BuildContext context) {
+    switch (kind) {
+      case PublishedServiceRuleChangeKind.allowLocalPort:
+        return [
+          context
+              .tr('新增规则：本机 · {transport} {port}')
+              .replaceAll('{transport}', transportUpper)
+              .replaceAll('{port}', '$port'),
+          context.tr('生效范围：保存后立即生效，适用于所有对端（快捷服务目录本身仅同账号可见）'),
+        ];
+      case PublishedServiceRuleChangeKind.allowForwardNewTarget:
+      case PublishedServiceRuleChangeKind.allowForwardExistingRoute:
+        final lines = <String>[
+          context
+              .tr('新增转发规则：{target} · {transport} {port}（仅放行该主机此端口）')
+              .replaceAll('{target}', target)
+              .replaceAll('{transport}', transportUpper)
+              .replaceAll('{port}', '$port'),
+        ];
+        if (!routeCovered) {
+          lines.add(context.tr('路由提示：新开放的转发目标需重连现有隧道后可路由到达'));
+        }
+        if (inheritedAnyRules.isNotEmpty) {
+          lines.add(
+            context
+                .tr('继承规则提示：新增 {target} 后，还将同步继承以下已有转发 Any 规则：')
+                .replaceAll('{target}', target),
+          );
+          for (final rule in inheritedAnyRules) {
+            lines.add(formatAccessRuleSummary(context, rule));
+          }
+        }
+        return lines;
+      default:
+        return const [];
+    }
+  }
+
+  String localizedCheckLabel(BuildContext context) {
+    if (kind == PublishedServiceRuleChangeKind.allowLocalPort) {
+      return context
+          .tr('保存并放行本机 {transport} {port}')
+          .replaceAll('{transport}', transportUpper)
+          .replaceAll('{port}', '$port');
+    }
+    if (kind == PublishedServiceRuleChangeKind.allowForwardNewTarget ||
+        kind == PublishedServiceRuleChangeKind.allowForwardExistingRoute) {
+      return context
+          .tr('放行 {target} 的 {transport} {port}')
+          .replaceAll('{target}', target)
+          .replaceAll('{transport}', transportUpper)
+          .replaceAll('{port}', '$port');
+    }
+    return '';
+  }
+
+  String localizedSaveButtonLabel(BuildContext context) {
+    if (kind == PublishedServiceRuleChangeKind.allowLocalPort) {
+      return context
+          .tr('保存并放行 {transport} {port}')
+          .replaceAll('{transport}', transportUpper)
+          .replaceAll('{port}', '$port');
+    }
+    if (kind == PublishedServiceRuleChangeKind.allowForwardNewTarget ||
+        kind == PublishedServiceRuleChangeKind.allowForwardExistingRoute) {
+      return context
+          .tr('保存并放行 {ip}:{port}')
+          .replaceAll('{ip}', lanIp)
+          .replaceAll('{port}', '$port');
+    }
+    return context.tr('保存目录');
+  }
 }
 
-/// 生成被动端防火墙/LAN 联动变更说明与提交载荷（表单与列表确认面板共用）。
+/// 生成被动端防火墙/LAN 联动的结构化预览与提交载荷（表单与列表确认面板共用）。
 RuleChangeDescription describePublishedServiceRuleChange({
   required String targetType,
   required String protocol,
@@ -385,70 +551,112 @@ RuleChangeDescription describePublishedServiceRuleChange({
   required Map<String, dynamic> serviceAccessPolicy,
   required bool lanEnabled,
   required List<String> lanCidrs,
+  List<Map<String, dynamic>>? forwardingAnyRules,
+  Map<String, dynamic>? linkagePreview,
 }) {
   final transport = publishedServiceTransport(protocol);
-  final transportUpper = transport.toUpperCase();
 
   if (targetType == 'virtual_ip') {
-    if (isInboundPortAllowed(serviceAccessPolicy, protocol, port)) {
+    final allowed = linkagePreview != null
+        ? linkagePreview['already_allowed'] == true
+        : isInboundPortAllowed(serviceAccessPolicy, protocol, port);
+    if (allowed) {
       return RuleChangeDescription(
+        kind: PublishedServiceRuleChangeKind.alreadyAllowedLocal,
         needed: false,
-        okText: '规则已放行（$transportUpper $port）',
+        targetType: 'virtual_ip',
+        target: 'local',
+        transport: transport,
+        port: port,
       );
     }
     return RuleChangeDescription(
+      kind: PublishedServiceRuleChangeKind.allowLocalPort,
       needed: true,
-      summary: '当前访问控制未放行本机 $transportUpper $port。',
-      diffLines: [
-        '新增规则：本机 · $transportUpper $port',
-        '生效范围：保存后立即生效，适用于所有对端（快捷服务目录本身仅同账号可见）',
-      ],
-      checkLabel: '保存并放行本机 $transportUpper $port',
-      saveButtonLabel: '保存并放行 $transportUpper $port',
+      targetType: 'virtual_ip',
+      target: 'local',
+      transport: transport,
+      port: port,
       adjustmentPayload: {
         'kind': 'allow_service',
         'target_type': 'virtual_ip',
         'transport': transport,
         'port': port,
+        'expected_any_rules': <Map<String, dynamic>>[],
       },
     );
   }
 
   final cleanIp = lanIp.trim();
   if (parseIpv4ToU32(cleanIp) == null) {
-    return const RuleChangeDescription(
+    return RuleChangeDescription(
+      kind: PublishedServiceRuleChangeKind.invalidLanIp,
       needed: true,
       invalid: true,
-      summary: '请输入合法的目标局域网 IPv4 地址（例如 192.168.1.50）。',
+      targetType: 'lan_host',
+      lanIp: cleanIp,
+      transport: transport,
+      port: port,
+      routeCovered: false,
     );
   }
-  final covered = ipInCidrs(cleanIp, lanCidrs);
-  final portAllowed =
-      isForwardedPortAllowed(serviceAccessPolicy, cleanIp, protocol, port);
-  if (lanEnabled && covered && portAllowed) {
+
+  final target = linkagePreview?['target']?.toString().trim().isNotEmpty == true
+      ? linkagePreview!['target'].toString().trim()
+      : '$cleanIp/32';
+  final routeCovered = linkagePreview != null
+      ? linkagePreview['route_covered'] == true
+      : (lanEnabled && ipInCidrs(cleanIp, lanCidrs));
+  final alreadyAllowed = linkagePreview != null
+      ? linkagePreview['already_allowed'] == true
+      : (routeCovered &&
+          isForwardedPortAllowed(serviceAccessPolicy, cleanIp, protocol, port));
+
+  if (alreadyAllowed) {
     return RuleChangeDescription(
+      kind: PublishedServiceRuleChangeKind.alreadyAllowedForward,
       needed: false,
-      okText: '规则已放行（转发 $cleanIp · $transportUpper $port）',
+      targetType: 'lan_host',
+      target: target,
+      lanIp: cleanIp,
+      transport: transport,
+      port: port,
+      routeCovered: routeCovered,
     );
   }
-  final lines = <String>[
-    '新增转发规则：$cleanIp/32 · $transportUpper $port（仅放行该主机此端口）',
-    if (!covered || !lanEnabled) '路由提示：新开放的转发目标需重连现有隧道后可路由到达',
-  ];
+
+  final List<Map<String, dynamic>> inheritedAnyRules;
+  if (linkagePreview != null && linkagePreview['inherited_any_rules'] is List) {
+    inheritedAnyRules = (linkagePreview['inherited_any_rules'] as List)
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+  } else if (!routeCovered) {
+    inheritedAnyRules =
+        forwardingAnyRules ?? extractForwardingAnyRules(serviceAccessPolicy);
+  } else {
+    inheritedAnyRules = const [];
+  }
+
   return RuleChangeDescription(
+    kind: routeCovered
+        ? PublishedServiceRuleChangeKind.allowForwardExistingRoute
+        : PublishedServiceRuleChangeKind.allowForwardNewTarget,
     needed: true,
-    summary: !lanEnabled || !covered
-        ? '当前未开放转发至 $cleanIp（或未放行 $transportUpper $port）。'
-        : '已存在转发路由，但当前规则未放行 $cleanIp 的 $transportUpper $port。',
-    diffLines: lines,
-    checkLabel: '放行 $cleanIp/32 的 $transportUpper $port',
-    saveButtonLabel: '保存并放行 $cleanIp:$port',
+    targetType: 'lan_host',
+    target: target,
+    lanIp: cleanIp,
+    transport: transport,
+    port: port,
+    routeCovered: routeCovered,
+    inheritedAnyRules: inheritedAnyRules,
     adjustmentPayload: {
       'kind': 'allow_service',
       'target_type': 'lan_host',
       'lan_ip': cleanIp,
       'transport': transport,
       'port': port,
+      'expected_any_rules': inheritedAnyRules,
     },
   );
 }

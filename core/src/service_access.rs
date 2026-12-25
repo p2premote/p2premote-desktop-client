@@ -4,10 +4,52 @@ use anyhow::{anyhow, Result};
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::net::Ipv4Addr;
 
 pub const MAX_ACCESS_RULES: usize = 256;
+pub const ERR_CODE_SCOPE_EXPANDED_BY_ANY: &str = "SCOPE_EXPANDED_BY_ANY";
+pub const ERR_CODE_LEGACY_LAN_LOSSY_EDIT: &str = "LEGACY_LAN_LOSSY_EDIT";
+
+/// 访问控制领域需要前端按错误码程序化分支处理的结构化错误。
+#[derive(Debug, Clone)]
+pub struct AccessControlError {
+    pub code: &'static str,
+    pub retryable: bool,
+    pub message: String,
+    pub details: Option<serde_json::Value>,
+}
+
+impl AccessControlError {
+    pub fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            retryable: false,
+            message: message.into(),
+            details: None,
+        }
+    }
+
+    pub fn with_details(mut self, details: serde_json::Value) -> Self {
+        self.details = Some(details);
+        self
+    }
+}
+
+impl std::fmt::Display for AccessControlError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for AccessControlError {}
+
+/// 从 `anyhow::Error` 链中提取结构化访问控制错误。
+pub fn access_control_error_of(error: &anyhow::Error) -> Option<&AccessControlError> {
+    error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<AccessControlError>())
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -434,6 +476,323 @@ impl ServiceAccessPolicy {
     }
 }
 
+fn cidrs_overlap(a: &str, b: &str) -> bool {
+    let (Ok((net_a, pref_a)), Ok((net_b, pref_b))) = (parse_ipv4_cidr(a), parse_ipv4_cidr(b)) else {
+        return false;
+    };
+    let mask = ipv4_mask_from_prefix(pref_a.min(pref_b));
+    (net_a & mask) == (net_b & mask)
+}
+
+fn is_legacy_broad_rule(rule: &AccessRule) -> bool {
+    rule.protocol == AccessProtocol::Any && rule.port_any
+}
+
+fn ports_covered_by(required: &[PortRange], pool: &[PortRange]) -> bool {
+    let mut merged = pool.to_vec();
+    if normalize_port_ranges(&mut merged).is_err() {
+        return false;
+    }
+    required.iter().all(|cr| {
+        merged
+            .iter()
+            .any(|er| cr.start >= er.start && cr.end <= er.end)
+    })
+}
+
+fn normalize_expected_any_rules(expected: &[AccessRule]) -> Vec<AccessRule> {
+    let mut normalized = Vec::new();
+    for raw in expected {
+        if !raw.target.trim().eq_ignore_ascii_case("any") {
+            continue;
+        }
+        let mut rule = raw.clone();
+        rule.target = "any".to_string();
+        if rule.protocol == AccessProtocol::Icmp {
+            rule.port_any = true;
+            rule.ports.clear();
+        } else if rule.port_any {
+            rule.ports.clear();
+        } else {
+            if rule.ports.is_empty() || normalize_port_ranges(&mut rule.ports).is_err() {
+                continue;
+            }
+        }
+        normalized.push(rule);
+    }
+    normalized
+}
+
+fn expected_covers_transport(
+    expected: &[AccessRule],
+    transport: AccessProtocol,
+    port_any: bool,
+    ports: &[PortRange],
+) -> bool {
+    let mut pool = Vec::new();
+    for exp in expected {
+        if exp.target != "any" {
+            continue;
+        }
+        let proto_ok = exp.protocol == transport || exp.protocol == AccessProtocol::Any;
+        if !proto_ok {
+            continue;
+        }
+        if exp.port_any {
+            return true;
+        }
+        pool.extend(exp.ports.iter().cloned());
+    }
+    if port_any {
+        return false;
+    }
+    ports_covered_by(ports, &pool)
+}
+
+fn any_rule_covered_by_expected(current: &AccessRule, expected: &[AccessRule]) -> bool {
+    if expected
+        .iter()
+        .any(|exp| exp.target == "any" && exp.protocol == AccessProtocol::Any && exp.port_any)
+    {
+        return true;
+    }
+    match current.protocol {
+        AccessProtocol::Icmp => expected
+            .iter()
+            .any(|exp| exp.target == "any" && exp.protocol == AccessProtocol::Icmp),
+        AccessProtocol::Tcp => {
+            expected_covers_transport(expected, AccessProtocol::Tcp, current.port_any, &current.ports)
+        }
+        AccessProtocol::Udp => {
+            expected_covers_transport(expected, AccessProtocol::Udp, current.port_any, &current.ports)
+        }
+        AccessProtocol::Any => {
+            if current.port_any {
+                expected_covers_transport(expected, AccessProtocol::Tcp, true, &[])
+                    && expected_covers_transport(expected, AccessProtocol::Udp, true, &[])
+                    && expected
+                        .iter()
+                        .any(|exp| exp.target == "any" && exp.protocol == AccessProtocol::Icmp)
+            } else {
+                expected_covers_transport(
+                    expected,
+                    AccessProtocol::Tcp,
+                    false,
+                    &current.ports,
+                ) && expected_covers_transport(
+                    expected,
+                    AccessProtocol::Udp,
+                    false,
+                    &current.ports,
+                )
+            }
+        }
+    }
+}
+
+/// 返回将 `dst_ip` 加入派生转发网段时会新继承生效的转发 `any` 规则列表。
+/// 若 `dst_ip` 已被现有具体网段覆盖，则不会扩大 `any` 规则覆盖范围，返回空列表。
+pub fn forwarding_inherited_any_rules(
+    policy: &ServiceAccessPolicy,
+    dst_ip: &str,
+) -> Vec<AccessRule> {
+    let clean_ip = dst_ip.trim().strip_suffix("/32").unwrap_or(dst_ip.trim());
+    let Ok(ip_u32) = ipv4_to_u32(clean_ip) else {
+        return Vec::new();
+    };
+    if policy
+        .derived_lan_cidrs()
+        .iter()
+        .any(|cidr| target_covers_ipv4(cidr, ip_u32))
+    {
+        return Vec::new();
+    }
+    policy
+        .rules
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .filter(|r| r.target == "any")
+        .cloned()
+        .collect()
+}
+
+/// 校验新增转发 `/32` 主机是否会因转发 `any` 规则引入超出 `expected_any_rules` 确认快照的新权限。
+/// 供防火墙放行与快捷服务目录联动共用。
+pub fn validate_forwarding_any_scope_expansion(
+    current: &ServiceAccessPolicy,
+    dst_ip: &str,
+    expected_any_rules: &[AccessRule],
+) -> Result<()> {
+    let inherited = forwarding_inherited_any_rules(current, dst_ip);
+    if inherited.is_empty() {
+        return Ok(());
+    }
+    let normalized_expected = normalize_expected_any_rules(expected_any_rules);
+    let has_unconfirmed = inherited
+        .iter()
+        .any(|rule| !any_rule_covered_by_expected(rule, &normalized_expected));
+    if has_unconfirmed {
+        let clean_ip = dst_ip.trim().strip_suffix("/32").unwrap_or(dst_ip.trim());
+        let target = format!("{clean_ip}/32");
+        return Err(AccessControlError::new(
+            ERR_CODE_SCOPE_EXPANDED_BY_ANY,
+            format!(
+                "{ERR_CODE_SCOPE_EXPANDED_BY_ANY}: adding {target} expands unconfirmed forwarding Any rules"
+            ),
+        )
+        .with_details(serde_json::json!({
+            "target": target,
+            "inherited_any_rules": inherited,
+        }))
+        .into());
+    }
+    Ok(())
+}
+
+/// 旧版 LAN 网段配置接口的安全策略投影：
+/// - 未变更的既有网段保留原有细粒度规则，严禁静默改写为 Any 全端口；
+/// - 若存在无法通过旧 `cidrs` 列表无损表达的细粒度编辑（如存在转发 `any` 规则时增删网段、
+///   移除含细粒度规则的网段、或新增与细粒度网段重叠的网段），返回 `LEGACY_LAN_LOSSY_EDIT`
+///   错误，要求改用统一访问控制接口。
+pub fn compute_legacy_lan_access_policy(
+    current: &ServiceAccessPolicy,
+    enabled: bool,
+    target_cidrs: &[String],
+) -> Result<Option<ServiceAccessPolicy>> {
+    let mut canonical_targets = Vec::new();
+    if enabled {
+        for raw in target_cidrs {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let normalized = normalize_access_target(trimmed)?;
+            if normalized == "local" || normalized == "any" {
+                return Err(anyhow!("Invalid LAN CIDR: {raw}"));
+            }
+            if !canonical_targets.iter().any(|existing| existing == &normalized) {
+                canonical_targets.push(normalized);
+            }
+        }
+    }
+
+    let current_rules = current.rules.as_deref().unwrap_or(&[]);
+    let existing_cidrs = current.derived_lan_cidrs();
+    let existing_set: HashSet<&str> = existing_cidrs.iter().map(String::as_str).collect();
+    let target_set: HashSet<&str> = canonical_targets.iter().map(String::as_str).collect();
+
+    // 读回原样保存（网段集合完全一致）：无损保留全部既有细粒度规则与转发 Any 规则。
+    if existing_set == target_set {
+        return Ok(None);
+    }
+
+    let any_rules: Vec<AccessRule> = current_rules
+        .iter()
+        .filter(|r| r.target == "any")
+        .cloned()
+        .collect();
+    if !any_rules.is_empty() {
+        return Err(AccessControlError::new(
+            ERR_CODE_LEGACY_LAN_LOSSY_EDIT,
+            "Current policy contains forwarding Any rules; edit forwarding subnets via unified Service Access Control",
+        )
+        .with_details(serde_json::json!({
+            "reason": "forwarding_any_rules_present",
+            "inherited_any_rules": any_rules,
+        }))
+        .into());
+    }
+
+    let mut rules_by_cidr: BTreeMap<String, Vec<AccessRule>> = BTreeMap::new();
+    for rule in current_rules {
+        if rule.target != "local" && rule.target != "any" {
+            rules_by_cidr
+                .entry(rule.target.clone())
+                .or_default()
+                .push(rule.clone());
+        }
+    }
+
+    let granular_cidrs: Vec<&String> = rules_by_cidr
+        .iter()
+        .filter(|(_, rules)| rules.iter().any(|r| !is_legacy_broad_rule(r)))
+        .map(|(cidr, _)| cidr)
+        .collect();
+
+    let removed_granular: Vec<String> = granular_cidrs
+        .iter()
+        .filter(|cidr| !target_set.contains(cidr.as_str()))
+        .map(|cidr| (*cidr).clone())
+        .collect();
+    if !removed_granular.is_empty() {
+        return Err(AccessControlError::new(
+            ERR_CODE_LEGACY_LAN_LOSSY_EDIT,
+            "Current policy contains fine-grained forwarding rules; edit or remove them via unified Service Access Control",
+        )
+        .with_details(serde_json::json!({
+            "reason": "granular_cidrs_removed",
+            "cidrs": removed_granular,
+        }))
+        .into());
+    }
+
+    let added_cidrs: Vec<&String> = canonical_targets
+        .iter()
+        .filter(|cidr| !existing_set.contains(cidr.as_str()))
+        .collect();
+    let overlapping_added: Vec<String> = added_cidrs
+        .iter()
+        .filter(|added| {
+            granular_cidrs
+                .iter()
+                .any(|granular| cidrs_overlap(added, granular))
+        })
+        .map(|cidr| (*cidr).clone())
+        .collect();
+    if !overlapping_added.is_empty() {
+        return Err(AccessControlError::new(
+            ERR_CODE_LEGACY_LAN_LOSSY_EDIT,
+            "Adding a broad LAN CIDR overlapping fine-grained rules would widen permissions; use unified Service Access Control",
+        )
+        .with_details(serde_json::json!({
+            "reason": "granular_cidrs_overlapped",
+            "cidrs": overlapping_added,
+        }))
+        .into());
+    }
+
+    let mut next_rules: Vec<AccessRule> = current_rules
+        .iter()
+        .filter(|r| r.target == "local")
+        .cloned()
+        .collect();
+    for cidr in &canonical_targets {
+        if let Some(existing) = rules_by_cidr.get(cidr) {
+            // 未变更的既有网段原样保留其细粒度规则。
+            next_rules.extend(existing.iter().cloned());
+        } else {
+            next_rules.push(AccessRule {
+                target: cidr.clone(),
+                protocol: AccessProtocol::Any,
+                port_any: true,
+                ports: Vec::new(),
+            });
+        }
+    }
+
+    let next = ServiceAccessPolicy {
+        rules: Some(next_rules),
+        ..Default::default()
+    }
+    .normalized()?;
+    if &next == current {
+        Ok(None)
+    } else {
+        Ok(Some(next))
+    }
+}
+
 static APPLIED: Lazy<Mutex<Option<ServiceAccessPolicy>>> = Lazy::new(|| Mutex::new(None));
 
 pub fn effective_lan_cidrs(config: &crate::config::MachineConfig) -> Vec<String> {
@@ -485,42 +844,8 @@ pub fn initialize(config: &crate::config::MachineConfig) -> Result<()> {
 }
 
 pub fn save(policy: ServiceAccessPolicy) -> Result<serde_json::Value> {
-    let mut applied = APPLIED.lock();
-    let config = crate::config::load_machine_config()?;
-    let previous = applied.clone().unwrap_or(
-        config
-            .service_access
-            .into_unified(config.wgvpn_lan_access_enabled, &config.wgvpn_lan_cidrs)?,
-    );
-    let policy = if policy.rules.is_some() {
-        policy.normalized()?
-    } else {
-        policy.into_unified(config.wgvpn_lan_access_enabled, &config.wgvpn_lan_cidrs)?
-    };
+    let policy = update_with_settings(|_| Ok(Some(policy)), |_| Ok(()))?;
     let derived_cidrs = policy.derived_lan_cidrs();
-
-    if let Err(error) = apply_backend(&policy, &config) {
-        if let Err(rollback) = rollback_policy(&previous, &config, &mut applied) {
-            return Err(anyhow!(
-                "Policy apply failed: {error}; rollback failed: {rollback}"
-            ));
-        }
-        return Err(error);
-    }
-    if let Err(error) = crate::config::update_machine_settings(|cfg| {
-        cfg.service_access = policy.clone();
-        cfg.wgvpn_lan_access_enabled = !derived_cidrs.is_empty();
-        cfg.wgvpn_lan_cidrs = derived_cidrs.clone();
-        Ok(())
-    }) {
-        if let Err(rollback) = rollback_policy(&previous, &config, &mut applied) {
-            return Err(anyhow!(
-                "Policy persistence failed: {error}; rollback failed: {rollback}"
-            ));
-        }
-        return Err(error);
-    }
-    *applied = Some(policy.clone());
     Ok(serde_json::json!({
         "policy": policy,
         "applied": true,
@@ -529,6 +854,56 @@ pub fn save(policy: ServiceAccessPolicy) -> Result<serde_json::Value> {
             "cidrs": derived_cidrs,
         }
     }))
+}
+
+/// 策略生效、配置落盘与失败回滚的共用事务核心（供生产路径与单测复用）。
+fn execute_policy_transaction<F, A, R, P>(
+    previous: ServiceAccessPolicy,
+    lan_enabled: bool,
+    lan_cidrs: &[String],
+    compute_policy: F,
+    mut apply_fn: A,
+    mut rollback_fn: R,
+    persist_fn: P,
+) -> Result<ServiceAccessPolicy>
+where
+    F: FnOnce(&ServiceAccessPolicy) -> Result<Option<ServiceAccessPolicy>>,
+    A: FnMut(&ServiceAccessPolicy) -> Result<()>,
+    R: FnMut(&ServiceAccessPolicy) -> Result<()>,
+    P: FnOnce(Option<&ServiceAccessPolicy>) -> Result<()>,
+{
+    let next_policy = match compute_policy(&previous)? {
+        Some(policy) => {
+            let normalized = if policy.rules.is_some() {
+                policy.normalized()?
+            } else {
+                policy.into_unified(lan_enabled, lan_cidrs)?
+            };
+            if let Err(error) = apply_fn(&normalized) {
+                if let Err(rollback) = rollback_fn(&previous) {
+                    return Err(anyhow!(
+                        "Policy apply failed: {error}; rollback failed: {rollback}"
+                    ));
+                }
+                return Err(error);
+            }
+            Some(normalized)
+        }
+        None => None,
+    };
+
+    if let Err(error) = persist_fn(next_policy.as_ref()) {
+        if next_policy.is_some() {
+            if let Err(rollback) = rollback_fn(&previous) {
+                return Err(anyhow!(
+                    "Policy persistence failed: {error}; rollback failed: {rollback}"
+                ));
+            }
+        }
+        return Err(error);
+    }
+
+    Ok(next_policy.unwrap_or(previous))
 }
 
 /// 在 `APPLIED` 策略锁内原子计算并生效入站/转发策略，同时在单次配置写入中持久化策略与附加设置。
@@ -549,46 +924,27 @@ where
             .into_unified(config.wgvpn_lan_access_enabled, &config.wgvpn_lan_cidrs)?,
     );
 
-    let next_policy = match compute_policy(&previous)? {
-        Some(policy) => {
-            let normalized = if policy.rules.is_some() {
-                policy.normalized()?
-            } else {
-                policy.into_unified(config.wgvpn_lan_access_enabled, &config.wgvpn_lan_cidrs)?
-            };
-            if let Err(error) = apply_backend(&normalized, &config) {
-                if let Err(rollback) = rollback_policy(&previous, &config, &mut applied) {
-                    return Err(anyhow!(
-                        "Policy apply failed: {error}; rollback failed: {rollback}"
-                    ));
+    let final_policy = execute_policy_transaction(
+        previous,
+        config.wgvpn_lan_access_enabled,
+        &config.wgvpn_lan_cidrs,
+        compute_policy,
+        |policy| apply_backend(policy, &config),
+        |prev| rollback_policy(prev, &config, &mut applied),
+        |next_policy| {
+            crate::config::update_machine_settings(|cfg| {
+                if let Some(policy) = next_policy {
+                    let derived = policy.derived_lan_cidrs();
+                    cfg.service_access = policy.clone();
+                    cfg.wgvpn_lan_access_enabled = !derived.is_empty();
+                    cfg.wgvpn_lan_cidrs = derived;
                 }
-                return Err(error);
-            }
-            Some(normalized)
-        }
-        None => None,
-    };
+                update_extra(cfg)
+            })
+            .map(|_| ())
+        },
+    )?;
 
-    if let Err(error) = crate::config::update_machine_settings(|cfg| {
-        if let Some(ref policy) = next_policy {
-            let derived = policy.derived_lan_cidrs();
-            cfg.service_access = policy.clone();
-            cfg.wgvpn_lan_access_enabled = !derived.is_empty();
-            cfg.wgvpn_lan_cidrs = derived;
-        }
-        update_extra(cfg)
-    }) {
-        if next_policy.is_some() {
-            if let Err(rollback) = rollback_policy(&previous, &config, &mut applied) {
-                return Err(anyhow!(
-                    "Policy persistence failed: {error}; rollback failed: {rollback}"
-                ));
-            }
-        }
-        return Err(error);
-    }
-
-    let final_policy = next_policy.unwrap_or(previous);
     *applied = Some(final_policy.clone());
     Ok(final_policy)
 }
@@ -1308,5 +1664,292 @@ mod tests {
         assert!(forward_section
             .contains("-A P2PREMOTE_FORWARD_SERVICES -d 192.168.1.0/24 -j RETURN"));
         assert!(!forward_section.contains("-A P2PREMOTE_FORWARD_SERVICES -j RETURN"));
+    }
+
+    /// PR 护栏 #1：同一份“已有具体网段 + 转发 Any TCP 22”基线策略，分别走
+    /// 发布目录联动（网段外新主机 TCP 443）、防火墙拦截放行、旧 LAN 保存三条入口，
+    /// 断言最终允许/拒绝端口与 Linux iptables 规则无静默扩权，且未确认快照必返回 SCOPE_EXPANDED_BY_ANY。
+    #[test]
+    fn pr_guardrail_1_three_entry_points_prevent_silent_privilege_escalation() {
+        let baseline = ServiceAccessPolicy {
+            rules: Some(vec![
+                AccessRule {
+                    target: "192.168.1.0/24".into(),
+                    protocol: AccessProtocol::Tcp,
+                    port_any: false,
+                    ports: vec![PortRange {
+                        start: 443,
+                        end: 443,
+                    }],
+                },
+                AccessRule {
+                    target: "any".into(),
+                    protocol: AccessProtocol::Tcp,
+                    port_any: false,
+                    ports: vec![PortRange { start: 22, end: 22 }],
+                },
+            ]),
+            ..Default::default()
+        }
+        .normalized()
+        .unwrap();
+
+        let confirmed_any = vec![AccessRule {
+            target: "any".into(),
+            protocol: AccessProtocol::Tcp,
+            port_any: false,
+            ports: vec![PortRange { start: 22, end: 22 }],
+        }];
+        let stale_any = vec![AccessRule {
+            target: "any".into(),
+            protocol: AccessProtocol::Tcp,
+            port_any: false,
+            ports: vec![PortRange { start: 80, end: 80 }],
+        }];
+
+        // ---- 入口 1：发布目录联动（网段外新主机 192.168.2.50 TCP 443） ----
+        let err_unconfirmed = crate::published_services::compute_adjusted_service_policy(
+            &baseline,
+            "lan_host",
+            "192.168.2.50",
+            "tcp",
+            443,
+            &[],
+        )
+        .unwrap_err();
+        let ac_err = access_control_error_of(&err_unconfirmed).unwrap();
+        assert_eq!(ac_err.code, ERR_CODE_SCOPE_EXPANDED_BY_ANY);
+        assert_eq!(
+            ac_err.details.as_ref().unwrap()["target"],
+            serde_json::json!("192.168.2.50/32")
+        );
+
+        let err_stale = crate::published_services::compute_adjusted_service_policy(
+            &baseline,
+            "lan_host",
+            "192.168.2.50",
+            "tcp",
+            443,
+            &stale_any,
+        )
+        .unwrap_err();
+        assert_eq!(
+            access_control_error_of(&err_stale).unwrap().code,
+            ERR_CODE_SCOPE_EXPANDED_BY_ANY
+        );
+
+        let from_published = crate::published_services::compute_adjusted_service_policy(
+            &baseline,
+            "lan_host",
+            "192.168.2.50",
+            "tcp",
+            443,
+            &confirmed_any,
+        )
+        .unwrap()
+        .unwrap();
+
+        // ---- 入口 2：防火墙拦截放行（同一网段外新主机 192.168.2.50 TCP 443） ----
+        let fw_err = crate::firewall_blocks::compute_allow_blocked_item_policy(
+            &baseline,
+            "forward",
+            "192.168.2.50",
+            "tcp",
+            443,
+            &[],
+        )
+        .unwrap_err();
+        assert_eq!(
+            access_control_error_of(&fw_err).unwrap().code,
+            ERR_CODE_SCOPE_EXPANDED_BY_ANY
+        );
+
+        let from_firewall = crate::firewall_blocks::compute_allow_blocked_item_policy(
+            &baseline,
+            "forward",
+            "192.168.2.50",
+            "tcp",
+            443,
+            &confirmed_any,
+        )
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(from_published, from_firewall);
+        for effective in [&from_published, &from_firewall] {
+            // 新主机 192.168.2.50 放行确认后的 TCP 443 与继承的 TCP 22，拒绝其他端口与协议。
+            assert!(effective.allows_service(false, &[], "lan_host", "192.168.2.50", "tcp", 443));
+            assert!(effective.allows_service(false, &[], "lan_host", "192.168.2.50", "tcp", 22));
+            assert!(!effective.allows_service(false, &[], "lan_host", "192.168.2.50", "tcp", 80));
+            assert!(!effective.allows_service(false, &[], "lan_host", "192.168.2.50", "tcp", 3389));
+            assert!(!effective.allows_service(false, &[], "lan_host", "192.168.2.50", "udp", 443));
+            // 既有网段 192.168.1.0/24 仅保持 TCP 443 + TCP 22，未扩权。
+            assert!(effective.allows_service(false, &[], "lan_host", "192.168.1.10", "tcp", 443));
+            assert!(effective.allows_service(false, &[], "lan_host", "192.168.1.10", "tcp", 22));
+            assert!(!effective.allows_service(false, &[], "lan_host", "192.168.1.10", "tcp", 80));
+            // 本机入站未受转发规则影响。
+            assert!(!effective.allows_service(false, &[], "virtual_ip", "", "tcp", 22));
+            assert!(!effective.allows_service(false, &[], "virtual_ip", "", "tcp", 443));
+
+            // 校验 Linux iptables 实际生成的规则。
+            let v4 = linux::rules(effective, false);
+            let (_, forward_section) = v4.split_once(":P2PREMOTE_FORWARD_SERVICES").unwrap();
+            assert!(forward_section.contains(
+                "-A P2PREMOTE_FORWARD_SERVICES -d 192.168.2.50/32 -p tcp --dport 443:443 -j RETURN"
+            ));
+            assert!(forward_section.contains(
+                "-A P2PREMOTE_FORWARD_SERVICES -d 192.168.2.50/32 -p tcp --dport 22:22 -j RETURN"
+            ));
+            assert!(!forward_section.contains("-d 192.168.2.50/32 -j RETURN"));
+            assert!(!forward_section.contains("-d 192.168.1.0/24 -j RETURN"));
+        }
+
+        // ---- 入口 3：旧 LAN 保存接口 ----
+        // 3a) 读回原样保存：必须无损保留原有细粒度规则与转发 Any，严禁静默改为 Any 全端口。
+        let legacy_noop =
+            compute_legacy_lan_access_policy(&baseline, true, &["192.168.1.0/24".to_string()])
+                .unwrap();
+        assert!(legacy_noop.is_none());
+        assert!(baseline.allows_service(false, &[], "lan_host", "192.168.1.10", "tcp", 443));
+        assert!(baseline.allows_service(false, &[], "lan_host", "192.168.1.10", "tcp", 22));
+        assert!(!baseline.allows_service(false, &[], "lan_host", "192.168.1.10", "tcp", 80));
+        assert!(!baseline.allows_service(false, &[], "lan_host", "192.168.2.50", "tcp", 443));
+
+        // 3b) 尝试通过旧 LAN 接口新增网段或清空网段（存在转发 Any 时）：必须显式拒绝。
+        let legacy_add_err = compute_legacy_lan_access_policy(
+            &baseline,
+            true,
+            &["192.168.1.0/24".to_string(), "192.168.2.50/32".to_string()],
+        )
+        .unwrap_err();
+        assert_eq!(
+            access_control_error_of(&legacy_add_err).unwrap().code,
+            ERR_CODE_LEGACY_LAN_LOSSY_EDIT
+        );
+        let legacy_disable_err = compute_legacy_lan_access_policy(&baseline, false, &[]).unwrap_err();
+        assert_eq!(
+            access_control_error_of(&legacy_disable_err).unwrap().code,
+            ERR_CODE_LEGACY_LAN_LOSSY_EDIT
+        );
+    }
+
+    #[test]
+    fn legacy_lan_policy_preserves_unchanged_granular_cidrs_and_rejects_lossy_edits() {
+        let current = ServiceAccessPolicy {
+            rules: Some(vec![
+                AccessRule {
+                    target: "local".into(),
+                    protocol: AccessProtocol::Tcp,
+                    port_any: false,
+                    ports: vec![PortRange {
+                        start: 3389,
+                        end: 3389,
+                    }],
+                },
+                AccessRule {
+                    target: "192.168.1.50/32".into(),
+                    protocol: AccessProtocol::Tcp,
+                    port_any: false,
+                    ports: vec![PortRange {
+                        start: 443,
+                        end: 443,
+                    }],
+                },
+                AccessRule {
+                    target: "10.0.0.0/24".into(),
+                    protocol: AccessProtocol::Any,
+                    port_any: true,
+                    ports: Vec::new(),
+                },
+            ]),
+            ..Default::default()
+        }
+        .normalized()
+        .unwrap();
+
+        // 保留细粒度 /32、删除纯旧式 Any 全端口网段 10.0.0.0/24、新增不重叠新网段 172.16.0.0/24：
+        let next = compute_legacy_lan_access_policy(
+            &current,
+            true,
+            &["192.168.1.50/32".into(), "172.16.0.0/24".into()],
+        )
+        .unwrap()
+        .unwrap();
+        assert!(next.allows_service(false, &[], "virtual_ip", "", "tcp", 3389));
+        assert!(next.allows_service(false, &[], "lan_host", "192.168.1.50", "tcp", 443));
+        assert!(!next.allows_service(false, &[], "lan_host", "192.168.1.50", "tcp", 80));
+        assert!(!next.allows_service(false, &[], "lan_host", "10.0.0.8", "tcp", 80));
+        assert!(next.allows_service(false, &[], "lan_host", "172.16.0.8", "tcp", 80));
+
+        // 试图新增与细粒度 /32 重叠的 192.168.1.0/24（会静默把 192.168.1.50 扩为全端口）：拒绝。
+        let overlap_err = compute_legacy_lan_access_policy(
+            &current,
+            true,
+            &[
+                "192.168.1.50/32".into(),
+                "10.0.0.0/24".into(),
+                "192.168.1.0/24".into(),
+            ],
+        )
+        .unwrap_err();
+        assert_eq!(
+            access_control_error_of(&overlap_err).unwrap().code,
+            ERR_CODE_LEGACY_LAN_LOSSY_EDIT
+        );
+
+        // 试图通过旧接口移除细粒度网段 192.168.1.50/32：拒绝。
+        let remove_granular_err =
+            compute_legacy_lan_access_policy(&current, true, &["10.0.0.0/24".into()]).unwrap_err();
+        assert_eq!(
+            access_control_error_of(&remove_granular_err).unwrap().code,
+            ERR_CODE_LEGACY_LAN_LOSSY_EDIT
+        );
+    }
+
+    #[test]
+    fn shared_policy_transaction_rolls_back_on_apply_or_persist_failure() {
+        let prev = ServiceAccessPolicy {
+            rules: Some(vec![AccessRule {
+                target: "local".into(),
+                protocol: AccessProtocol::Tcp,
+                port_any: false,
+                ports: vec![PortRange { start: 22, end: 22 }],
+            }]),
+            ..Default::default()
+        }
+        .normalized()
+        .unwrap();
+        let next = ServiceAccessPolicy {
+            rules: Some(vec![AccessRule {
+                target: "local".into(),
+                protocol: AccessProtocol::Tcp,
+                port_any: false,
+                ports: vec![PortRange {
+                    start: 443,
+                    end: 443,
+                }],
+            }]),
+            ..Default::default()
+        }
+        .normalized()
+        .unwrap();
+
+        let mut rolled_back = false;
+        let err = execute_policy_transaction(
+            prev.clone(),
+            false,
+            &[],
+            |_| Ok(Some(next.clone())),
+            |_| Ok(()),
+            |p| {
+                assert_eq!(p, &prev);
+                rolled_back = true;
+                Ok(())
+            },
+            |_| Err(anyhow!("disk full")),
+        )
+        .unwrap_err();
+        assert!(rolled_back);
+        assert!(err.to_string().contains("disk full"));
     }
 }

@@ -147,9 +147,9 @@ void main() {
     expect(find.byType(Tooltip), findsOneWidget);
     sidebarCollapsed.value = true;
     await tester.pumpAndSettle();
-    // 收起态：导航仅剩图标，三个导航项与侧栏开关都启用 Tooltip。
+    // 收起态：导航仅剩图标，四个导航项（含防火墙）与侧栏开关都启用 Tooltip。
     expect(find.text('My devices'), findsNothing);
-    expect(find.byType(Tooltip), findsNWidgets(4));
+    expect(find.byType(Tooltip), findsNWidgets(5));
     await tester.pumpWidget(const SizedBox());
     sidebarCollapsed.value = false;
   });

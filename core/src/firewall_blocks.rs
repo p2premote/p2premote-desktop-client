@@ -302,7 +302,7 @@ pub fn start_linux_nflog_listener_once() {
 fn spawn_nflog_thread() -> Result<()> {
     // Raw Netlink NETLINK_NETFILTER (12) socket listening to NFULNL groups 100 (local) and 101 (forward).
     // UAPI constants per linux/netfilter/nfnetlink_log.h:
-    //   NFULNL_CFG_CMD_BIND = 1, NFULNL_CFG_CMD_PF_BIND = 3, NFULNL_CFG_CMD_PF_UNBIND = 4.
+    //   NFULNL_CFG_CMD_BIND = 1.
     const AF_NETLINK: libc::c_int = 16;
     const SOCK_RAW: libc::c_int = 3;
     const NETLINK_NETFILTER: libc::c_int = 12;
@@ -314,8 +314,6 @@ fn spawn_nflog_thread() -> Result<()> {
     const NFULA_CFG_CMD: u16 = 1;
     const NFULA_CFG_MODE: u16 = 2;
     const NFULNL_CFG_CMD_BIND: u8 = 1;
-    const NFULNL_CFG_CMD_PF_BIND: u8 = 3;
-    const NFULNL_CFG_CMD_PF_UNBIND: u8 = 4;
     const NFULNL_COPY_PACKET: u8 = 2;
 
     let fd = unsafe { libc::socket(AF_NETLINK, SOCK_RAW, NETLINK_NETFILTER) };
@@ -453,7 +451,7 @@ fn spawn_nflog_thread() -> Result<()> {
     }
 
     let af_inet = libc::AF_INET as u8;
-    // Bind only groups 100 & 101; xt_NFLOG already selects the logger without mutating default PF logger.
+    // Bind NFLOG groups 100 (local) and 101 (forward).
     let setup_res = (|| -> Result<()> {
         send_group_bind_and_verify_ack(fd, 1, 100, af_inet, 128)?;
         send_group_bind_and_verify_ack(fd, 2, 101, af_inet, 128)?;
@@ -670,61 +668,30 @@ pub fn clear() -> Result<()> {
     Ok(())
 }
 
-fn any_rule_covered_by_expected(current: &AccessRule, expected: &[AccessRule]) -> bool {
-    for exp in expected {
-        if exp.target != "any" {
-            continue;
-        }
-        if exp.protocol == AccessProtocol::Any && exp.port_any {
-            return true;
-        }
-        let proto_covers = exp.protocol == current.protocol
-            || (exp.protocol == AccessProtocol::Any
-                && matches!(current.protocol, AccessProtocol::Tcp | AccessProtocol::Udp));
-        if !proto_covers {
-            continue;
-        }
-        if current.protocol == AccessProtocol::Icmp || exp.port_any {
-            return true;
-        }
-        if current.port_any {
-            continue;
-        }
-        let all_ports_covered = current.ports.iter().all(|cr| {
-            exp.ports
-                .iter()
-                .any(|er| cr.start >= er.start && cr.end <= er.end)
-        });
-        if all_ports_covered {
-            return true;
-        }
-    }
-    false
-}
-
-/// Atomically add a minimal-privilege allow rule for a blocked item inside the policy lock.
-/// Rejects the commit with `SCOPE_EXPANDED_BY_ANY` if adding a new forwarding `/32` would
-/// grant any forwarding `any` permission beyond `expected_any_rules`.
-pub fn allow_blocked_item(
+/// 纯函数计算单条防火墙拦截项的最小权限放行策略（供策略锁事务与单元测试共用）。
+/// 若新增转发 `/32` 会导致转发 `any` 规则覆盖范围超出 `expected_any_rules`，返回 `SCOPE_EXPANDED_BY_ANY`。
+pub fn compute_allow_blocked_item_policy(
+    current: &ServiceAccessPolicy,
     scope: &str,
     dst_ip: &str,
     protocol: &str,
     port: u16,
     expected_any_rules: &[AccessRule],
-) -> Result<()> {
+) -> Result<Option<ServiceAccessPolicy>> {
     let is_forward = match scope.trim().to_ascii_lowercase().as_str() {
         "local" => false,
         "forward" => true,
         other => return Err(anyhow!("Unsupported block scope: {other}")),
     };
-    let target = if is_forward {
+    let (target, parsed_forward_ip) = if is_forward {
         let parsed: Ipv4Addr = dst_ip
             .trim()
             .parse()
             .map_err(|_| anyhow!("Invalid forwarded IPv4 address: {dst_ip}"))?;
-        format!("{parsed}/32")
+        let ip_str = parsed.to_string();
+        (format!("{ip_str}/32"), Some(ip_str))
     } else {
-        "local".to_string()
+        ("local".to_string(), None)
     };
     let (proto, port_any, ports) = match protocol.trim().to_ascii_lowercase().as_str() {
         "tcp" => {
@@ -757,52 +724,120 @@ pub fn allow_blocked_item(
         other => return Err(anyhow!("Unsupported protocol for allow rule: {other}")),
     };
 
-    let normalized_expected: Vec<AccessRule> = expected_any_rules
-        .iter()
-        .filter(|r| r.target.trim().eq_ignore_ascii_case("any"))
-        .cloned()
-        .collect();
+    if let Some(ref forward_ip) = parsed_forward_ip {
+        crate::service_access::validate_forwarding_any_scope_expansion(
+            current,
+            forward_ip,
+            expected_any_rules,
+        )?;
+    }
 
+    let mut rules = current.rules.clone().unwrap_or_default();
+    rules.push(AccessRule {
+        target,
+        protocol: proto,
+        port_any,
+        ports,
+    });
+    let next = ServiceAccessPolicy {
+        rules: Some(rules),
+        ..Default::default()
+    }
+    .normalized()?;
+    if &next == current {
+        Ok(None)
+    } else {
+        Ok(Some(next))
+    }
+}
+
+/// Atomically add a minimal-privilege allow rule for a blocked item inside the policy lock.
+/// Rejects the commit with `SCOPE_EXPANDED_BY_ANY` if adding a new forwarding `/32` would
+/// grant any forwarding `any` permission beyond `expected_any_rules`.
+pub fn allow_blocked_item(
+    scope: &str,
+    dst_ip: &str,
+    protocol: &str,
+    port: u16,
+    expected_any_rules: &[AccessRule],
+) -> Result<ServiceAccessPolicy> {
     crate::service_access::update_with_settings(
         |current| {
-            let mut rules = current.rules.clone().unwrap_or_default();
-            if is_forward {
-                let already_covered = crate::published_services::ip_in_cidrs(
-                    dst_ip.trim(),
-                    &current.derived_lan_cidrs(),
-                );
-                if !already_covered {
-                    let has_unconfirmed_any = rules
-                        .iter()
-                        .filter(|r| r.target == "any")
-                        .any(|r| !any_rule_covered_by_expected(r, &normalized_expected));
-                    if has_unconfirmed_any {
-                        return Err(anyhow!(
-                            "SCOPE_EXPANDED_BY_ANY: adding {target} expands unconfirmed forwarding Any rules"
-                        ));
-                    }
-                }
-            }
-            rules.push(AccessRule {
-                target: target.clone(),
-                protocol: proto,
-                port_any,
-                ports: ports.clone(),
-            });
-            let next = ServiceAccessPolicy {
-                rules: Some(rules),
-                ..Default::default()
-            }
-            .normalized()?;
-            if &next == current {
-                Ok(None)
-            } else {
-                Ok(Some(next))
-            }
+            compute_allow_blocked_item_policy(
+                current,
+                scope,
+                dst_ip,
+                protocol,
+                port,
+                expected_any_rules,
+            )
         },
         |_| Ok(()),
-    )?;
-    Ok(())
+    )
+}
+
+/// 解耦“放行策略提交”与“拦截快照刷新”：
+/// - 放行提交失败时直接返回错误；
+/// - 放行提交成功后即便读取快照失败，也返回成功结果，并显式标记 `snapshot_refreshed: false`、`snapshot: null` 与 `snapshot_error`。
+fn allow_blocked_item_with_snapshot_via<A, S>(
+    allow_fn: A,
+    snapshot_fn: S,
+) -> Result<serde_json::Value>
+where
+    A: FnOnce() -> Result<ServiceAccessPolicy>,
+    S: FnOnce() -> Result<serde_json::Value>,
+{
+    let committed_policy = allow_fn()?;
+    match snapshot_fn() {
+        Ok(snap) => {
+            let mut body = serde_json::Map::new();
+            if let Some(obj) = snap.as_object() {
+                for (k, v) in obj {
+                    body.insert(k.clone(), v.clone());
+                }
+            }
+            body.insert("allowed".to_string(), serde_json::Value::Bool(true));
+            body.entry("policy_applied".to_string())
+                .or_insert_with(|| serde_json::Value::Bool(true));
+            body.entry("policy".to_string()).or_insert_with(|| {
+                serde_json::to_value(&committed_policy).unwrap_or(serde_json::Value::Null)
+            });
+            body.insert(
+                "snapshot_refreshed".to_string(),
+                serde_json::Value::Bool(true),
+            );
+            body.insert("snapshot_error".to_string(), serde_json::Value::Null);
+            body.insert("snapshot".to_string(), snap);
+            Ok(serde_json::Value::Object(body))
+        }
+        Err(err) => {
+            tracing::warn!("[firewall_blocks] allow succeeded but snapshot refresh failed: {err}");
+            Ok(serde_json::json!({
+                "allowed": true,
+                "policy_applied": true,
+                "policy": committed_policy,
+                "snapshot_refreshed": false,
+                "snapshot": null,
+                "snapshot_error": err.to_string(),
+            }))
+        }
+    }
+}
+
+/// 执行原子放行并尽力刷新拦截快照（写入与快照刷新结果分离）。
+pub fn allow_blocked_item_with_snapshot(
+    scope: &str,
+    dst_ip: &str,
+    protocol: &str,
+    port: u16,
+    expected_any_rules: &[AccessRule],
+    peer_ip_to_device: &HashMap<String, (i64, String)>,
+    peer_ip_to_routes: &HashMap<String, Vec<String>>,
+) -> Result<serde_json::Value> {
+    allow_blocked_item_with_snapshot_via(
+        || allow_blocked_item(scope, dst_ip, protocol, port, expected_any_rules),
+        || snapshot(peer_ip_to_device, peer_ip_to_routes),
+    )
 }
 
 #[cfg(test)]
@@ -870,5 +905,107 @@ mod tests {
         assert_eq!(key2.protocol, "icmp");
         assert_eq!(key2.dst_port, 0);
         assert!(!key2.diagnostic);
+    }
+
+    /// PR 护栏 #3：放行写入已提交落盘，随后读取拦截快照失败。
+    /// 断言策略已持久化，且响应明确返回 `allowed: true` + `snapshot_refreshed: false` + `snapshot: null` + `snapshot_error`。
+    #[test]
+    fn pr_guardrail_3_allow_commit_succeeds_and_persists_even_when_snapshot_refresh_fails() {
+        let temp_path = std::env::temp_dir().join(format!(
+            "p2premote_guardrail3_{}_{}.json",
+            std::process::id(),
+            now_unix_ms()
+        ));
+
+        let baseline = ServiceAccessPolicy {
+            rules: Some(vec![AccessRule {
+                target: "192.168.1.0/24".into(),
+                protocol: AccessProtocol::Tcp,
+                port_any: false,
+                ports: vec![PortRange {
+                    start: 443,
+                    end: 443,
+                }],
+            }]),
+            ..Default::default()
+        }
+        .normalized()
+        .unwrap();
+
+        let response = allow_blocked_item_with_snapshot_via(
+            || {
+                let next = compute_allow_blocked_item_policy(
+                    &baseline,
+                    "forward",
+                    "192.168.2.50",
+                    "tcp",
+                    8443,
+                    &[],
+                )?
+                .expect("new rule must produce updated policy");
+                // 模拟策略写入磁盘持久化成功。
+                std::fs::write(&temp_path, serde_json::to_vec(&next)?)?;
+                Ok(next)
+            },
+            || Err(anyhow!("FFI block counter read failed")),
+        )
+        .expect("commit succeeded so overall call must not fail");
+
+        // 1) 校验策略确实已经落盘持久化。
+        let persisted: ServiceAccessPolicy =
+            serde_json::from_slice(&std::fs::read(&temp_path).unwrap()).unwrap();
+        let _ = std::fs::remove_file(&temp_path);
+        assert!(persisted.allows_service(false, &[], "lan_host", "192.168.2.50", "tcp", 8443));
+        assert!(!persisted.allows_service(false, &[], "lan_host", "192.168.2.50", "tcp", 80));
+
+        // 2) 校验返回结构明确区分写入成功与快照刷新失败。
+        assert_eq!(response["allowed"], serde_json::json!(true));
+        assert_eq!(response["policy_applied"], serde_json::json!(true));
+        assert_eq!(
+            response["policy"],
+            serde_json::to_value(&persisted).unwrap()
+        );
+        assert_eq!(response["snapshot_refreshed"], serde_json::json!(false));
+        assert!(response["snapshot"].is_null());
+        assert_eq!(
+            response["snapshot_error"],
+            serde_json::json!("FFI block counter read failed")
+        );
+
+        // 3) 快照读取成功时同时返回新旧兼容字段。
+        let ok_response = allow_blocked_item_with_snapshot_via(
+            || Ok(persisted.clone()),
+            || {
+                Ok(serde_json::json!({
+                    "mode": "detail",
+                    "started_at_ms": 123,
+                    "local_dropped": 1,
+                    "forward_dropped": 2,
+                    "policy_applied": true,
+                    "policy": persisted,
+                    "active_tunnel_routes": ["192.168.1.0/24"],
+                    "items": [],
+                }))
+            },
+        )
+        .unwrap();
+        assert_eq!(ok_response["allowed"], serde_json::json!(true));
+        assert_eq!(ok_response["snapshot_refreshed"], serde_json::json!(true));
+        assert!(ok_response["snapshot_error"].is_null());
+        assert_eq!(ok_response["mode"], serde_json::json!("detail"));
+        assert_eq!(ok_response["snapshot"]["forward_dropped"], serde_json::json!(2));
+
+        // 4) 放行本身失败时不得调用快照读取，直接返回错误。
+        let mut snapshot_called = false;
+        let err = allow_blocked_item_with_snapshot_via(
+            || Err(anyhow!("apply rejected")),
+            || {
+                snapshot_called = true;
+                Ok(serde_json::json!({}))
+            },
+        )
+        .unwrap_err();
+        assert!(!snapshot_called);
+        assert!(err.to_string().contains("apply rejected"));
     }
 }

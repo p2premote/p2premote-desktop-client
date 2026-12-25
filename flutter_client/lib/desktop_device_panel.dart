@@ -38,6 +38,8 @@ class DesktopDevicePanel extends StatefulWidget {
       this.onDisableTcpRetry,
       this.onNetworkHelp,
       this.externalTools = const [],
+      this.externalToolsError,
+      this.onReloadExternalTools,
       this.desktopComponent,
       this.onLaunchExternalTool,
       this.onLaunchToolForService,
@@ -62,6 +64,8 @@ class DesktopDevicePanel extends StatefulWidget {
   final Map? autoKeep;
   final Map<String, dynamic>? desktopComponent;
   final List<Map<String, dynamic>> externalTools;
+  final String? externalToolsError;
+  final VoidCallback? onReloadExternalTools;
   final ValueChanged<Map<String, dynamic>>? onLaunchExternalTool;
   final void Function(
     Map<String, dynamic> tool,
@@ -491,6 +495,39 @@ class _DesktopDevicePanelState extends State<DesktopDevicePanel> {
                     label: Text(context.tr('管理工具')))
                 : null),
         const SizedBox(height: 8),
+        if (!ClientPlatform.isBrowserWeb &&
+            widget.externalToolsError != null &&
+            widget.externalToolsError!.isNotEmpty) ...[
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: palette.statusBackground(palette.danger),
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Icon(Icons.error_outline, size: 16, color: palette.danger),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: SelectableText(
+                    widget.externalToolsError!,
+                    style: Theme.of(context)
+                        .textTheme
+                        .bodySmall
+                        ?.copyWith(color: palette.danger),
+                  ),
+                ),
+                if (widget.onReloadExternalTools != null)
+                  TextButton(
+                    onPressed: widget.busy ? null : widget.onReloadExternalTools,
+                    child: Text(context.tr('重试')),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
+        ],
         Builder(builder: (context) {
           final visibleTools = widget.externalTools
               .where((tool) =>

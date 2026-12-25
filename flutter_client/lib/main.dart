@@ -207,6 +207,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
   Map<String, dynamic> status = {};
   List<Map<String, dynamic>> devices = [];
   List<Map<String, dynamic>> externalTools = [];
+  String? externalToolsError;
   String? _lastSyncedRustDeskPath;
   bool? _lastSyncedComponentInstalled;
   List<Map<String, dynamic>> get orderedDevices {
@@ -775,9 +776,15 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
       final pathNow = comp['executable_path']?.toString();
       if (_lastSyncedComponentInstalled != installedNow ||
           _lastSyncedRustDeskPath != pathNow) {
+        final hadPrevious = _lastSyncedComponentInstalled != null;
         _lastSyncedComponentInstalled = installedNow;
         _lastSyncedRustDeskPath = pathNow;
-        unawaited(loadExternalTools(rustdeskPath: pathNow));
+        if (hadPrevious || installedNow) {
+          unawaited(loadExternalTools(
+            rustdeskPath: installedNow ? pathNow : null,
+            syncManaged: true,
+          ));
+        }
       }
     }
 
@@ -1267,24 +1274,38 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> loadExternalTools({String? rustdeskPath}) async {
+  Future<void> loadExternalTools({
+    String? rustdeskPath,
+    bool syncManaged = false,
+  }) async {
     if (ClientPlatform.isBrowserWeb) return;
     try {
       final compPath = rustdeskPath ??
           (status['desktop_component'] as Map?)?['executable_path']?.toString();
-      final raw = await bridge.value('GetExternalTools', {
-        if (compPath != null && compPath.isNotEmpty)
-          'rustdesk_tiny_path': compPath,
-      });
-      if (raw is Map && mounted) {
+      final raw = await fetchExternalTools(
+        bridge,
+        syncManaged: syncManaged,
+        rustdeskPath: compPath,
+      );
+      if (raw != null && mounted) {
         final list = (raw['tools'] as List? ?? [])
             .whereType<Map>()
             .map((e) => Map<String, dynamic>.from(e))
             .toList();
-        setState(() => externalTools = list);
+        setState(() {
+          externalTools = list;
+          externalToolsError = null;
+        });
       }
-    } catch (_) {
-      // Widget 测试或精简 mock 桥接未实现 GetExternalTools 时静默忽略。
+    } catch (failure) {
+      if (isUnsupportedBridgeCommandError(failure, 'GetExternalTools') ||
+          isUnsupportedBridgeCommandError(failure, 'SyncExternalTools')) {
+        return;
+      }
+      // 真实配置解析或 IO 错误：保留已有合法工具快照，不静默吞掉。
+      if (mounted) {
+        setState(() => externalToolsError = failure.toString());
+      }
     }
   }
 
@@ -2828,6 +2849,25 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                                         color: Theme.of(context)
                                             .colorScheme
                                             .error)))),
+                      if (externalToolsError != null &&
+                          (device == null ||
+                              device['device_id'] == status['device_id']))
+                        FluentCard(
+                            child: Padding(
+                                padding: const EdgeInsets.all(12),
+                                child: Row(children: [
+                                  Expanded(
+                                      child: SelectableText(externalToolsError!,
+                                          style: TextStyle(
+                                              color: Theme.of(context)
+                                                  .colorScheme
+                                                  .error))),
+                                  TextButton(
+                                      onPressed: busy
+                                          ? null
+                                          : () => loadExternalTools(),
+                                      child: Text(context.tr('重试'))),
+                                ]))),
                       if (needsRegistration) registrationCard(),
                       if (device != null) ...[
                         DesktopDevicePanel(
@@ -2850,6 +2890,8 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                             onRemote: () => launchRustDeskForDevice(device),
                             onRdp: () => launchRdpForDevice(device),
                             externalTools: externalTools,
+                            externalToolsError: externalToolsError,
+                            onReloadExternalTools: () => loadExternalTools(),
                             desktopComponent: status['desktop_component'] is Map
                                 ? Map<String, dynamic>.from(
                                     status['desktop_component'] as Map)

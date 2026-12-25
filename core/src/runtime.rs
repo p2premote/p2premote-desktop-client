@@ -1172,23 +1172,26 @@ fn is_auth_session_error(error: &anyhow::Error) -> bool {
     .any(|needle| error.contains(needle))
 }
 
+/// 主动登出与会话吊销共用的内存会话态与自动保持状态重置；
+/// 重连意图与对外状态提示由调用方按各自路径语义分别处理。
+pub(super) fn reset_session_memory_state(
+    shared: &Arc<Mutex<SharedRuntimeState>>,
+    reconnect_requested: bool,
+) {
+    let mut state = shared.lock();
+    state.current_user_id = None;
+    state.login_session_enabled = false;
+    state.reconnect_requested = reconnect_requested;
+    state.device_registration_abandoned = false;
+    clear_auto_keep_runtime_state(&mut state);
+}
+
 async fn invalidate_saved_session(shared: &Arc<Mutex<SharedRuntimeState>>) -> Result<()> {
     crate::traversal::cancel_ws_sessions();
     cancel_all_active_tunnel_jobs(shared);
     cancel_all_wgvpn_jobs(shared).await;
     let cleared = crate::config::clear_persisted_credentials();
-    {
-        let mut state = shared.lock();
-        state.login_session_enabled = false;
-        state.reconnect_requested = false;
-        state.current_user_id = None;
-        state.device_registration_abandoned = false;
-        state.auto_keep_settings.clear();
-        state.auto_keep_retries.clear();
-        // 登出/重置同时清除休眠唤醒抑制集合,重新登录后不残留旧抑制。
-        state.auto_keep_sleep_suppressed.clear();
-        state.status.auto_keep_statuses.clear();
-    }
+    reset_session_memory_state(shared, false);
     update_status(shared, |status| {
         status.logged_in = false;
         status.ws_connected = false;

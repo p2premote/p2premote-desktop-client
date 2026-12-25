@@ -153,6 +153,8 @@ tar.gz、deb 和 rpm 都把程序、配置、日志及运行数据集中在 `/op
 
 ## 常用检查
 
+合并前 PR 审查护栏与本地测试命令见 [docs/pr-review-guardrails.md](docs/pr-review-guardrails.md)。
+
 ```bash
 file artifacts/linux-headless/*
 docker image inspect p2premote/client:1.6.4

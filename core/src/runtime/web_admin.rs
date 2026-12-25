@@ -140,15 +140,74 @@ struct LanAccessArgs {
     cidrs: Vec<String>,
 }
 
+/// Web Admin 统一结构化错误载荷：始终同时提供 `code` 与可读 `message`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WebCommandError {
+    code: String,
+    message: String,
+    retryable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    details: Option<serde_json::Value>,
+}
+
+impl WebCommandError {
+    fn new(code: impl Into<String>, message: impl Into<String>, retryable: bool) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+            retryable,
+            details: None,
+        }
+    }
+
+    fn from_command_response(
+        message: String,
+        error: Option<crate::control::CommandError>,
+        details: Option<serde_json::Value>,
+    ) -> Self {
+        let resolved = error.or_else(|| crate::control::CommandError::from_legacy_message(&message));
+        let (code, retryable) = match resolved {
+            Some(err) => (err.code, err.retryable),
+            None => ("COMMAND_FAILED".to_string(), false),
+        };
+        let msg = if message.trim().is_empty() {
+            code.clone()
+        } else {
+            message
+        };
+        Self {
+            code,
+            message: msg,
+            retryable,
+            details,
+        }
+    }
+}
+
+impl From<String> for WebCommandError {
+    fn from(message: String) -> Self {
+        if message.starts_with("missing ") {
+            return Self::new("INVALID_ARGUMENT", message, false);
+        }
+        Self::from_command_response(message, None, None)
+    }
+}
+
+impl std::fmt::Display for WebCommandError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for WebCommandError {}
+
 fn command_args<T: serde::de::DeserializeOwned>(
     args: serde_json::Value,
-) -> Result<T, crate::control::CommandFailure> {
+) -> Result<T, WebCommandError> {
     serde_json::from_value(args).map_err(|error| {
         tracing::debug!(%error, "invalid Web command arguments");
-        crate::control::CommandFailure::Structured(crate::control::CommandError::new(
-            "INVALID_ARGUMENT",
-            false,
-        ))
+        WebCommandError::new("INVALID_ARGUMENT", "INVALID_ARGUMENT", false)
     })
 }
 
@@ -168,7 +227,7 @@ struct WebInvokeResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     value: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<crate::control::CommandFailure>,
+    error: Option<WebCommandError>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1265,7 +1324,11 @@ async fn web_invoke(
             Json(WebInvokeResponse {
                 ok: false,
                 value: None,
-                error: Some("forbidden_origin".to_string().into()),
+                error: Some(WebCommandError::new(
+                    "FORBIDDEN_ORIGIN",
+                    "forbidden_origin",
+                    false,
+                )),
             }),
         );
     }
@@ -1275,7 +1338,11 @@ async fn web_invoke(
             Json(WebInvokeResponse {
                 ok: false,
                 value: None,
-                error: Some("web_auth_required".to_string().into()),
+                error: Some(WebCommandError::new(
+                    "WEB_AUTH_REQUIRED",
+                    "web_auth_required",
+                    false,
+                )),
             }),
         );
     }
@@ -1303,7 +1370,7 @@ async fn handle_web_command(
     command: &str,
     args: serde_json::Value,
     state: &WebAdminState,
-) -> Result<serde_json::Value, crate::control::CommandFailure> {
+) -> Result<serde_json::Value, WebCommandError> {
     match command {
         "flutter_command" => {
             let data: Data = command_args(args)?;
@@ -1801,10 +1868,14 @@ fn flutter_web_command_allowed(data: &Data) -> bool {
 async fn dispatch_web_data(
     data: Data,
     state: &WebAdminState,
-) -> Result<Data, crate::control::CommandFailure> {
-    let response = handle_data(data, &state.shared)
-        .await
-        .ok_or_else(|| "service command produced no response".to_string())?;
+) -> Result<Data, WebCommandError> {
+    let response = handle_data(data, &state.shared).await.ok_or_else(|| {
+        WebCommandError::new(
+            "COMMAND_FAILED",
+            "service command produced no response",
+            false,
+        )
+    })?;
     {
         let runtime = state.shared.lock();
         if runtime.reconnect_requested || runtime.shutdown_requested {
@@ -1816,21 +1887,53 @@ async fn dispatch_web_data(
             ok: false,
             message,
             error,
+            data,
             ..
-        } => Err(error
-            .clone()
-            .map(crate::control::CommandFailure::Structured)
-            .unwrap_or_else(|| message.clone().into())),
+        } => Err(WebCommandError::from_command_response(
+            message.clone(),
+            error.clone(),
+            data.clone(),
+        )),
         _ => Ok(response),
     }
 }
 
-fn command_data(resp: Data) -> Result<serde_json::Value, crate::control::CommandFailure> {
-    crate::control::decode_command_data(resp)
+fn command_data(resp: Data) -> Result<serde_json::Value, WebCommandError> {
+    match resp {
+        Data::CommandResponse { ok: true, data, .. } => {
+            Ok(data.unwrap_or(serde_json::Value::Null))
+        }
+        Data::CommandResponse {
+            message,
+            error,
+            data,
+            ..
+        } => Err(WebCommandError::from_command_response(message, error, data)),
+        other => Err(WebCommandError::new(
+            "COMMAND_FAILED",
+            format!("unexpected service response: {other:?}"),
+            false,
+        )),
+    }
 }
 
-fn command_message(resp: Data) -> Result<serde_json::Value, crate::control::CommandFailure> {
-    crate::control::decode_command_message(resp).map(serde_json::Value::String)
+fn command_message(resp: Data) -> Result<serde_json::Value, WebCommandError> {
+    match resp {
+        Data::CommandResponse {
+            ok: true, message, ..
+        } => Ok(serde_json::Value::String(message)),
+        Data::CommandResponse {
+            message,
+            error,
+            data,
+            ..
+        } => Err(WebCommandError::from_command_response(message, error, data)),
+        other => Err(WebCommandError::new(
+            "COMMAND_FAILED",
+            format!("unexpected service response: {other:?}"),
+            false,
+        )),
+    }
 }
 
 fn web_status_value(state: &WebAdminState) -> serde_json::Value {
@@ -1852,7 +1955,7 @@ fn web_status_value(state: &WebAdminState) -> serde_json::Value {
 
 async fn web_settings_value(
     state: &WebAdminState,
-) -> Result<serde_json::Value, crate::control::CommandFailure> {
+) -> Result<serde_json::Value, WebCommandError> {
     let data = command_data(dispatch_web_data(Data::GetLoginPreferences, state).await?)?;
     Ok(serde_json::json!({
         "auto_start": data.get("auto_start").and_then(|value| value.as_bool()).unwrap_or(false),
@@ -1888,7 +1991,7 @@ fn set_service_auto_start_type(enabled: bool) -> anyhow::Result<()> {
 async fn set_web_auto_start(
     enabled: bool,
     state: &WebAdminState,
-) -> Result<serde_json::Value, crate::control::CommandFailure> {
+) -> Result<serde_json::Value, WebCommandError> {
     #[cfg(target_os = "linux")]
     return dispatch_web_data(Data::SetAutoStartConfig { enabled }, state)
         .await
@@ -1909,8 +2012,8 @@ async fn set_web_auto_start(
 async fn update_auto_start_with(
     enabled: bool,
     set_type: impl Fn(bool) -> anyhow::Result<()>,
-    save: impl std::future::Future<Output = Result<Data, crate::control::CommandFailure>>,
-) -> Result<serde_json::Value, crate::control::CommandFailure> {
+    save: impl std::future::Future<Output = Result<Data, WebCommandError>>,
+) -> Result<serde_json::Value, WebCommandError> {
     set_type(enabled).map_err(|err| err.to_string())?;
     if let Err(err) = save.await {
         // 状态持久化失败则回滚服务启动类型，避免开关与实际自启状态漂移
@@ -2114,7 +2217,11 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             serde_json::to_value(error).unwrap(),
-            serde_json::json!({"code": "NETWORK_DNS_FAILED", "retryable": true})
+            serde_json::json!({
+                "code": "NETWORK_DNS_FAILED",
+                "message": "diagnostic may change",
+                "retryable": true
+            })
         );
     }
 
