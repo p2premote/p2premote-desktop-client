@@ -345,26 +345,18 @@ pub fn compute_adjusted_service_policy(
         }
         other => return Err(anyhow!("不支持的寻址方式: {other}")),
     };
-    let mut rules = current.rules.clone().unwrap_or_default();
-    rules.push(AccessRule {
-        target,
-        protocol: proto,
-        port_any: false,
-        ports: vec![PortRange {
-            start: port,
-            end: port,
-        }],
-    });
-    let next = ServiceAccessPolicy {
-        rules: Some(rules),
-        ..Default::default()
-    }
-    .normalized()?;
-    if &next == current {
-        Ok(None)
-    } else {
-        Ok(Some(next))
-    }
+    crate::service_access::append_rule_if_changed(
+        current,
+        AccessRule {
+            target,
+            protocol: proto,
+            port_any: false,
+            ports: vec![PortRange {
+                start: port,
+                end: port,
+            }],
+        },
+    )
 }
 
 /// 按显式 `ExposeLanHost` 指令计算目标统一策略（复用共享 Any 范围校验，已全开放覆盖时跳过重复 `/32`）。
@@ -396,23 +388,15 @@ pub fn compute_expose_lan_host_policy(
         return Ok(None);
     }
 
-    let mut next_rules = rules.to_vec();
-    next_rules.push(AccessRule {
-        target: format!("{ip_str}/32"),
-        protocol: AccessProtocol::Any,
-        port_any: true,
-        ports: Vec::new(),
-    });
-    let next = ServiceAccessPolicy {
-        rules: Some(next_rules),
-        ..Default::default()
-    }
-    .normalized()?;
-    if &next == current {
-        Ok(None)
-    } else {
-        Ok(Some(next))
-    }
+    crate::service_access::append_rule_if_changed(
+        current,
+        AccessRule {
+            target: format!("{ip_str}/32"),
+            protocol: AccessProtocol::Any,
+            port_any: true,
+            ports: Vec::new(),
+        },
+    )
 }
 
 /// 为单条已发布服务生成结构化联动预览（含目标、传输层协议、端口及会新继承的转发 `any` 规则）。
@@ -491,6 +475,38 @@ pub fn get_state() -> Result<serde_json::Value> {
     }))
 }
 
+fn compute_adjustment_policy(
+    current: &ServiceAccessPolicy,
+    adjustment: &RuleAdjustment,
+) -> Result<Option<ServiceAccessPolicy>> {
+    match adjustment {
+        RuleAdjustment::None => Ok(None),
+        RuleAdjustment::AllowInboundPort {
+            transport,
+            port,
+            from_deny,
+        } => compute_adjusted_inbound_policy(current, transport, *port, *from_deny),
+        RuleAdjustment::ExposeLanHost {
+            lan_ip,
+            expected_any_rules,
+        } => compute_expose_lan_host_policy(current, lan_ip, expected_any_rules),
+        RuleAdjustment::AllowService {
+            target_type,
+            lan_ip,
+            transport,
+            port,
+            expected_any_rules,
+        } => compute_adjusted_service_policy(
+            current,
+            target_type,
+            lan_ip,
+            transport,
+            *port,
+            expected_any_rules,
+        ),
+    }
+}
+
 /// 保存快捷服务目录，并按需执行已确认的访问控制联动更新。
 pub fn save_with_adjustment(
     items: Vec<PublishedService>,
@@ -498,62 +514,19 @@ pub fn save_with_adjustment(
 ) -> Result<serde_json::Value> {
     let normalized = normalize_published_services(items)?;
 
-    match adjustment {
-        RuleAdjustment::None => {
-            crate::config::update_machine_settings(|config| {
+    if matches!(adjustment, RuleAdjustment::None) {
+        crate::config::update_machine_settings(|config| {
+            config.published_services = normalized.clone();
+            Ok(())
+        })?;
+    } else {
+        crate::service_access::update_with_settings(
+            |current| compute_adjustment_policy(current, &adjustment),
+            |config| {
                 config.published_services = normalized.clone();
                 Ok(())
-            })?;
-        }
-        RuleAdjustment::AllowInboundPort {
-            transport,
-            port,
-            from_deny,
-        } => {
-            crate::service_access::update_with_settings(
-                |current| compute_adjusted_inbound_policy(current, &transport, port, from_deny),
-                |config| {
-                    config.published_services = normalized.clone();
-                    Ok(())
-                },
-            )?;
-        }
-        RuleAdjustment::ExposeLanHost {
-            lan_ip,
-            expected_any_rules,
-        } => {
-            crate::service_access::update_with_settings(
-                |current| compute_expose_lan_host_policy(current, &lan_ip, &expected_any_rules),
-                |config| {
-                    config.published_services = normalized.clone();
-                    Ok(())
-                },
-            )?;
-        }
-        RuleAdjustment::AllowService {
-            target_type,
-            lan_ip,
-            transport,
-            port,
-            expected_any_rules,
-        } => {
-            crate::service_access::update_with_settings(
-                |current| {
-                    compute_adjusted_service_policy(
-                        current,
-                        &target_type,
-                        &lan_ip,
-                        &transport,
-                        port,
-                        &expected_any_rules,
-                    )
-                },
-                |config| {
-                    config.published_services = normalized.clone();
-                    Ok(())
-                },
-            )?;
-        }
+            },
+        )?;
     }
 
     get_state()

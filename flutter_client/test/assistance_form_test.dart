@@ -7,10 +7,36 @@ import 'widget_backend.dart';
 class AssistanceBackend extends WidgetBackend {
   bool valid = true;
   Map<String, dynamic>? connection;
+  Map<String, dynamic> preferences = {
+    'prefer_ipv6': true,
+    'prefer_tcp': true,
+    'bypass_virtual_nic': true,
+  };
+  final List<Map<String, dynamic>> commands = [];
 
   @override
   Future<dynamic> value(String type, [Map<String, dynamic>? content]) async {
-    if (type == 'Status') return {'logged_in': false};
+    if (type == 'Status') {
+      return {
+        'logged_in': true,
+        'device_id': 1,
+        'invite_temporary_password': '654321',
+      };
+    }
+    if (type == 'GetDeviceList') {
+      return [
+        {
+          'device_id': 1,
+          'device_name': 'Local-PC',
+          'device_type': 'win10',
+          'status': 'online',
+          'connect_code': 'LOCAL1',
+        }
+      ];
+    }
+    if (type == 'GetConnectionPreferences') {
+      return preferences;
+    }
     if (type == 'ParseInviteInfo') {
       expect(
           content!['input'], 'Device code: ABC123\nTemporary password: 123456');
@@ -24,12 +50,31 @@ class AssistanceBackend extends WidgetBackend {
   @override
   Future<Map<String, dynamic>> handleCommand(String type,
       [Map<String, dynamic>? content]) async {
-    expect(type, 'StartAnonymousActiveTunnelJob');
-    connection = content;
-    return {
-      't': 'CommandResponse',
-      'c': {'ok': true}
-    };
+    commands.add({'t': type, 'c': content});
+    if (type == 'StartAnonymousActiveTunnelJob') {
+      connection = content;
+      return {
+        't': 'CommandResponse',
+        'c': {
+          'ok': true,
+          'data': {
+            'device': {
+              'device_id': 9,
+              'device_name': 'Remote-PC',
+              'device_type': 'win10',
+              'status': 'online',
+            },
+          },
+        }
+      };
+    }
+    if (type == 'SaveConnectionPreferences' || type == 'StopActiveTunnel') {
+      return {
+        't': 'CommandResponse',
+        'c': {'ok': true}
+      };
+    }
+    throw StateError(type);
   }
 }
 
@@ -85,6 +130,93 @@ void main() {
     expect(find.text('Invalid invitation format'), findsOneWidget);
     expect(backend.connection, isNull);
     expect(find.byType(AssistanceForm), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets(
+      'Embedded assistance disables TCP preference, stops active tunnel, and reconnects',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final backend = AssistanceBackend();
+    Map<String, dynamic> status = {
+      'logged_in': true,
+      'device_id': 1,
+      'invite_temporary_password': '654321',
+      'active_tunnel_jobs': <Map<String, dynamic>>[],
+    };
+    late StateSetter setHostState;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: StatefulBuilder(
+          builder: (_, setState) {
+            setHostState = setState;
+            return AssistanceForm(
+              bridge: backend,
+              embedded: true,
+              status: status,
+              devices: const [
+                {
+                  'device_id': 1,
+                  'device_name': 'Local-PC',
+                  'device_type': 'win10',
+                  'status': 'online',
+                }
+              ],
+            );
+          },
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.byType(TextField).last,
+      'Device code: ABC123\nTemporary password: 123456',
+    );
+    await tester.tap(find.text('Establish remote connection'));
+    await tester.pumpAndSettle();
+
+    setHostState(() {
+      status = {
+        ...status,
+        'active_tunnel_jobs': [
+          {
+            'peer_device_id': 9,
+            'state': 'failed',
+            'tcp_retry_recommended': true,
+            'message': 'TCP punch failed',
+          }
+        ],
+      };
+    });
+    await tester.pumpAndSettle();
+
+    backend.commands.clear();
+    await tester.tap(find.text('Disable TCP preference and retry'));
+    await tester.pumpAndSettle();
+
+    expect(
+      backend.commands.map((c) => c['t']).toList(),
+      [
+        'SaveConnectionPreferences',
+        'StopActiveTunnel',
+        'StartAnonymousActiveTunnelJob',
+      ],
+    );
+    expect(backend.commands[0]['c'], {
+      'prefer_ipv6': true,
+      'prefer_tcp': false,
+      'bypass_virtual_nic': true,
+    });
+    expect(backend.commands[1]['c'], {'peer_device_id': 9});
+    expect(backend.commands[2]['c'], {
+      'connect_code': 'ABC123',
+      'temporary_password': '123456',
+    });
     await tester.pumpWidget(const SizedBox());
   });
 }

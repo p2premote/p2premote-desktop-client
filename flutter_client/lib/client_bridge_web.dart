@@ -49,7 +49,7 @@ class ClientBridge {
     if (response['t'] == 'CommandResponse' &&
         body is Map &&
         body['ok'] != true) {
-      throw ClientException('${body['message'] ?? '操作失败'}');
+      throw parseCommandResponseError(body);
     }
     return response;
   }

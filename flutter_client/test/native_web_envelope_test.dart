@@ -239,5 +239,64 @@ void main() {
       expect(decoded['t'], 'CommandResponse');
       expect(((decoded['c'] as Map)['data'] as Map)['value'], 42);
     });
+
+    test(
+        'unwrapNativeCommandEnvelope and structured error parsers preserve priority rules',
+        () {
+      final inner = jsonEncode({
+        't': 'CommandResponse',
+        'c': {'ok': true},
+      });
+      final envelope = jsonEncode({'response': inner});
+      expect(unwrapNativeCommandEnvelope(envelope), inner);
+      expect(unwrapNativeFfiEnvelope(envelope), inner);
+
+      // parseCommandResponseError: top-level message overrides error.message; error.details overrides body.data.
+      final ipcErr = parseCommandResponseError({
+        'ok': false,
+        'message': '顶层可读消息',
+        'data': {'fallback': true},
+        'error': {
+          'code': 'SCOPE_EXPANDED_BY_ANY',
+          'message': '内层错误消息',
+          'retryable': false,
+          'details': {'target': '192.168.1.10/32'},
+        },
+      });
+      expect(ipcErr.message, '顶层可读消息');
+      expect(ipcErr.code, 'SCOPE_EXPANDED_BY_ANY');
+      expect(ipcErr.retryable, isFalse);
+      expect(ipcErr.details, {'target': '192.168.1.10/32'});
+
+      // When error.details is absent, falls back to body.data; when body.message is absent, uses error.message.
+      final ipcFallbackErr = parseCommandResponseError({
+        'ok': false,
+        'data': {'from_data': 1},
+        'error': {
+          'code': 'RATE_LIMITED',
+          'message': '请求过于频繁',
+          'retryable': true,
+        },
+      });
+      expect(ipcFallbackErr.message, '请求过于频繁');
+      expect(ipcFallbackErr.code, 'RATE_LIMITED');
+      expect(ipcFallbackErr.retryable, isTrue);
+      expect(ipcFallbackErr.details, {'from_data': 1});
+
+      // parseStructuredError: translates when message equals code, keeps explicit custom message otherwise.
+      final translatedErr = parseStructuredError(
+        {'code': 'invalid_security_code', 'message': 'invalid_security_code'},
+        translateCode: (c) => c == 'invalid_security_code' ? '安全码错误' : c,
+      );
+      expect(translatedErr.code, 'invalid_security_code');
+      expect(translatedErr.message, '安全码错误');
+
+      final customMsgErr = parseStructuredError(
+        {'code': 'invalid_security_code', 'message': '自定义提示'},
+        translateCode: (c) => c == 'invalid_security_code' ? '安全码错误' : c,
+      );
+      expect(customMsgErr.code, 'invalid_security_code');
+      expect(customMsgErr.message, '自定义提示');
+    });
   });
 }

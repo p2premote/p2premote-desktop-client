@@ -335,31 +335,7 @@ pub(super) fn spawn_wgvpn_job_task(
                         max_attempts,
                         err
                     );
-                    if !retry_attempt(&code_of(&err)) {
-                        update_wgvpn_job_status(
-                            &shared,
-                            TunnelJobStatus {
-                                error_code: code_of(&err).as_str().to_owned(),
-                                peer_device_uuid: String::new(),
-                                result: None,
-                                tcp_retry_recommended: false,
-                                symmetric_nat_help_recommended: false,
-                                network_help_available: false,
-                                port_collision: false,
-                                peer_device_id,
-                                is_active,
-                                state: TunnelJobState::Failed,
-                                attempt,
-                                max_attempts,
-                                message: err_text,
-                                updated_at: now_ts(),
-                            },
-                            Some(generation),
-                        );
-                        remove_wgvpn_job_if_current(&shared, peer_device_id, generation);
-                        return;
-                    }
-                    if attempt >= max_attempts {
+                    if !retry_attempt(&code_of(&err)) || attempt >= max_attempts {
                         update_wgvpn_job_status(
                             &shared,
                             TunnelJobStatus {

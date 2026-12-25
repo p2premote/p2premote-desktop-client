@@ -37,6 +37,13 @@ class JobBackend extends WidgetBackend {
         return {'remember_me': false, 'auto_login': false};
       case 'GetSavedLogin':
         return null;
+      case 'GetExternalTools':
+      case 'SyncExternalTools':
+        return {
+          'version': 1,
+          'config_path': '/tmp/external_tools.json',
+          'tools': <Map<String, dynamic>>[],
+        };
       default:
         throw StateError(type);
     }
@@ -333,5 +340,128 @@ void main() {
         find.widgetWithText(ActionTile, 'Disconnect tunnel'));
     expect(tile.primary, isFalse);
     await tester.pumpWidget(const SizedBox());
+  });
+
+  group('DesktopDevicePanel auto-keep switch', () {
+    Widget buildPanel({
+      required bool pro,
+      required bool enabled,
+      required String role,
+      required ValueChanged<bool> onKeep,
+    }) =>
+        MaterialApp(
+          theme: clientTheme(Brightness.light),
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: DesktopDevicePanel(
+                device: const {
+                  'device_id': 3,
+                  'device_uuid': 'peer-3',
+                  'device_name': 'Peer-3',
+                  'device_type': 'linux-gui',
+                  'status': 'online',
+                  'capabilities': ['structured_tunnel_stop_reason'],
+                },
+                local: false,
+                session: {
+                  'peer_device_id': 3,
+                  'is_active': role == 'active',
+                  'health_state': 'connected',
+                  'latency_ms': 12,
+                  'peer_virtual_ip': '100.99.71.3',
+                },
+                lifecycle: {
+                  'peer_device_id': 3,
+                  'role': role,
+                  'state': 'connected',
+                },
+                autoKeep: {
+                  'target_device_id': 3,
+                  'enabled': enabled,
+                  'state': enabled ? 'active' : 'stopped',
+                },
+                busy: false,
+                waking: false,
+                pro: pro,
+                onRename: () {},
+                onDelete: () {},
+                onConnect: () {},
+                onDisconnect: () {},
+                onCancel: () {},
+                onWake: () {},
+                onRebuild: () {},
+                onKeep: onKeep,
+                onMembership: () {},
+                onDisableTcpRetry: () {},
+                onNetworkHelp: () {},
+                onRdp: () {},
+                onRemote: () {},
+                onSpeed: () {},
+                onCopy: (_) {},
+              ),
+            ),
+          ),
+        );
+
+    testWidgets(
+        'A connected active Pro peer can enable automatic reconnection',
+        (tester) async {
+      final changes = <bool>[];
+      await tester.pumpWidget(buildPanel(
+        pro: true,
+        enabled: false,
+        role: 'active',
+        onKeep: changes.add,
+      ));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(FluentSwitch));
+      await tester.pumpAndSettle();
+      expect(changes, [true]);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('A passive connection cannot enable automatic reconnection',
+        (tester) async {
+      await tester.pumpWidget(buildPanel(
+        pro: true,
+        enabled: false,
+        role: 'passive',
+        onKeep: (_) {},
+      ));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<FluentSwitch>(find.byType(FluentSwitch)).onChanged,
+        isNull,
+      );
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('An expired membership can disable an existing setting',
+        (tester) async {
+      final changes = <bool>[];
+      await tester.pumpWidget(buildPanel(
+        pro: false,
+        enabled: true,
+        role: 'active',
+        onKeep: changes.add,
+      ));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(FluentSwitch));
+      await tester.pumpAndSettle();
+      expect(changes, [false]);
+
+      await tester.pumpWidget(buildPanel(
+        pro: false,
+        enabled: false,
+        role: 'active',
+        onKeep: changes.add,
+      ));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<FluentSwitch>(find.byType(FluentSwitch)).onChanged,
+        isNull,
+      );
+      await tester.pumpWidget(const SizedBox());
+    });
   });
 }

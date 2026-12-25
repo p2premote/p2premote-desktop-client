@@ -33,8 +33,13 @@ Future<void> main() async {
 }
 
 class ClientApp extends StatefulWidget {
-  const ClientApp({super.key, this.bridge});
+  const ClientApp({
+    super.key,
+    this.bridge,
+    @visibleForTesting this.browserEventsOverride,
+  });
   final ClientBridge? bridge;
+  final bool? browserEventsOverride;
   @override
   State<ClientApp> createState() => _ClientAppState();
 }
@@ -79,14 +84,22 @@ class _ClientAppState extends State<ClientApp> {
                         }),
                 home: WebHost(
                     child: ClientHome(
-                        bridge: widget.bridge, overlayHost: overlayHost)),
+                        bridge: widget.bridge,
+                        overlayHost: overlayHost,
+                        browserEventsOverride: widget.browserEventsOverride)),
               )));
 }
 
 class ClientHome extends StatefulWidget {
-  const ClientHome({super.key, this.bridge, this.overlayHost});
+  const ClientHome({
+    super.key,
+    this.bridge,
+    this.overlayHost,
+    @visibleForTesting this.browserEventsOverride,
+  });
   final ClientBridge? bridge;
   final ValueNotifier<Widget? Function(BuildContext)?>? overlayHost;
+  final bool? browserEventsOverride;
   @override
   State<ClientHome> createState() => _ClientHomeState();
 }
@@ -276,13 +289,17 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
   bool appForeground = true;
   String? resolvedRunnerVersion;
   Future<void> loginPrefSaveQueue = Future<void>.value();
-  bool get backendUnavailable => ClientPlatform.isWindows && !serviceConnected;
+  bool get _isBrowserWeb =>
+      widget.browserEventsOverride ?? ClientPlatform.isBrowserWeb;
+  bool get _isWindows =>
+      widget.browserEventsOverride == true ? false : ClientPlatform.isWindows;
+  bool get backendUnavailable => _isWindows && !serviceConnected;
   bool get wsOffline =>
       status['logged_in'] == true && status['ws_connected'] == false;
   bool get connectionUnavailable =>
       backendUnavailable ||
       wsOffline ||
-      (!ClientPlatform.isWindows &&
+      (!_isWindows &&
           refreshError != null &&
           status['logged_in'] == true);
   String get currentAppVersion =>
@@ -350,10 +367,10 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
         registerClientOpenApprovalsHandler(_openApprovalsFromHost);
     trayActionDisposer = registerClientTrayActionHandler(
         (action, wasHidden) => _handleTrayAction(action, wasHidden: wasHidden));
-    if (!ClientPlatform.isBrowserWeb) {
+    if (!_isBrowserWeb) {
       unawaited(loadExternalTools());
     }
-    if (ClientPlatform.isBrowserWeb) {
+    if (_isBrowserWeb) {
       tunnelEvents = bridge.watchChanges().listen((event) {
         if (!mounted) return;
         if (event['kind'] == 'status') {
@@ -381,7 +398,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
         }
       });
     }
-    if (ClientPlatform.isWindows) {
+    if (_isWindows) {
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         try {
           await windowChannel.invokeMethod<void>('WaitForFirstFrame');
@@ -466,12 +483,6 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
             status['device_id'] != next['device_id'] ||
             status['service_session_id'] != next['service_session_id'];
         if (accountChanged) statusGeneration++;
-        if (next['logged_in'] != true) {
-          if (!busy) desktopRegistrationChecked = false;
-          profileLoaded = false;
-          userProfile = null;
-          devices = [];
-        }
         setState(() => status = next);
         if (!localeRestored && next['locale'] is String) {
           clientLocale.value = next['locale'] == 'en'
@@ -559,34 +570,42 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
     if (appForeground) {
       unawaited(_flushPendingJobAlerts());
     }
-    if (ClientPlatform.isWindows && state == AppLifecycleState.resumed) {
+    if (_isWindows && state == AppLifecycleState.resumed) {
       refresh();
+    }
+  }
+
+  /// 清理登录失效或退出登录后的公共会话与表单状态；主动退出额外重置导航。
+  void _clearLoggedOutSessionState({bool resetNavigation = false}) {
+    identifier.clear();
+    password.clear();
+    savedIdentifier = null;
+    if (!busy || resetNavigation) {
+      desktopRegistrationChecked = false;
+    }
+    profileLoaded = false;
+    userProfile = null;
+    devices = [];
+    loginPreferencesLoaded = false;
+    if (resetNavigation) {
+      selectedDeviceId = null;
+      workspace = 0;
+      loginPreferencesEdited = false;
     }
   }
 
   Future<void> refresh() async {
     if (refreshing || busy || shuttingDownAll) return;
-    if (ClientPlatform.isWindows && (!startupReady || !serviceConnected)) {
+    if (_isWindows && (!startupReady || !serviceConnected)) {
       return;
     }
     final generation = statusGeneration;
     refreshing = true;
     try {
-      var next = ClientPlatform.isWindows
+      var next = _isWindows
           ? status
           : Map<String, dynamic>.from(await bridge.value('Status') as Map);
       String? registrationFailure;
-      if (next['logged_in'] != true) {
-        if (status['logged_in'] == true) desktopRegistrationChecked = false;
-        profileLoaded = false;
-        userProfile = null;
-      }
-      if (status['logged_in'] == true && next['logged_in'] != true) {
-        loginPreferencesLoaded = false;
-        savedIdentifier = null;
-        identifier.clear();
-        password.clear();
-      }
       if (!loginPreferencesLoaded) await loadLoginPreferences();
       if (next['logged_in'] == true &&
           next['device_registration_error'] == null &&
@@ -597,7 +616,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
         } catch (failure) {
           registrationFailure = failure.toString();
         }
-        next = ClientPlatform.isWindows
+        next = _isWindows
             ? status
             : Map<String, dynamic>.from(await bridge.value('Status') as Map);
       }
@@ -608,8 +627,8 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
         localeRestored = true;
       }
       List<Map<String, dynamic>> nextDevices = [];
-      Map? nextProfile = userProfile;
-      bool nextProfileLoaded = profileLoaded;
+      Map? nextProfile = next['logged_in'] == true ? userProfile : null;
+      bool nextProfileLoaded = next['logged_in'] == true && profileLoaded;
       if (next['logged_in'] == true) {
         if (!nextProfileLoaded) {
           try {
@@ -626,29 +645,33 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
             .toList();
       }
       if (mounted &&
-          (!ClientPlatform.isWindows || generation == statusGeneration)) {
+          (!_isWindows || generation == statusGeneration)) {
         final previous = status;
         setState(() {
-          if (!ClientPlatform.isWindows) status = next;
+          if (!_isWindows) status = next;
           userProfile = nextProfile;
           profileLoaded = nextProfileLoaded;
           devices = nextDevices;
-          refreshError = (ClientPlatform.isWindows
+          refreshError = (_isWindows
                       ? status
                       : next)['device_registration_error'] ==
                   null
               ? registrationFailure
               : null;
         });
-        if (!ClientPlatform.isWindows) {
+        if (!_isWindows) {
           _handleStatusTransition(previous, next,
               initial: !notificationsPrimed);
+          if (!loginPreferencesLoaded && mounted) {
+            await loadLoginPreferences();
+            if (mounted) setState(() {});
+          }
           if (!startupUpdateChecked) {
             startupUpdateChecked = true;
             unawaited(checkForUpdates());
           }
         }
-        if (!ClientPlatform.isWindows && !ClientPlatform.isBrowserWeb) {
+        if (mounted && !_isWindows && !_isBrowserWeb) {
           final ids = (next['pending_inbound_approvals'] as List? ?? [])
               .map((request) => request['attempt_id'].toString())
               .toSet();
@@ -664,7 +687,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
     } finally {
       refreshing = false;
       if (mounted &&
-          ClientPlatform.isWindows &&
+          _isWindows &&
           generation != statusGeneration) {
         unawaited(refresh());
       }
@@ -770,22 +793,13 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
     } else if (unavailableNow) {
       wasConnectionUnavailable = true;
     }
+    if (previous['logged_in'] == true && next['logged_in'] != true) {
+      setState(() => _clearLoggedOutSessionState());
+    }
     final comp = next['desktop_component'];
-    if (!ClientPlatform.isBrowserWeb && comp is Map) {
-      final installedNow = comp['installed'] == true;
-      final pathNow = comp['executable_path']?.toString();
-      if (_lastSyncedComponentInstalled != installedNow ||
-          _lastSyncedRustDeskPath != pathNow) {
-        final hadPrevious = _lastSyncedComponentInstalled != null;
-        _lastSyncedComponentInstalled = installedNow;
-        _lastSyncedRustDeskPath = pathNow;
-        if (hadPrevious || installedNow) {
-          unawaited(loadExternalTools(
-            rustdeskPath: installedNow ? pathNow : null,
-            syncManaged: true,
-          ));
-        }
-      }
+    if (!_isBrowserWeb && comp is Map) {
+      unawaited(
+          _syncExternalToolsForComponent(Map<String, dynamic>.from(comp)));
     }
 
     // 设备身份重建标记在服务启动首帧即可能存在，不能在 initial 时跳过。
@@ -1274,32 +1288,61 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
     }
   }
 
+  void _applyExternalToolsSnapshot(
+    ExternalToolsSnapshot snapshot, {
+    Map<String, dynamic>? component,
+  }) {
+    if (component != null) {
+      _lastSyncedComponentInstalled = component['installed'] == true;
+      _lastSyncedRustDeskPath = component['executable_path']?.toString();
+    }
+    if (!mounted) return;
+    setState(() {
+      externalTools = snapshot.tools;
+      externalToolsError = null;
+    });
+  }
+
+  /// 统一入口：根据组件安装状态变化同步托管外置工具并分发快照。
+  Future<void> _syncExternalToolsForComponent(
+    Map<String, dynamic> comp, {
+    bool force = false,
+  }) async {
+    if (_isBrowserWeb) return;
+    final installedNow = comp['installed'] == true;
+    final pathNow = comp['executable_path']?.toString();
+    final changed = _lastSyncedComponentInstalled != installedNow ||
+        _lastSyncedRustDeskPath != pathNow;
+    if (!force && !changed) return;
+    final hadPrevious = _lastSyncedComponentInstalled != null;
+    _lastSyncedComponentInstalled = installedNow;
+    _lastSyncedRustDeskPath = pathNow;
+    if (force || hadPrevious || installedNow) {
+      await loadExternalTools(
+        rustdeskPath: installedNow ? pathNow : null,
+        syncManaged: true,
+      );
+    }
+  }
+
   Future<void> loadExternalTools({
     String? rustdeskPath,
     bool syncManaged = false,
   }) async {
-    if (ClientPlatform.isBrowserWeb) return;
+    if (_isBrowserWeb) return;
     try {
       final compPath = rustdeskPath ??
           (status['desktop_component'] as Map?)?['executable_path']?.toString();
-      final raw = await fetchExternalTools(
+      final snapshot = await fetchExternalTools(
         bridge,
         syncManaged: syncManaged,
         rustdeskPath: compPath,
       );
-      if (raw != null && mounted) {
-        final list = (raw['tools'] as List? ?? [])
-            .whereType<Map>()
-            .map((e) => Map<String, dynamic>.from(e))
-            .toList();
-        setState(() {
-          externalTools = list;
-          externalToolsError = null;
-        });
+      if (snapshot != null) {
+        _applyExternalToolsSnapshot(snapshot);
       }
     } catch (failure) {
-      if (isUnsupportedBridgeCommandError(failure, 'GetExternalTools') ||
-          isUnsupportedBridgeCommandError(failure, 'SyncExternalTools')) {
+      if (isUnsupportedBridgeCommandError(failure)) {
         return;
       }
       // 真实配置解析或 IO 错误：保留已有合法工具快照，不静默吞掉。
@@ -1318,7 +1361,9 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
               bridge: bridge,
               loggedIn: status['logged_in'] == true,
               initialSection: initialSection,
-              onToolsChanged: () => unawaited(loadExternalTools())));
+              onToolsSynced: (snapshot, {component}) =>
+                  _applyExternalToolsSnapshot(snapshot,
+                      component: component)));
 
   Future<void> launchExternalToolForDevice(
     Map<String, dynamic> device,
@@ -1402,7 +1447,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
     int? overridePort,
   }) async {
     final desktopComp = status['desktop_component'];
-    if (!ClientPlatform.isBrowserWeb &&
+    if (!_isBrowserWeb &&
         desktopComp is Map &&
         desktopComp['installed'] == false) {
       if (desktopComp['supported'] == false) {
@@ -1418,11 +1463,12 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
         builder: (_) => OnDemandComponentInstallDialog(
           bridge: bridge,
           initialStatus: Map<String, dynamic>.from(desktopComp),
+          onInstalled: (comp) =>
+              _syncExternalToolsForComponent(comp, force: true),
         ),
       );
       if (installedNow != true || !mounted) return;
       await refresh();
-      await loadExternalTools();
       final synced = externalTools
           .where((t) => t['id']?.toString() == 'rustdesk-tiny')
           .toList();
@@ -1571,14 +1617,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
       error = null;
     });
     try {
-      final preferences = await bridge.value('GetConnectionPreferences') as Map;
-      await bridge.command('SaveConnectionPreferences', {
-        'prefer_ipv6': preferences['prefer_ipv6'] == true,
-        'prefer_tcp': false,
-        'bypass_virtual_nic': preferences['bypass_virtual_nic'] == true
-      });
-      await bridge
-          .command('StopActiveTunnel', {'peer_device_id': device['device_id']});
+      await disableTcpAndStopActiveTunnel(bridge, device['device_id']);
       await bridge.command('StartActiveTunnelJob', {
         'peer_device_id': device['device_id'],
         'peer_device_uuid': device['device_uuid'] ?? device['uuid'] ?? ''
@@ -1588,7 +1627,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
     } finally {
       if (mounted) setState(() => busy = false);
     }
-    if (ClientPlatform.isWindows) await windowsEventsQueue;
+    if (_isWindows) await windowsEventsQueue;
     await refresh();
   }
 
@@ -1725,7 +1764,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
       [Map<String, dynamic>? content,
       bool? rememberOverride,
       bool? autoLoginOverride]) async {
-    if (ClientPlatform.isWindows && !serviceConnected) {
+    if (_isWindows && !serviceConnected) {
       setState(() => error = context.tr('后台服务连接已断开，正在重连…'));
       return;
     }
@@ -1742,15 +1781,8 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
       }
       final response = await bridge.command(command, content);
       if (command == 'Logout' && mounted) {
-        identifier.clear();
-        password.clear();
         setState(() {
-          selectedDeviceId = null;
-          workspace = 0;
-          savedIdentifier = null;
-          desktopRegistrationChecked = false;
-          loginPreferencesLoaded = false;
-          loginPreferencesEdited = false;
+          _clearLoggedOutSessionState(resetNavigation: true);
         });
       }
       if (command == 'TestTunnelSpeed' && mounted) {
@@ -1936,7 +1968,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
   }
 
   Widget connectionBanner() {
-    final ipcDown = ClientPlatform.isWindows && !serviceConnected;
+    final ipcDown = _isWindows && !serviceConnected;
     return Material(
         color: Color.alphaBlend(
             FluentPalette.of(context).warning.withOpacity(.12),
@@ -2364,7 +2396,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
               maximized: maximized,
               connectionStatusLabel: connectionUnavailable
                   ? context.tr(backendUnavailable ||
-                          (!ClientPlatform.isWindows && refreshError != null)
+                          (!_isWindows && refreshError != null)
                       ? '连接异常'
                       : '当前处于离线状态')
                   : null,
@@ -2382,10 +2414,10 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
               onError: (message) => setState(() => error = message)),
           body: SafeArea(
               child: Column(children: [
-            if ((ClientPlatform.isWindows &&
+            if ((_isWindows &&
                     startupReady &&
                     (!serviceConnected || wsOffline)) ||
-                (!ClientPlatform.isWindows &&
+                (!_isWindows &&
                     (wsOffline ||
                         (refreshError != null && status['logged_in'] == true))))
               connectionBanner(),
@@ -2394,7 +2426,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                     child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: double.infinity),
               child: LayoutBuilder(builder: (context, constraints) {
-                if (ClientPlatform.isWindows && !startupReady) {
+                if (_isWindows && !startupReady) {
                   return startupPanel();
                 }
                 if (status['logged_in'] == true) {
@@ -2626,29 +2658,6 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
         if (widget.overlayHost == null && forceUpdateInfo != null)
           forceUpdateOverlay(context),
       ]));
-
-  Widget tunnelWorkspace() => ListView(
-          controller: workspaceScrollController,
-          padding: const EdgeInsets.all(24),
-          children: [
-            SectionHeading(context.tr('隧道状态'),
-                subtitle: context.tr('查看当前连接与连接任务')),
-            ...approvalCards(),
-            ...connectionCards(),
-            if ((status['active_tunnel_jobs'] as List? ?? []).isEmpty &&
-                (status['wgvpn_sessions'] as List? ?? []).isEmpty)
-              ClientPanel(
-                  child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 60),
-                      child: Column(children: [
-                        Icon(Icons.link_off,
-                            size: 44,
-                            color:
-                                Theme.of(context).colorScheme.onSurfaceVariant),
-                        const SizedBox(height: 16),
-                        Text(context.tr('暂无活动连接'))
-                      ]))),
-          ]);
 
   Widget deviceListTitle(Map<String, dynamic> item) {
     final palette = FluentPalette.of(context);
@@ -2970,37 +2979,8 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
             }));
   }
 
-  Iterable<Widget> approvalCards() sync* {
-    for (final request in status['pending_inbound_approvals'] as List? ?? []) {
-      yield FluentCard(
-          child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(context.tr('收到连接请求')),
-          Text(
-              '${request['source_username']}  ${request['source_device_alias'] ?? request['source_device_name']}'),
-          Wrap(spacing: 8, children: [
-            FilledButton(
-                onPressed: busy
-                    ? null
-                    : () => perform('ApproveInboundTunnel',
-                        {'attempt_id': request['attempt_id']}),
-                child: Text(context.tr('允许'))),
-            OutlinedButton(
-                onPressed: busy
-                    ? null
-                    : () => perform('RejectInboundTunnel',
-                        {'attempt_id': request['attempt_id']}),
-                child: Text(context.tr('拒绝'))),
-          ]),
-        ]),
-      ));
-    }
-  }
-
-  Iterable<Widget> connectionCards({int? peerId}) sync* {
+  Iterable<Widget> connectionCards() sync* {
     for (final job in status['active_tunnel_jobs'] as List? ?? []) {
-      if (peerId != null && job['peer_device_id'] != peerId) continue;
       if (job['state'] == 'succeeded') continue;
       final running = job['state'] == 'running' || job['state'] == 'waiting';
       yield ListTile(
@@ -3022,7 +3002,6 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
       );
     }
     for (final session in status['wgvpn_sessions'] as List? ?? []) {
-      if (peerId != null && session['peer_device_id'] != peerId) continue;
       final ready = desktopSessionReady(session);
       final peer = devices
           .where((device) => device['device_id'] == session['peer_device_id'])

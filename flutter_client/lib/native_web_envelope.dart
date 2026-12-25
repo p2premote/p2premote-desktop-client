@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'client_exception.dart';
 
 /// 解析原生桌面宿主（例如 macOS WKWebView 回退容器）注入的运行信息。
@@ -35,22 +33,5 @@ class NativeWebHostInfo {
 
 /// 解包 `p2premote_command` 返回的 C ABI JSON 外层信封及内层命令响应，
 /// 保持与桌面 FFI (`client_bridge_native.dart`) 一致的错误处理语义。
-Map<String, dynamic> decodeNativeWebCommandResponse(String raw) {
-  final Object? outerDecoded;
-  try {
-    outerDecoded = jsonDecode(raw);
-  } catch (_) {
-    throw ClientException('原生命令返回格式无效');
-  }
-  if (outerDecoded is! Map) {
-    throw ClientException('原生命令返回格式无效');
-  }
-  if (outerDecoded.containsKey('error') && outerDecoded['error'] != null) {
-    throw parseStructuredError(outerDecoded['error']);
-  }
-  final responseText = outerDecoded['response'];
-  if (responseText is! String) {
-    throw ClientException('客户端后台没有返回结果');
-  }
-  return decodeIpcCommandResponse(responseText);
-}
+Map<String, dynamic> decodeNativeWebCommandResponse(String raw) =>
+    decodeIpcCommandResponse(unwrapNativeCommandEnvelope(raw));

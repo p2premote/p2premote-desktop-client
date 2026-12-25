@@ -67,9 +67,3 @@ String rustdeskTinyAddress(String virtualIp) {
   if (ip.isEmpty) return '';
   return '$ip:$rustdeskTinyDefaultPort';
 }
-
-bool canConnectDevice(Map<String, dynamic> device, dynamic localDeviceId) {
-  return device['device_id'] != localDeviceId &&
-      device['status'] == 'online' &&
-      !isAndroidDevice(device);
-}

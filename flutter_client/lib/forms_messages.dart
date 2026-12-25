@@ -95,7 +95,6 @@ const formsEnglish = <String, String>{
   '「{name}」未能自动启动，地址已复制：{address}，请手动打开并粘贴':
       'Could not launch "{name}". Address copied: {address} — paste it manually.',
   'RustDesk': 'RustDesk',
-  '远程桌面': 'Remote Desktop',
   'VNC 远程控制': 'VNC Viewer',
   '串流 / Moonlight': 'Streaming / Moonlight',
   'SSH / 终端': 'SSH / Terminal',

@@ -678,7 +678,7 @@ async fn pr_guardrail_2_web_admin_invoke_response_serializes_code_and_message() 
     assert_eq!(ok_json["value"]["allowed"], serde_json::json!(true));
     assert!(ok_json.get("error").is_none());
 
-    let scope_err = command_data(Data::CommandResponse {
+    let scope_err = check_web_command_response(Data::CommandResponse {
         ok: false,
         message: "SCOPE_EXPANDED_BY_ANY: adding 192.168.2.50/32 expands unconfirmed forwarding Any rules".into(),
         error: Some(crate::control::CommandError::new(

@@ -781,8 +781,16 @@ pub fn compute_legacy_lan_access_policy(
         }
     }
 
+    with_unified_rules_if_changed(current, next_rules)
+}
+
+/// 将目标统一规则集规范化并与当前策略比较；无实质变化时返回 `Ok(None)`，否则返回新策略。
+pub fn with_unified_rules_if_changed(
+    current: &ServiceAccessPolicy,
+    rules: Vec<AccessRule>,
+) -> Result<Option<ServiceAccessPolicy>> {
     let next = ServiceAccessPolicy {
-        rules: Some(next_rules),
+        rules: Some(rules),
         ..Default::default()
     }
     .normalized()?;
@@ -791,6 +799,16 @@ pub fn compute_legacy_lan_access_policy(
     } else {
         Ok(Some(next))
     }
+}
+
+/// 在当前统一规则集末尾追加一条规则并规范化；若与当前策略无变化则返回 `Ok(None)`。
+pub fn append_rule_if_changed(
+    current: &ServiceAccessPolicy,
+    rule: AccessRule,
+) -> Result<Option<ServiceAccessPolicy>> {
+    let mut rules = current.rules.clone().unwrap_or_default();
+    rules.push(rule);
+    with_unified_rules_if_changed(current, rules)
 }
 
 static APPLIED: Lazy<Mutex<Option<ServiceAccessPolicy>>> = Lazy::new(|| Mutex::new(None));

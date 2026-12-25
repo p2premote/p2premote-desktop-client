@@ -8,8 +8,6 @@ import 'fluent_palette.dart';
 export 'client_motion.dart';
 export 'fluent_palette.dart';
 
-const desktopAccent = Color(0xff0067c0);
-
 TextStyle desktopHeadingStyle(BuildContext context, double size) =>
     Theme.of(context).textTheme.titleLarge!.copyWith(
         fontSize: size,
@@ -435,17 +433,6 @@ class StatusBadge extends StatelessWidget {
   }
 }
 
-IconData platformIcon(Map device) {
-  final type = '${device['device_type'] ?? ''}'.toLowerCase();
-  if (type.contains('android')) return Icons.android;
-  if (type.contains('ios') || type.contains('iphone')) {
-    return Icons.phone_iphone;
-  }
-  if (type.contains('mac')) return Icons.laptop_mac;
-  if (type.contains('linux')) return Icons.desktop_windows_outlined;
-  return Icons.computer_outlined;
-}
-
 class DeviceAvatar extends StatelessWidget {
   const DeviceAvatar(this.device,
       {super.key,
@@ -532,34 +519,6 @@ class SourceIcon extends StatelessWidget {
               BlendMode.srcIn));
 }
 
-class SectionHeading extends StatelessWidget {
-  const SectionHeading(this.title, {super.key, this.subtitle, this.trailing});
-  final String title;
-  final String? subtitle;
-  final Widget? trailing;
-  @override
-  Widget build(BuildContext context) => Padding(
-      padding: const EdgeInsets.only(bottom: 18),
-      child: Row(children: [
-        Expanded(
-            child:
-                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(title,
-              style: Theme.of(context)
-                  .textTheme
-                  .titleLarge
-                  ?.copyWith(fontWeight: FontWeight.w600)),
-          if (subtitle != null) ...[
-            const SizedBox(height: 5),
-            Text(subtitle!,
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant))
-          ],
-        ])),
-        if (trailing != null) trailing!
-      ]));
-}
-
 class FluentCard extends StatelessWidget {
   const FluentCard({super.key, required this.child, this.margin});
   final Widget child;
@@ -605,36 +564,6 @@ class ClientPanel extends StatelessWidget {
                 ],
                 child,
               ])));
-}
-
-class InformationGrid extends StatelessWidget {
-  const InformationGrid(this.values, {super.key});
-  final Map<String, String> values;
-  @override
-  Widget build(BuildContext context) => LayoutBuilder(
-      builder: (context, constraints) => Wrap(
-          spacing: 20,
-          runSpacing: 18,
-          children: values.entries
-              .map((item) => SizedBox(
-                  width: constraints.maxWidth >= 460
-                      ? (constraints.maxWidth - 20) / 2
-                      : constraints.maxWidth,
-                  child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(item.key,
-                            style: Theme.of(context)
-                                .textTheme
-                                .bodySmall
-                                ?.copyWith(
-                                    color: Theme.of(context)
-                                        .colorScheme
-                                        .onSurfaceVariant)),
-                        const SizedBox(height: 5),
-                        SelectableText(item.value.isEmpty ? '—' : item.value),
-                      ])))
-              .toList()));
 }
 
 class WorkspaceNavigation extends StatefulWidget {

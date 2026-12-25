@@ -37,28 +37,45 @@ class ClientException implements Exception {
   String toString() => message;
 }
 
+class _StructuredErrorFields {
+  const _StructuredErrorFields({
+    this.code,
+    this.message,
+    this.retryable,
+    this.details,
+  });
+
+  final String? code;
+  final String? message;
+  final bool? retryable;
+  final Object? details;
+}
+
+/// 从结构化错误对象中统一提取 `code`、`message`、`retryable` 与 `details`。
+_StructuredErrorFields _extractStructuredErrorFields(Map rawError) {
+  final rawCode = rawError['code']?.toString().trim() ?? '';
+  final rawMsg = rawError['message']?.toString().trim() ?? '';
+  return _StructuredErrorFields(
+    code: rawCode.isEmpty ? null : rawCode,
+    message: rawMsg.isEmpty ? null : rawMsg,
+    retryable:
+        rawError['retryable'] is bool ? rawError['retryable'] as bool : null,
+    details: rawError['details'],
+  );
+}
+
 /// 解析 IPC `CommandResponse`（`ok != true`）中的结构化错误对象与可读消息。
 ClientException parseCommandResponseError(
   Map body, {
   String fallbackMessage = '操作失败',
 }) {
   final rawError = body['error'];
-  String? code;
-  bool? retryable;
-  Object? details = body['data'];
+  _StructuredErrorFields? fields;
   String? errorMessage;
 
   if (rawError is Map) {
-    final rawCode = rawError['code']?.toString().trim() ?? '';
-    if (rawCode.isNotEmpty) code = rawCode;
-    if (rawError['retryable'] is bool) {
-      retryable = rawError['retryable'] as bool;
-    }
-    final rawErrMsg = rawError['message']?.toString().trim() ?? '';
-    if (rawErrMsg.isNotEmpty) errorMessage = rawErrMsg;
-    if (rawError.containsKey('details') && rawError['details'] != null) {
-      details = rawError['details'];
-    }
+    fields = _extractStructuredErrorFields(rawError);
+    errorMessage = fields.message;
   } else if (rawError is String && rawError.trim().isNotEmpty) {
     errorMessage = rawError.trim();
   }
@@ -66,13 +83,13 @@ ClientException parseCommandResponseError(
   final rawBodyMsg = body['message']?.toString().trim() ?? '';
   final message = rawBodyMsg.isNotEmpty
       ? rawBodyMsg
-      : (errorMessage ?? code ?? fallbackMessage);
+      : (errorMessage ?? fields?.code ?? fallbackMessage);
 
   return ClientException(
     message,
-    code: code,
-    retryable: retryable,
-    details: details,
+    code: fields?.code,
+    retryable: fields?.retryable,
+    details: fields?.details ?? body['data'],
   );
 }
 
@@ -83,15 +100,12 @@ ClientException parseStructuredError(
   String Function(String code)? translateCode,
 }) {
   if (rawError is Map) {
-    final rawCode = rawError['code']?.toString().trim() ?? '';
-    final code = rawCode.isEmpty ? null : rawCode;
-    final rawMsg = rawError['message']?.toString().trim() ?? '';
-    final retryable =
-        rawError['retryable'] is bool ? rawError['retryable'] as bool : null;
-    final details = rawError['details'];
+    final fields = _extractStructuredErrorFields(rawError);
+    final code = fields.code;
+    final rawMsg = fields.message;
 
     String message;
-    if (rawMsg.isNotEmpty) {
+    if (rawMsg != null) {
       final translated =
           (code != null && translateCode != null) ? translateCode(code) : null;
       if (translated != null && translated != code && rawMsg == code) {
@@ -108,8 +122,8 @@ ClientException parseStructuredError(
     return ClientException(
       message,
       code: code,
-      retryable: retryable,
-      details: details,
+      retryable: fields.retryable,
+      details: fields.details,
     );
   }
   if (rawError is String) {
@@ -124,6 +138,27 @@ ClientException parseStructuredError(
     }
   }
   return ClientException(fallbackMessage);
+}
+
+/// 解包原生 C ABI `p2premote_command` 外层 JSON 信封并提取内层响应字符串（纯 Dart，桌面 FFI 与 WKWebView 共用）。
+String unwrapNativeCommandEnvelope(String raw) {
+  final Object? decoded;
+  try {
+    decoded = jsonDecode(raw);
+  } catch (_) {
+    throw ClientException('原生命令返回格式无效');
+  }
+  if (decoded is! Map) {
+    throw ClientException('原生命令返回格式无效');
+  }
+  if (decoded.containsKey('error') && decoded['error'] != null) {
+    throw parseStructuredError(decoded['error']);
+  }
+  final response = decoded['response'];
+  if (response is! String) {
+    throw ClientException('客户端后台没有返回结果');
+  }
+  return response;
 }
 
 /// 解码单条 IPC `CommandResponse` JSON 字符串，失败时抛出统一 `ClientException`。

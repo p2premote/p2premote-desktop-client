@@ -732,23 +732,15 @@ pub fn compute_allow_blocked_item_policy(
         )?;
     }
 
-    let mut rules = current.rules.clone().unwrap_or_default();
-    rules.push(AccessRule {
-        target,
-        protocol: proto,
-        port_any,
-        ports,
-    });
-    let next = ServiceAccessPolicy {
-        rules: Some(rules),
-        ..Default::default()
-    }
-    .normalized()?;
-    if &next == current {
-        Ok(None)
-    } else {
-        Ok(Some(next))
-    }
+    crate::service_access::append_rule_if_changed(
+        current,
+        AccessRule {
+            target,
+            protocol: proto,
+            port_any,
+            ports,
+        },
+    )
 }
 
 /// Atomically add a minimal-privilege allow rule for a blocked item inside the policy lock.

@@ -96,6 +96,25 @@ bool isInboundPortAllowed(
   return false;
 }
 
+/// 从访问控制策略规则中提取所有显式声明的转发 CIDR 目标（排除 `local` 与 `any`，并去重）。
+List<String> extractForwardingCidrs(Map<String, dynamic> policy) {
+  final rawRules = policy['rules'];
+  if (rawRules is! List) return const [];
+  final out = <String>[];
+  for (final item in rawRules) {
+    if (item is Map) {
+      final target = (item['target']?.toString() ?? '').trim().toLowerCase();
+      if (target.isNotEmpty &&
+          target != 'local' &&
+          target != 'any' &&
+          !out.contains(target)) {
+        out.add(target);
+      }
+    }
+  }
+  return out;
+}
+
 /// 判断当前访问控制策略是否已放行转发目标主机的指定传输层协议和端口。
 bool isForwardedPortAllowed(
   Map<String, dynamic> policy,
@@ -112,15 +131,7 @@ bool isForwardedPortAllowed(
     return true;
   }
   final transport = publishedServiceTransport(protocol);
-  final concreteCidrs = <String>[];
-  for (final item in rawRules) {
-    if (item is Map) {
-      final target = (item['target']?.toString() ?? '').trim().toLowerCase();
-      if (target.isNotEmpty && target != 'local' && target != 'any') {
-        concreteCidrs.add(target);
-      }
-    }
-  }
+  final concreteCidrs = extractForwardingCidrs(policy);
   if (!ipInCidrs(cleanIp, concreteCidrs)) return false;
   for (final item in rawRules) {
     if (item is Map) {

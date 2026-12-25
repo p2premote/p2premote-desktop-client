@@ -15,7 +15,6 @@ cc = "1"
 p2premote-punch = { path = "../../p2premote-punch-rs", default-features = false, features = ["port-mapping"] }
 anyhow = "1"
 axum = { version = "0.8", features = ["ws"] }
-axum-server = { version = "0.7", features = ["tls-rustls"] }
 base64 = "0.22"
 encoding_rs = "0.8"
 flate2 = "1"

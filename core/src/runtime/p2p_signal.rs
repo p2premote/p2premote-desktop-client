@@ -2,6 +2,29 @@
 
 use super::*;
 
+fn cleanup_passive_attempt(
+    shared: &Arc<Mutex<SharedRuntimeState>>,
+    source_device_id: i64,
+    approval_required: bool,
+    attempt_id: &str,
+) {
+    {
+        let mut state = shared.lock();
+        state.passive_p2p_attempts.remove(&source_device_id);
+        if approval_required
+            && state
+                .pending_inbound_approval
+                .as_ref()
+                .is_some_and(|pending| pending.status.attempt_id == attempt_id)
+        {
+            state.pending_inbound_approval = None;
+        }
+    }
+    if approval_required {
+        refresh_pending_inbound_approvals(shared);
+    }
+}
+
 pub(super) async fn handle_p2p_start(
     shared: &Arc<Mutex<SharedRuntimeState>>,
     ws_client: &ServiceWsClient,
@@ -326,19 +349,7 @@ pub(super) async fn handle_p2p_notify(
             let config = match load_machine_config() {
                 Ok(config) => config,
                 Err(err) => {
-                    shared.lock().passive_p2p_attempts.remove(&source_device_id);
-                    if approval_required {
-                        let mut state = shared.lock();
-                        if state
-                            .pending_inbound_approval
-                            .as_ref()
-                            .is_some_and(|pending| pending.status.attempt_id == attempt_id)
-                        {
-                            state.pending_inbound_approval = None;
-                        }
-                        drop(state);
-                        refresh_pending_inbound_approvals(shared);
-                    }
+                    cleanup_passive_attempt(shared, source_device_id, approval_required, &attempt_id);
                     send_p2p_attempt_message(
                         ws_client,
                         connection_id,
@@ -402,19 +413,7 @@ pub(super) async fn handle_p2p_notify(
                 ok: false, message, ..
             }) = start_result
             {
-                shared.lock().passive_p2p_attempts.remove(&source_device_id);
-                if approval_required {
-                    let mut state = shared.lock();
-                    if state
-                        .pending_inbound_approval
-                        .as_ref()
-                        .is_some_and(|pending| pending.status.attempt_id == attempt_id)
-                    {
-                        state.pending_inbound_approval = None;
-                    }
-                    drop(state);
-                    refresh_pending_inbound_approvals(shared);
-                }
+                cleanup_passive_attempt(shared, source_device_id, approval_required, &attempt_id);
                 send_p2p_attempt_message(
                     ws_client,
                     connection_id,
@@ -453,19 +452,12 @@ pub(super) async fn handle_p2p_notify(
             )
             .await
             {
-                shared.lock().passive_p2p_attempts.remove(&source_device_id);
-                if approval_required {
-                    let mut state = shared.lock();
-                    if state
-                        .pending_inbound_approval
-                        .as_ref()
-                        .is_some_and(|pending| pending.status.attempt_id == ready_attempt_id)
-                    {
-                        state.pending_inbound_approval = None;
-                    }
-                    drop(state);
-                    refresh_pending_inbound_approvals(shared);
-                }
+                cleanup_passive_attempt(
+                    shared,
+                    source_device_id,
+                    approval_required,
+                    &ready_attempt_id,
+                );
                 let _ = stop_wgvpn_job(shared, source_device_id).await;
                 return Err(err);
             }

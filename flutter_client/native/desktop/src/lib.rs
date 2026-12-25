@@ -16,6 +16,21 @@ fn runtime() -> Result<&'static tokio::runtime::Runtime, String> {
         .map_err(Clone::clone)
 }
 
+fn external_tools_response(cfg: external_tools::ExternalToolsConfig) -> String {
+    serde_json::json!({
+        "t": "CommandResponse",
+        "c": {
+            "ok": true,
+            "data": {
+                "version": cfg.version,
+                "config_path": external_tools::config_file_path().to_string_lossy(),
+                "tools": cfg.tools,
+            }
+        }
+    })
+    .to_string()
+}
+
 fn execute(request: &str) -> Result<String, String> {
     let value: serde_json::Value =
         serde_json::from_str(request).map_err(|error| error.to_string())?;
@@ -119,59 +134,19 @@ fn execute(request: &str) -> Result<String, String> {
             .to_string());
         }
         Some("GetExternalTools") => {
-            let sync_managed = value["c"]["sync_managed"].as_bool().unwrap_or(false);
-            let cfg = if sync_managed {
-                let explicit_tiny = value["c"]["rustdesk_tiny_path"].as_str();
-                external_tools::load_and_sync(explicit_tiny)?
-            } else {
-                external_tools::load_config()?
-            };
-            return Ok(serde_json::json!({
-                "t": "CommandResponse",
-                "c": {
-                    "ok": true,
-                    "data": {
-                        "version": cfg.version,
-                        "config_path": external_tools::config_file_path().to_string_lossy(),
-                        "tools": cfg.tools,
-                    }
-                }
-            })
-            .to_string());
+            return Ok(external_tools_response(external_tools::load_config()?));
         }
         Some("SyncExternalTools") => {
             let explicit_tiny = value["c"]["rustdesk_tiny_path"].as_str();
-            let cfg = external_tools::load_and_sync(explicit_tiny)?;
-            return Ok(serde_json::json!({
-                "t": "CommandResponse",
-                "c": {
-                    "ok": true,
-                    "data": {
-                        "version": cfg.version,
-                        "config_path": external_tools::config_file_path().to_string_lossy(),
-                        "tools": cfg.tools,
-                    }
-                }
-            })
-            .to_string());
+            return Ok(external_tools_response(external_tools::load_and_sync(
+                explicit_tiny,
+            )?));
         }
         Some("SaveExternalTools") => {
             let tools: Vec<external_tools::ExternalTool> =
                 serde_json::from_value(value["c"]["tools"].clone())
                     .map_err(|e| format!("外置工具数据格式无效：{e}"))?;
-            let cfg = external_tools::save_tools(tools)?;
-            return Ok(serde_json::json!({
-                "t": "CommandResponse",
-                "c": {
-                    "ok": true,
-                    "data": {
-                        "version": cfg.version,
-                        "config_path": external_tools::config_file_path().to_string_lossy(),
-                        "tools": cfg.tools,
-                    }
-                }
-            })
-            .to_string());
+            return Ok(external_tools_response(external_tools::save_tools(tools)?));
         }
         Some("DetectPresetTools") => {
             let presets = external_tools::detect_presets();

@@ -69,17 +69,34 @@ class EventBackend extends ClientBridge {
     });
   }
 
+  bool rememberMe = false;
+  bool autoLogin = false;
+  String? savedIdentifier;
+  int savedLoginQueries = 0;
+
   @override
   Future<dynamic> value(String type, [Map<String, dynamic>? content]) async {
     switch (type) {
+      case 'Status':
+        return {...snapshot};
       case 'GetLoginPreferences':
-        return {'remember_me': false, 'auto_login': false};
+        return {'remember_me': rememberMe, 'auto_login': autoLogin};
       case 'GetSavedLogin':
-        return null;
+        savedLoginQueries++;
+        return savedIdentifier == null ? null : {'identifier': savedIdentifier};
       case 'GetUserProfile':
         return {'username': 'Owner'};
       case 'GetDeviceList':
         return deviceReply.future;
+      case 'GetExternalTools':
+      case 'SyncExternalTools':
+        return {
+          'version': 1,
+          'config_path': '/tmp/external_tools.json',
+          'tools': <Map<String, dynamic>>[],
+        };
+      case 'CheckUpdate':
+        return {'mode': 'none', 'current': '1.15.0'};
       default:
         throw StateError('Unexpected one-shot request: $type');
     }
@@ -210,5 +227,74 @@ void main() {
       await tester.pumpWidget(const SizedBox());
       unawaited(backend.events.close());
     });
+
+    testWidgets(
+        'Windows event session expiry clears remembered savedIdentifier and reloads login state',
+        (tester) async {
+      final backend = EventBackend()
+        ..rememberMe = true
+        ..savedIdentifier = 'alice@example.com';
+      backend.deviceReply.complete([
+        {'device_id': 1, 'device_name': 'My PC', 'status': 'online'}
+      ]);
+      await tester.pumpWidget(ClientApp(bridge: backend));
+      await tester.pumpAndSettle();
+      expect(find.text('My PC'), findsWidgets);
+      final queriesBeforeExpiry = backend.savedLoginQueries;
+
+      // 服务端撤销已保存凭证并通过 Windows 事件先推送 logged_in=false。
+      backend.savedIdentifier = null;
+      backend.update({
+        'logged_in': false,
+        'device_id': null,
+        'last_error': 'session expired',
+      });
+      await tester.pumpAndSettle();
+
+      expect(find.text('Email or username'), findsOneWidget);
+      expect(find.text('●●●●●●●●●●●●'), findsNothing);
+      final fields =
+          tester.widgetList<TextField>(find.byType(TextField)).toList();
+      expect(fields.first.controller?.text, isEmpty);
+      expect(backend.savedLoginQueries, greaterThan(queriesBeforeExpiry));
+      expect(find.textContaining('Session expired'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+      unawaited(backend.events.close());
+    });
   }, skip: !ClientPlatform.isWindows);
+
+  testWidgets(
+      'Browser event session expiry clears remembered savedIdentifier and reloads login state',
+      (tester) async {
+    final backend = EventBackend()
+      ..rememberMe = true
+      ..savedIdentifier = 'alice@example.com';
+    backend.deviceReply.complete([
+      {'device_id': 1, 'device_name': 'My PC', 'status': 'online'}
+    ]);
+    await tester
+        .pumpWidget(ClientApp(bridge: backend, browserEventsOverride: true));
+    await tester.pumpAndSettle();
+    expect(find.text('My PC'), findsWidgets);
+    final queriesBeforeExpiry = backend.savedLoginQueries;
+
+    // 服务端撤销已保存凭证并通过浏览器事件先推送 logged_in=false。
+    backend.savedIdentifier = null;
+    backend.update({
+      'logged_in': false,
+      'device_id': null,
+      'last_error': 'session expired',
+    });
+    await tester.pumpAndSettle();
+
+    expect(find.text('Email or username'), findsOneWidget);
+    expect(find.text('●●●●●●●●●●●●'), findsNothing);
+    final fields =
+        tester.widgetList<TextField>(find.byType(TextField)).toList();
+    expect(fields.first.controller?.text, isEmpty);
+    expect(backend.savedLoginQueries, greaterThan(queriesBeforeExpiry));
+    expect(find.textContaining('Session expired'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    unawaited(backend.events.close());
+  });
 }

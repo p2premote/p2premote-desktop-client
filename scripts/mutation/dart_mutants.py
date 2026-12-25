@@ -33,9 +33,6 @@ DEFAULT_TEST_MAP: Dict[str, List[str]] = {
     "flutter_client/lib/native_web_envelope.dart": [
         "test/native_web_envelope_test.dart",
     ],
-    "flutter_client/lib/web_api.dart": [
-        "test/native_web_envelope_test.dart",
-    ],
     "flutter_client/lib/published_services.dart": [
         "test/published_services_test.dart",
     ],
@@ -47,11 +44,15 @@ DEFAULT_TEST_MAP: Dict[str, List[str]] = {
     ],
 }
 
+# 依赖 dart:html 等浏览器 API 的文件：VM `flutter test` 无法直接加载，需独立浏览器测试覆盖。
+BROWSER_ONLY_DART_FILES: Dict[str, str] = {
+    "flutter_client/lib/web_api.dart": "依赖 dart:html，需浏览器测试环境（VM flutter test 未加载）",
+}
+
 # 默认的关键 Dart 逻辑文件集合（--mode critical 时使用）
 CRITICAL_DART_FILES: List[str] = [
     "flutter_client/lib/client_exception.dart",
     "flutter_client/lib/native_web_envelope.dart",
-    "flutter_client/lib/web_api.dart",
     "flutter_client/lib/published_services.dart",
 ]
 
@@ -244,13 +245,20 @@ def resolve_test_targets(rel_path: str, explicit_tests: Sequence[str]) -> List[s
     return list(DEFAULT_TEST_MAP.get(rel_path, []))
 
 
+def build_flutter_test_command(
+    flutter_cmd: str,
+    test_targets: Sequence[str],
+) -> List[str]:
+    return [flutter_cmd, "test", "--no-pub", *test_targets]
+
+
 def run_flutter_tests(
     flutter_cmd: str,
     flutter_dir: Path,
     test_targets: Sequence[str],
     timeout_sec: int,
 ) -> Tuple[int, float, str]:
-    cmd = [flutter_cmd, "test", "--no-pub", *test_targets]
+    cmd = build_flutter_test_command(flutter_cmd, test_targets)
     start = time.monotonic()
     try:
         proc = subprocess.run(
@@ -293,7 +301,7 @@ def ensure_clean_worktree(repo_root: Path, files: Iterable[str]) -> None:
     if proc.stdout.strip():
         raise RuntimeError(
             "目标 Dart 文件存在未提交修改，为防就地变异破坏工作区已中止；"
-            "请先提交/暂存，或显式传入 --allow-dirty。\n" + proc.stdout.strip()
+            "请先提交或 git stash，或显式传入 --allow-dirty。\n" + proc.stdout.strip()
         )
 
 
@@ -333,10 +341,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     mutants_by_file: Dict[str, List[Mutant]] = {}
     total_mutants = 0
     for rel in target_files:
+        skip_reason = BROWSER_ONLY_DART_FILES.get(rel)
+        if skip_reason is not None:
+            print(f"SKIP     {rel}: {skip_reason}")
+            continue
         abs_path = repo_root / rel
         if not abs_path.is_file():
             continue
-        source = abs_path.read_text(encoding="utf-8")
+        source = abs_path.read_bytes().decode("utf-8")
         allowed = diff_lines.get(rel) if args.in_diff else None
         ms = generate_mutants_for_source(rel, source, allowed_lines=allowed)
         if filter_re:
@@ -367,19 +379,36 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     caught = 0
     missed: List[Mutant] = []
     timeouts = 0
+    passed_baselines: Set[Tuple[str, ...]] = set()
 
     for rel, ms in mutants_by_file.items():
         abs_path = repo_root / rel
         original_bytes = abs_path.read_bytes()
         original_text = original_bytes.decode("utf-8")
         test_targets = resolve_test_targets(rel, args.test)
+        baseline_key = tuple(build_flutter_test_command(args.flutter, test_targets))
 
-        # 每个文件先跑一次基线测试，确认未变异状态全绿
-        rc, elapsed, out = run_flutter_tests(args.flutter, flutter_dir, test_targets, args.timeout)
-        if rc != 0:
-            print(f"FAILED   Unmutated baseline for {rel} in {elapsed:.1f}s\n{out}", file=sys.stderr)
-            return 1
-        print(f"ok       Baseline for {rel} ({', '.join(test_targets) or 'all tests'}) in {elapsed:.1f}s")
+        # 按实际测试命令缓存已通过的基线，避免对共享同一测试目标的文件重复跑基线
+        if baseline_key in passed_baselines:
+            print(
+                f"ok       Baseline reused for {rel} "
+                f"({', '.join(test_targets) or 'all tests'})"
+            )
+        else:
+            rc, elapsed, out = run_flutter_tests(
+                args.flutter, flutter_dir, test_targets, args.timeout
+            )
+            if rc != 0:
+                print(
+                    f"FAILED   Unmutated baseline for {rel} in {elapsed:.1f}s\n{out}",
+                    file=sys.stderr,
+                )
+                return 1
+            passed_baselines.add(baseline_key)
+            print(
+                f"ok       Baseline for {rel} "
+                f"({', '.join(test_targets) or 'all tests'}) in {elapsed:.1f}s"
+            )
 
         try:
             for m in ms:

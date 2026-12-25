@@ -92,20 +92,6 @@ class _InvitePanelState extends State<InvitePanel> {
     password = next;
   }
 
-  Future<void> rotatePassword() async {
-    setState(() {
-      busy = true;
-      error = null;
-    });
-    try {
-      await saveNewPassword();
-    } catch (failure) {
-      if (mounted) setState(() => error = failure.toString());
-    } finally {
-      if (mounted) setState(() => busy = false);
-    }
-  }
-
   Future<void> refreshPassword() async {
     if (busy || refreshing || deviceId == null) return;
     refreshing = true;

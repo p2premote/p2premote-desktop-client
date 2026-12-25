@@ -157,4 +157,30 @@ void main() {
     expect(find.text('Current PC'), findsOneWidget);
     expect(find.text('Work Phone'), findsOneWidget);
   });
+
+  testWidgets('normal refresh failure preserves loaded rows and retries read-only',
+      (tester) async {
+    final bridge = SessionBridge();
+    await tester.pumpWidget(MaterialApp(
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      supportedLocales: const [Locale('zh')],
+      home: Scaffold(body: LoginSessions(bridge: bridge)),
+    ));
+    await tester.pumpAndSettle();
+    expect(bridge.getCalls, 1);
+
+    bridge.failNextGetAfterRevoke = true;
+    await tester.tap(find.byTooltip('刷新'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('刷新登录设备列表失败，请重试'), findsOneWidget);
+    expect(find.text('Current PC'), findsOneWidget);
+    expect(find.text('Office Laptop'), findsOneWidget);
+
+    await tester.tap(find.text('重试刷新'));
+    await tester.pumpAndSettle();
+    expect(bridge.getCalls, 3);
+    expect(bridge.revokedIds, isEmpty);
+    expect(find.text('刷新登录设备列表失败，请重试'), findsNothing);
+  });
 }

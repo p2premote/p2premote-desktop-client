@@ -14,6 +14,37 @@ import 'desktop_titlebar.dart';
 import 'ui_preferences.dart';
 import 'package:flutter/services.dart';
 
+/// 构造 `SaveConnectionPreferences` 命令负载；未传 `bypassVirtualNic` 时省略该字段。
+Map<String, dynamic> buildConnectionPreferencesPayload({
+  required bool preferIpv6,
+  required bool preferTcp,
+  bool? bypassVirtualNic,
+}) =>
+    {
+      'prefer_ipv6': preferIpv6,
+      'prefer_tcp': preferTcp,
+      if (bypassVirtualNic != null) 'bypass_virtual_nic': bypassVirtualNic,
+    };
+
+/// 关闭 TCP 优先偏好并停止当前主动隧道，作为重连前半段共用前置步骤。
+Future<void> disableTcpAndStopActiveTunnel(
+  ClientBridge bridge,
+  dynamic peerDeviceId,
+) async {
+  final preferences = await bridge.value('GetConnectionPreferences') as Map;
+  await bridge.command(
+    'SaveConnectionPreferences',
+    buildConnectionPreferencesPayload(
+      preferIpv6: preferences['prefer_ipv6'] == true,
+      preferTcp: false,
+      bypassVirtualNic: preferences.containsKey('bypass_virtual_nic')
+          ? preferences['bypass_virtual_nic'] == true
+          : null,
+    ),
+  );
+  await bridge.command('StopActiveTunnel', {'peer_device_id': peerDeviceId});
+}
+
 class SettingsForm extends StatefulWidget {
   const SettingsForm({
     super.key,
@@ -21,11 +52,16 @@ class SettingsForm extends StatefulWidget {
     this.loggedIn = false,
     this.initialSection = 0,
     this.onToolsChanged,
+    this.onToolsSynced,
   });
   final ClientBridge bridge;
   final bool loggedIn;
   final int initialSection;
   final VoidCallback? onToolsChanged;
+  final void Function(
+    ExternalToolsSnapshot snapshot, {
+    Map<String, dynamic>? component,
+  })? onToolsSynced;
   @override
   State<SettingsForm> createState() => _SettingsFormState();
 }
@@ -237,12 +273,14 @@ class _SettingsFormState extends State<SettingsForm> {
       saveMessage = null;
     });
     try {
-      await widget.bridge.command('SaveConnectionPreferences',
-          {
-        'prefer_ipv6': ipv6,
-        'prefer_tcp': tcp,
-        'bypass_virtual_nic': bypassNic
-      });
+      await widget.bridge.command(
+        'SaveConnectionPreferences',
+        buildConnectionPreferencesPayload(
+          preferIpv6: ipv6,
+          preferTcp: tcp,
+          bypassVirtualNic: bypassNic,
+        ),
+      );
       if (mounted) setState(() => saveMessage = context.tr('已保存'));
     } catch (failure) {
       if (mounted) {
@@ -716,7 +754,8 @@ class _SettingsFormState extends State<SettingsForm> {
                         if (!ClientPlatform.isBrowserWeb && section == 6)
                           RemoteToolsForm(
                               bridge: widget.bridge,
-                              onChanged: widget.onToolsChanged)
+                              onChanged: widget.onToolsChanged,
+                              onToolsSynced: widget.onToolsSynced)
                         else
                           const SizedBox.shrink(),
                         if (ClientPlatform.isBrowserWeb)

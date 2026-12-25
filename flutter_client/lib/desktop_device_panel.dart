@@ -791,13 +791,6 @@ class _SectionHeader extends StatelessWidget {
       ]);
 }
 
-Widget groupLabel(BuildContext context, String title) => Text(context.tr(title),
-    style: TextStyle(
-        fontSize: 12,
-        letterSpacing: .36,
-        fontWeight: FontWeight.w600,
-        color: Theme.of(context).colorScheme.onSurfaceVariant));
-
 class _ActionGrid extends StatelessWidget {
   const _ActionGrid({required this.children, this.minColumnWidth = 254});
   final double minColumnWidth;

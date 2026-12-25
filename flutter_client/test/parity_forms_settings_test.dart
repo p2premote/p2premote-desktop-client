@@ -24,7 +24,9 @@ class SettingsBackend extends WidgetBackend {
     'invite_link': 'https://p2premote.top/i/FRIEND1'
   };
   bool failPreferences = false;
+  bool failSavePreferences = false;
   bool failLan = false;
+  final List<Map<String, dynamic>> commands = [];
   @override
   Future<dynamic> value(String type, [Map<String, dynamic>? content]) async {
     switch (type) {
@@ -50,6 +52,13 @@ class SettingsBackend extends WidgetBackend {
         };
       case 'GetInviteInfo':
         return invite;
+      case 'GetExternalTools':
+      case 'SyncExternalTools':
+        return {
+          'version': 1,
+          'config_path': '/tmp/external_tools.json',
+          'tools': <Map<String, dynamic>>[],
+        };
       default:
         throw StateError(type);
     }
@@ -58,9 +67,27 @@ class SettingsBackend extends WidgetBackend {
   @override
   Future<Map<String, dynamic>> handleCommand(String type,
       [Map<String, dynamic>? content]) async {
+    commands.add({'t': type, 'c': content});
     if (type == 'SaveConnectionPreferences') {
+      if (failSavePreferences) throw StateError('save failed');
       savedPreferences = Map<String, dynamic>.from(content!);
       return {'t': 'CommandResponse', 'c': {'ok': true}};
+    }
+    if (type == 'StopActiveTunnel') {
+      return {'t': 'CommandResponse', 'c': {'ok': true}};
+    }
+    if (type == 'SaveExternalTools') {
+      return {
+        't': 'CommandResponse',
+        'c': {
+          'ok': true,
+          'data': {
+            'version': 1,
+            'config_path': '/tmp/external_tools.json',
+            'tools': content?['tools'] ?? <Map<String, dynamic>>[],
+          },
+        },
+      };
     }
     throw StateError(type);
   }
@@ -104,6 +131,58 @@ void main() {
     expect(tester.widget<DesktopToggleRow>(bypass).value, isTrue);
     expect(find.text('Saved'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('Tunnel section rolls back switch value when saving fails',
+      (tester) async {
+    final backend = SettingsBackend()..failSavePreferences = true;
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(body: SettingsForm(bridge: backend, loggedIn: true))));
+    await tester.pumpAndSettle();
+    await tester
+        .tap(find.widgetWithText(TextButton, 'Tunnel Options').first);
+    await tester.pumpAndSettle();
+    final bypass = find.widgetWithText(
+        DesktopToggleRow, 'Bypass virtual network adapters');
+    await tester.ensureVisible(bypass);
+    await tester.tap(bypass);
+    await tester.pumpAndSettle();
+    expect(tester.widget<DesktopToggleRow>(bypass).value, isFalse);
+    expect(find.textContaining('save failed'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  test(
+      'Connection preference helpers preserve optional bypass_virtual_nic semantics',
+      () async {
+    expect(
+      buildConnectionPreferencesPayload(preferIpv6: true, preferTcp: false),
+      {'prefer_ipv6': true, 'prefer_tcp': false},
+    );
+    expect(
+      buildConnectionPreferencesPayload(
+        preferIpv6: true,
+        preferTcp: false,
+        bypassVirtualNic: true,
+      ),
+      {
+        'prefer_ipv6': true,
+        'prefer_tcp': false,
+        'bypass_virtual_nic': true,
+      },
+    );
+
+    final legacyBackend = SettingsBackend()
+      ..preferences = {'prefer_ipv6': true, 'prefer_tcp': true};
+    await disableTcpAndStopActiveTunnel(legacyBackend, 7);
+    expect(legacyBackend.savedPreferences, {
+      'prefer_ipv6': true,
+      'prefer_tcp': false,
+    });
+    expect(
+      legacyBackend.commands.map((c) => c['t']).toList(),
+      ['SaveConnectionPreferences', 'StopActiveTunnel'],
+    );
   });
 
   testWidgets('bypass_virtual_nic is read back from native preferences',

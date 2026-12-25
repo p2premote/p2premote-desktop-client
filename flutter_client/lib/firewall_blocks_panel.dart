@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'client_bridge.dart';
 import 'client_style.dart';
-import 'fluent_palette.dart';
 import 'localization.dart';
 import 'published_services.dart';
 
@@ -139,33 +138,6 @@ class _FirewallBlocksPanelState extends State<FirewallBlocksPanel> {
     return activeTunnelRoutes;
   }
 
-  List<String> _declaredCidrs() {
-    final rules = policy['rules'];
-    if (rules is! List) return const [];
-    final out = <String>[];
-    for (final item in rules) {
-      if (item is Map) {
-        final t = (item['target']?.toString() ?? '').trim().toLowerCase();
-        if (t.isNotEmpty && t != 'local' && t != 'any' && !out.contains(t)) {
-          out.add(t);
-        }
-      }
-    }
-    return out;
-  }
-
-  List<Map<String, dynamic>> _currentAnyForwardRules() {
-    final rules = policy['rules'];
-    if (rules is! List) return const [];
-    return rules
-        .whereType<Map>()
-        .map((r) => Map<String, dynamic>.from(r))
-        .where((r) => (r['target']?.toString() ?? '').trim().toLowerCase() == 'any')
-        .toList();
-  }
-
-  bool _hasAnyForwardRule() => _currentAnyForwardRules().isNotEmpty;
-
   bool _isCoveredByPolicy(Map<String, dynamic> item) {
     if (item['diagnostic'] == true) return false;
     final scope = (item['scope']?.toString() ?? 'local').toLowerCase();
@@ -176,7 +148,7 @@ class _FirewallBlocksPanelState extends State<FirewallBlocksPanel> {
     if (proto == 'icmp') {
       final rules = policy['rules'];
       if (rules is! List) return policy['allow_ping'] == true && scope == 'local';
-      final cidrs = _declaredCidrs();
+      final cidrs = extractForwardingCidrs(policy);
       for (final r in rules) {
         if (r is! Map) continue;
         final target = (r['target']?.toString() ?? '').trim().toLowerCase();
@@ -271,8 +243,9 @@ class _FirewallBlocksPanelState extends State<FirewallBlocksPanel> {
       final dstIp = item['dst_ip']?.toString() ?? '';
       final proto = (item['protocol']?.toString() ?? 'tcp').toLowerCase();
       final port = (item['dst_port'] as num?)?.toInt() ?? 0;
-      final expectedAnyRules =
-          scope == 'forward' ? _currentAnyForwardRules() : <Map<String, dynamic>>[];
+      final expectedAnyRules = scope == 'forward'
+          ? extractForwardingAnyRules(policy)
+          : <Map<String, dynamic>>[];
       final raw = await widget.bridge.value('AllowFirewallBlock', {
         'scope': scope,
         'dst_ip': dstIp,
@@ -671,7 +644,7 @@ class _FirewallBlocksPanelState extends State<FirewallBlocksPanel> {
                           final hasRoute = scope == 'local' ||
                               ipInCidrs(dstIp, _peerRoutesForItem(item));
                           final isNewCidr = scope == 'forward' &&
-                              !ipInCidrs(dstIp, _declaredCidrs());
+                              !ipInCidrs(dstIp, extractForwardingCidrs(policy));
 
                           return Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -807,7 +780,9 @@ class _FirewallBlocksPanelState extends State<FirewallBlocksPanel> {
                                                     fontSize: 12,
                                                     color: palette.warning),
                                               ),
-                                            if (isNewCidr && _hasAnyForwardRule())
+                                            if (isNewCidr &&
+                                                extractForwardingAnyRules(policy)
+                                                    .isNotEmpty)
                                               Text(
                                                 context.tr(
                                                     '提示：当前已配置转发 Any 规则，新增该主机后也会受该规则覆盖。'),

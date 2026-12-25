@@ -20,7 +20,7 @@
     .\scripts\run-mutation-tests.ps1 -Mode critical -ListOnly
 #>
 param(
-    [ValidateSet('diff', 'rust', 'dart', 'critical', 'all')]
+    [ValidateSet('diff', 'rust', 'dart', 'critical')]
     [string]$Mode = 'diff',
     [string]$BaseRef = 'HEAD~1',
     [string]$File,
@@ -59,7 +59,7 @@ function Assert-CleanWorktreeIfNeeded() {
     $dirty = & git -C $root status --porcelain
     if ($LASTEXITCODE -ne 0) { throw "git status 执行失败" }
     if ($dirty) {
-        throw "工作区存在未提交改动。就地变异测试（--in-place）会临时改写源码，请先提交/暂存，或显式传入 -AllowDirty。"
+        throw "工作区存在未提交改动。就地变异测试（--in-place）会临时改写源码，请先提交或 git stash，或显式传入 -AllowDirty。"
     }
 }
 
@@ -80,8 +80,35 @@ function Invoke-RustMutants([string[]]$CargoMutantsArgs, [string[]]$CargoTestArg
         $allArgs += $CargoTestArgs
     }
     Write-Host ">>> cargo $($allArgs -join ' ')" -ForegroundColor Cyan
-    & cargo @allArgs
-    return $LASTEXITCODE
+    & cargo @allArgs | Out-Host
+    return [int]$LASTEXITCODE
+}
+
+function Invoke-CriticalRustMutants() {
+    $rcFinal = 0
+    foreach ($t in $criticalRustTargets) {
+        $rc = Invoke-RustMutants @('-p', $t.Package, '-f', $t.File) @('--lib', $t.TestFilter)
+        if ($rc -ne 0) { $rcFinal = $rc }
+    }
+    return [int]$rcFinal
+}
+
+function Invoke-DartMutants([string]$DiffFile, [string]$TargetFile) {
+    $dartArgs = @('scripts/mutation/dart_mutants.py', '--repo-root', $root, '--timeout', [string]$TimeoutSeconds)
+    if (-not $ListOnly) {
+        $flutterExe = Resolve-FlutterExecutable $Flutter
+        $dartArgs += @('--flutter', $flutterExe)
+    } elseif ($Flutter) {
+        $dartArgs += @('--flutter', $Flutter)
+    }
+    if ($DiffFile) { $dartArgs += @('--in-diff', $DiffFile) }
+    if ($TargetFile) { $dartArgs += @('--file', $TargetFile) }
+    if ($ListOnly) { $dartArgs += '--list' }
+    if ($AllowDirty) { $dartArgs += '--allow-dirty' }
+    if ($Filter) { $dartArgs += @('--filter', $Filter) }
+    Write-Host ">>> python $($dartArgs -join ' ')" -ForegroundColor Cyan
+    & python @dartArgs | Out-Host
+    return [int]$LASTEXITCODE
 }
 
 Push-Location $root
@@ -100,14 +127,8 @@ try {
         $rcRust = Invoke-RustMutants @('-p', 'p2premote-core', '-p', 'p2premote-flutter', '--in-diff', $tempDiff) @('--lib')
         if ($rcRust -ne 0) { $exitCode = $rcRust }
 
-        $flutterExe = Resolve-FlutterExecutable $Flutter
-        $dartArgs = @('scripts/mutation/dart_mutants.py', '--repo-root', $root, '--flutter', $flutterExe, '--in-diff', $tempDiff, '--timeout', [string]$TimeoutSeconds)
-        if ($ListOnly) { $dartArgs += '--list' }
-        if ($AllowDirty) { $dartArgs += '--allow-dirty' }
-        if ($Filter) { $dartArgs += @('--filter', $Filter) }
-        Write-Host ">>> python $($dartArgs -join ' ')" -ForegroundColor Cyan
-        & python @dartArgs
-        if ($LASTEXITCODE -ne 0 -and $exitCode -eq 0) { $exitCode = $LASTEXITCODE }
+        $rcDart = Invoke-DartMutants -DiffFile $tempDiff
+        if ($rcDart -ne 0 -and $exitCode -eq 0) { $exitCode = $rcDart }
     }
     elseif ($Mode -eq 'rust') {
         Assert-CargoMutantsInstalled
@@ -116,37 +137,17 @@ try {
             $pkg = if ($norm.StartsWith('flutter_client/native/desktop/')) { 'p2premote-flutter' } else { 'p2premote-core' }
             $exitCode = Invoke-RustMutants @('-p', $pkg, '-f', $norm) @('--lib')
         } else {
-            foreach ($t in $criticalRustTargets) {
-                $rc = Invoke-RustMutants @('-p', $t.Package, '-f', $t.File) @('--lib', $t.TestFilter)
-                if ($rc -ne 0) { $exitCode = $rc }
-            }
+            $exitCode = Invoke-CriticalRustMutants
         }
     }
     elseif ($Mode -eq 'dart') {
-        $flutterExe = Resolve-FlutterExecutable $Flutter
-        $dartArgs = @('scripts/mutation/dart_mutants.py', '--repo-root', $root, '--flutter', $flutterExe, '--timeout', [string]$TimeoutSeconds)
-        if ($File) { $dartArgs += @('--file', $File) }
-        if ($ListOnly) { $dartArgs += '--list' }
-        if ($AllowDirty) { $dartArgs += '--allow-dirty' }
-        if ($Filter) { $dartArgs += @('--filter', $Filter) }
-        Write-Host ">>> python $($dartArgs -join ' ')" -ForegroundColor Cyan
-        & python @dartArgs
-        $exitCode = $LASTEXITCODE
+        $exitCode = Invoke-DartMutants -TargetFile $File
     }
-    elseif ($Mode -eq 'critical' -or $Mode -eq 'all') {
+    elseif ($Mode -eq 'critical') {
         Assert-CargoMutantsInstalled
-        foreach ($t in $criticalRustTargets) {
-            $rc = Invoke-RustMutants @('-p', $t.Package, '-f', $t.File) @('--lib', $t.TestFilter)
-            if ($rc -ne 0) { $exitCode = $rc }
-        }
-        $flutterExe = Resolve-FlutterExecutable $Flutter
-        $dartArgs = @('scripts/mutation/dart_mutants.py', '--repo-root', $root, '--flutter', $flutterExe, '--timeout', [string]$TimeoutSeconds)
-        if ($ListOnly) { $dartArgs += '--list' }
-        if ($AllowDirty) { $dartArgs += '--allow-dirty' }
-        if ($Filter) { $dartArgs += @('--filter', $Filter) }
-        Write-Host ">>> python $($dartArgs -join ' ')" -ForegroundColor Cyan
-        & python @dartArgs
-        if ($LASTEXITCODE -ne 0 -and $exitCode -eq 0) { $exitCode = $LASTEXITCODE }
+        $exitCode = Invoke-CriticalRustMutants
+        $rcDart = Invoke-DartMutants
+        if ($rcDart -ne 0 -and $exitCode -eq 0) { $exitCode = $rcDart }
     }
 } finally {
     if ($tempDiff -and (Test-Path -LiteralPath $tempDiff)) {

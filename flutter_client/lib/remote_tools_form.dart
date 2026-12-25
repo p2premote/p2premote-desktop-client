@@ -60,25 +60,46 @@ bool externalToolMatchesDevice(
   return true;
 }
 
-/// 判断异常是否属于测试 mock 或未实现该命令的场景（区别于真实配置解析/IO 错误）。
-bool isUnsupportedBridgeCommandError(Object failure, String command) {
-  if (failure is UnimplementedError ||
-      failure is UnsupportedError ||
-      failure is MissingPluginException) {
-    return true;
-  }
-  if (failure is StateError) {
-    final msg = failure.message;
-    return msg == command ||
-        msg.contains('Unexpected one-shot request: $command');
-  }
-  return false;
+/// 判断异常是否属于当前平台或宿主未实现该命令的场景（区别于真实配置解析/IO 错误）。
+bool isUnsupportedBridgeCommandError(Object failure) =>
+    failure is UnimplementedError ||
+    failure is UnsupportedError ||
+    failure is MissingPluginException;
+
+/// 判断远程桌面组件是否处于下载、校验或安装进行中阶段。
+bool isComponentInstallBusyState(String? state) =>
+    state == 'downloading' || state == 'verifying' || state == 'installing';
+
+/// 判断远程桌面组件是否已进入不可安全取消的校验/安装阶段。
+bool isComponentInstallNonCancellableState(String? state) =>
+    state == 'verifying' || state == 'installing';
+
+class ExternalToolsSnapshot {
+  const ExternalToolsSnapshot({
+    required this.tools,
+    this.configPath,
+  });
+
+  final List<Map<String, dynamic>> tools;
+  final String? configPath;
+}
+
+/// 从外置工具命令返回体解析工具列表与配置路径快照。
+ExternalToolsSnapshot parseExternalToolsSnapshot(Map raw) {
+  final tools = (raw['tools'] as List? ?? [])
+      .whereType<Map>()
+      .map((e) => Map<String, dynamic>.from(e))
+      .toList();
+  return ExternalToolsSnapshot(
+    tools: tools,
+    configPath: raw['config_path']?.toString(),
+  );
 }
 
 /// 读取或显式同步外置工具配置：
 /// - `syncManaged == false` 时仅调用只读 `GetExternalTools`，不触发写盘；
-/// - `syncManaged == true` 时调用 `SyncExternalTools` 同步托管项，若测试 mock 未实现该命令则回退到只读 `GetExternalTools`。
-Future<Map<String, dynamic>?> fetchExternalTools(
+/// - `syncManaged == true` 时调用 `SyncExternalTools` 同步托管项，若宿主未实现该命令则回退到只读 `GetExternalTools`。
+Future<ExternalToolsSnapshot?> fetchExternalTools(
   ClientBridge bridge, {
   bool syncManaged = false,
   String? rustdeskPath,
@@ -90,17 +111,17 @@ Future<Map<String, dynamic>?> fetchExternalTools(
           'rustdesk_tiny_path': rustdeskPath,
       });
       if (raw is Map && raw.containsKey('tools')) {
-        return Map<String, dynamic>.from(raw);
+        return parseExternalToolsSnapshot(raw);
       }
     } catch (failure) {
-      if (!isUnsupportedBridgeCommandError(failure, 'SyncExternalTools')) {
+      if (!isUnsupportedBridgeCommandError(failure)) {
         rethrow;
       }
     }
   }
   final raw = await bridge.value('GetExternalTools');
   if (raw is Map && raw.containsKey('tools')) {
-    return Map<String, dynamic>.from(raw);
+    return parseExternalToolsSnapshot(raw);
   }
   return null;
 }
@@ -113,10 +134,15 @@ class RemoteToolsForm extends StatefulWidget {
     super.key,
     required this.bridge,
     this.onChanged,
+    this.onToolsSynced,
   });
 
   final ClientBridge bridge;
   final VoidCallback? onChanged;
+  final void Function(
+    ExternalToolsSnapshot snapshot, {
+    Map<String, dynamic>? component,
+  })? onToolsSynced;
 
   @override
   State<RemoteToolsForm> createState() => _RemoteToolsFormState();
@@ -139,11 +165,8 @@ class _RemoteToolsFormState extends State<RemoteToolsForm> {
           ClientPlatform.isLinux);
 
   bool get _componentBusy {
-    final s = component?['state']?.toString() ?? '';
-    return s == 'downloading' ||
-        s == 'verifying' ||
-        s == 'installing' ||
-        s == 'uninstalling';
+    final s = component?['state']?.toString();
+    return isComponentInstallBusyState(s) || s == 'uninstalling';
   }
 
   @override
@@ -164,28 +187,24 @@ class _RemoteToolsFormState extends State<RemoteToolsForm> {
   }
 
   Future<void> _refreshTools({
-    bool syncManaged = false,
     String? rustdeskPath,
+    Map<String, dynamic>? settledComponent,
   }) async {
     if (!_isDesktopNative) return;
     try {
-      final rawTools = await fetchExternalTools(
+      final snapshot = await fetchExternalTools(
         widget.bridge,
-        syncManaged: syncManaged,
+        syncManaged: true,
         rustdeskPath: rustdeskPath,
       );
       if (!mounted) return;
-      if (rawTools != null) {
-        final loadedPath = rawTools['config_path']?.toString() ?? configPath;
-        final loadedTools = (rawTools['tools'] as List? ?? [])
-            .whereType<Map>()
-            .map((e) => Map<String, dynamic>.from(e))
-            .toList();
+      if (snapshot != null) {
         setState(() {
-          tools = loadedTools;
-          configPath = loadedPath;
+          tools = snapshot.tools;
+          configPath = snapshot.configPath ?? configPath;
           error = null;
         });
+        widget.onToolsSynced?.call(snapshot, component: settledComponent);
       }
     } catch (failure) {
       if (!mounted) return;
@@ -202,14 +221,14 @@ class _RemoteToolsFormState extends State<RemoteToolsForm> {
     final uninstalledNow = prevState == 'uninstalling' && !installedNow;
     if (!installedNow && !uninstalledNow) return;
     await _refreshTools(
-      syncManaged: true,
       rustdeskPath: installedNow ? next['executable_path']?.toString() : null,
+      settledComponent: next,
     );
     widget.onChanged?.call();
   }
 
-  Future<void> load({bool silent = false}) async {
-    if (!silent && mounted) {
+  Future<void> load() async {
+    if (mounted) {
       setState(() {
         loading = true;
         error = null;
@@ -227,19 +246,11 @@ class _RemoteToolsFormState extends State<RemoteToolsForm> {
       nextCompError = failure.toString();
     }
 
-    List<Map<String, dynamic>>? loadedTools;
-    String loadedPath = configPath;
+    ExternalToolsSnapshot? snapshot;
     String? nextToolsError;
     if (_isDesktopNative) {
       try {
-        final rawTools = await fetchExternalTools(widget.bridge);
-        if (rawTools != null) {
-          loadedPath = rawTools['config_path']?.toString() ?? loadedPath;
-          loadedTools = (rawTools['tools'] as List? ?? [])
-              .whereType<Map>()
-              .map((e) => Map<String, dynamic>.from(e))
-              .toList();
-        }
+        snapshot = await fetchExternalTools(widget.bridge);
       } catch (failure) {
         nextToolsError = failure.toString();
       }
@@ -251,9 +262,9 @@ class _RemoteToolsFormState extends State<RemoteToolsForm> {
         component = comp;
       }
       componentError = nextCompError;
-      if (loadedTools != null) {
-        tools = loadedTools;
-        configPath = loadedPath;
+      if (snapshot != null) {
+        tools = snapshot.tools;
+        configPath = snapshot.configPath ?? configPath;
       }
       error = nextToolsError;
       loading = false;
@@ -364,7 +375,7 @@ class _RemoteToolsFormState extends State<RemoteToolsForm> {
       } else {
         await _pollComponentStatus();
         if (mounted && !_componentBusy) {
-          await _refreshTools(syncManaged: true);
+          await _refreshTools(settledComponent: component);
           widget.onChanged?.call();
         }
       }
@@ -382,13 +393,12 @@ class _RemoteToolsFormState extends State<RemoteToolsForm> {
       final raw = await widget.bridge.value('SaveExternalTools', {'tools': next});
       if (!mounted) return;
       if (raw is Map) {
+        final snapshot = parseExternalToolsSnapshot(raw);
         setState(() {
-          tools = (raw['tools'] as List? ?? [])
-              .whereType<Map>()
-              .map((e) => Map<String, dynamic>.from(e))
-              .toList();
-          configPath = raw['config_path']?.toString() ?? configPath;
+          tools = snapshot.tools;
+          configPath = snapshot.configPath ?? configPath;
         });
+        widget.onToolsSynced?.call(snapshot);
       }
       widget.onChanged?.call();
     } catch (failure) {
@@ -606,9 +616,7 @@ class _RemoteToolsFormState extends State<RemoteToolsForm> {
               ],
             ],
           ),
-          if (state == 'downloading' ||
-              state == 'verifying' ||
-              state == 'installing') ...[
+          if (isComponentInstallBusyState(state)) ...[
             const SizedBox(height: 10),
             LinearProgressIndicator(value: state == 'downloading' ? progress : null),
           ],
@@ -1215,10 +1223,12 @@ class OnDemandComponentInstallDialog extends StatefulWidget {
     super.key,
     required this.bridge,
     this.initialStatus,
+    this.onInstalled,
   });
 
   final ClientBridge bridge;
   final Map<String, dynamic>? initialStatus;
+  final Future<void> Function(Map<String, dynamic> component)? onInstalled;
 
   @override
   State<OnDemandComponentInstallDialog> createState() =>
@@ -1236,15 +1246,11 @@ class _OnDemandComponentInstallDialogState
   String? error;
   Timer? pollTimer;
 
-  bool get _isBusyState {
-    final s = status?['state']?.toString() ?? '';
-    return s == 'downloading' || s == 'verifying' || s == 'installing';
-  }
+  bool get _isBusyState =>
+      isComponentInstallBusyState(status?['state']?.toString());
 
-  bool get _isNonCancellableStage {
-    final s = status?['state']?.toString() ?? '';
-    return s == 'verifying' || s == 'installing';
-  }
+  bool get _isNonCancellableStage =>
+      isComponentInstallNonCancellableState(status?['state']?.toString());
 
   @override
   void initState() {
@@ -1285,15 +1291,17 @@ class _OnDemandComponentInstallDialogState
     if (_completing) return;
     _completing = true;
     _stopPolling();
-    // 安装完成后显式同步落入 external_tools.json。
-    try {
-      await fetchExternalTools(
-        widget.bridge,
-        syncManaged: true,
-        rustdeskPath: next['executable_path']?.toString(),
-      );
-    } catch (_) {
-      // 同步/配置读取错误由主界面后续 loadExternalTools 明确展示，不阻断已安装组件的收尾。
+    if (widget.onInstalled != null) {
+      await widget.onInstalled!(next);
+    } else {
+      // 独立使用时安装完成后显式同步落入 external_tools.json。
+      try {
+        await fetchExternalTools(
+          widget.bridge,
+          syncManaged: true,
+          rustdeskPath: next['executable_path']?.toString(),
+        );
+      } catch (_) {}
     }
     if (mounted) Navigator.pop(context, true);
   }
@@ -1326,18 +1334,15 @@ class _OnDemandComponentInstallDialogState
           });
           return;
         }
+        final nextBusy = isComponentInstallBusyState(state);
         setState(() {
           status = next;
           error = null;
-          if (state == 'downloading' ||
-              state == 'verifying' ||
-              state == 'installing') {
+          if (nextBusy) {
             started = true;
           }
         });
-        if (state == 'downloading' ||
-            state == 'verifying' ||
-            state == 'installing') {
+        if (nextBusy) {
           _startPolling();
         } else if (prevBusy) {
           _stopPolling();
@@ -1397,8 +1402,7 @@ class _OnDemandComponentInstallDialogState
       try {
         await widget.bridge.value('CancelDesktopComponentInstall');
       } catch (failure) {
-        if (!isUnsupportedBridgeCommandError(
-            failure, 'CancelDesktopComponentInstall')) {
+        if (!isUnsupportedBridgeCommandError(failure)) {
           if (mounted) {
             setState(() {
               _cancelling = false;
@@ -1425,10 +1429,8 @@ class _OnDemandComponentInstallDialogState
     final progress = (total > 0 && downloaded > 0)
         ? (downloaded / total).clamp(0.0, 1.0)
         : null;
-    final busy = state == 'downloading' ||
-        state == 'verifying' ||
-        state == 'installing';
-    final nonCancellable = state == 'verifying' || state == 'installing';
+    final busy = isComponentInstallBusyState(state);
+    final nonCancellable = isComponentInstallNonCancellableState(state);
 
     return PopScope(
       canPop: !nonCancellable,

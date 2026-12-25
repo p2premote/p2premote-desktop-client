@@ -307,6 +307,25 @@ void main() {
     expect(lanAllowed.needed, isFalse);
   });
 
+  test('extractForwardingCidrs excludes local/any and deduplicates targets', () {
+    final policy = {
+      'rules': [
+        {'target': 'local', 'protocol': 'any', 'port_any': true},
+        {'target': 'ANY', 'protocol': 'tcp', 'port_any': false},
+        {'target': ' 192.168.1.0/24 ', 'protocol': 'tcp', 'port_any': false},
+        {'target': '192.168.1.0/24', 'protocol': 'udp', 'port_any': false},
+        {'target': '10.0.0.5/32', 'protocol': 'tcp', 'port_any': false},
+        {'target': '   ', 'protocol': 'tcp', 'port_any': false},
+      ],
+    };
+    expect(
+      extractForwardingCidrs(policy),
+      ['192.168.1.0/24', '10.0.0.5/32'],
+    );
+    expect(extractForwardingAnyRules(policy).length, 1);
+    expect(extractForwardingCidrs(const {}), isEmpty);
+  });
+
   test('matchingExternalToolsForProtocol and formatProtocolLink', () {
     final tools = [
       {

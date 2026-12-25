@@ -12,25 +12,7 @@ Map<String, dynamic> decodeNativeCommandResponse(String response) =>
     decodeIpcCommandResponse(response);
 
 /// 解包原生 FFI `p2premote_command` 外层信封并提取内层响应字符串。
-String unwrapNativeFfiEnvelope(String raw) {
-  final Object? decoded;
-  try {
-    decoded = jsonDecode(raw);
-  } catch (_) {
-    throw ClientException('原生命令返回格式无效');
-  }
-  if (decoded is! Map) {
-    throw ClientException('原生命令返回格式无效');
-  }
-  if (decoded.containsKey('error') && decoded['error'] != null) {
-    throw parseStructuredError(decoded['error']);
-  }
-  final response = decoded['response'];
-  if (response is! String) {
-    throw ClientException('客户端后台没有返回结果');
-  }
-  return response;
-}
+String unwrapNativeFfiEnvelope(String raw) => unwrapNativeCommandEnvelope(raw);
 
 class ClientBridge {
   Stream<Map<String, dynamic>> watchChanges() =>

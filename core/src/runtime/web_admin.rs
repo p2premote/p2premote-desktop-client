@@ -1865,6 +1865,19 @@ fn flutter_web_command_allowed(data: &Data) -> bool {
     )
 }
 
+fn check_web_command_response(response: Data) -> Result<Data, WebCommandError> {
+    match response {
+        Data::CommandResponse {
+            ok: false,
+            message,
+            error,
+            data,
+            ..
+        } => Err(WebCommandError::from_command_response(message, error, data)),
+        other => Ok(other),
+    }
+}
+
 async fn dispatch_web_data(
     data: Data,
     state: &WebAdminState,
@@ -1882,20 +1895,7 @@ async fn dispatch_web_data(
             state.wake.notify_one();
         }
     }
-    match &response {
-        Data::CommandResponse {
-            ok: false,
-            message,
-            error,
-            data,
-            ..
-        } => Err(WebCommandError::from_command_response(
-            message.clone(),
-            error.clone(),
-            data.clone(),
-        )),
-        _ => Ok(response),
-    }
+    check_web_command_response(response)
 }
 
 fn command_data(resp: Data) -> Result<serde_json::Value, WebCommandError> {
@@ -1903,12 +1903,6 @@ fn command_data(resp: Data) -> Result<serde_json::Value, WebCommandError> {
         Data::CommandResponse { ok: true, data, .. } => {
             Ok(data.unwrap_or(serde_json::Value::Null))
         }
-        Data::CommandResponse {
-            message,
-            error,
-            data,
-            ..
-        } => Err(WebCommandError::from_command_response(message, error, data)),
         other => Err(WebCommandError::new(
             "COMMAND_FAILED",
             format!("unexpected service response: {other:?}"),
@@ -1922,12 +1916,6 @@ fn command_message(resp: Data) -> Result<serde_json::Value, WebCommandError> {
         Data::CommandResponse {
             ok: true, message, ..
         } => Ok(serde_json::Value::String(message)),
-        Data::CommandResponse {
-            message,
-            error,
-            data,
-            ..
-        } => Err(WebCommandError::from_command_response(message, error, data)),
         other => Err(WebCommandError::new(
             "COMMAND_FAILED",
             format!("unexpected service response: {other:?}"),
@@ -2204,7 +2192,7 @@ mod tests {
 
     #[test]
     fn browser_response_preserves_structured_service_errors() {
-        let error = command_data(Data::CommandResponse {
+        let error = check_web_command_response(Data::CommandResponse {
             ok: false,
             message: "diagnostic may change".into(),
             error: Some(crate::control::CommandError::new(

@@ -7,6 +7,7 @@ import 'client_style.dart';
 import 'desktop_device_panel.dart';
 import 'connection_display.dart';
 import 'device_display.dart';
+import 'settings_form.dart';
 
 class AssistanceForm extends StatefulWidget {
   const AssistanceForm(
@@ -564,16 +565,8 @@ class _AssistanceFormState extends State<AssistanceForm> {
       error = null;
     });
     try {
-      final preferences =
-          await widget.bridge.value('GetConnectionPreferences') as Map;
-      await widget.bridge.command('SaveConnectionPreferences', {
-        'prefer_ipv6': preferences['prefer_ipv6'] == true,
-        'prefer_tcp': false,
-        // 与主线一致：重试时透传绕过虚拟网卡偏好，避免保存时丢失该项。
-        'bypass_virtual_nic': preferences['bypass_virtual_nic'] == true,
-      });
-      await widget.bridge.command(
-          'StopActiveTunnel', {'peer_device_id': verifiedDevice!['device_id']});
+      await disableTcpAndStopActiveTunnel(
+          widget.bridge, verifiedDevice!['device_id']);
       await connect(fromRetry: true);
     } catch (failure) {
       if (mounted) setState(() => error = failure.toString());

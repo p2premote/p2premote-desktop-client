@@ -197,6 +197,30 @@ void main() {
     );
   });
 
+  test('component state predicates and unsupported command check stay accurate',
+      () {
+    expect(isComponentInstallBusyState('downloading'), isTrue);
+    expect(isComponentInstallBusyState('verifying'), isTrue);
+    expect(isComponentInstallBusyState('installing'), isTrue);
+    expect(isComponentInstallBusyState('uninstalling'), isFalse);
+    expect(isComponentInstallBusyState('installed'), isFalse);
+
+    expect(isComponentInstallNonCancellableState('downloading'), isFalse);
+    expect(isComponentInstallNonCancellableState('verifying'), isTrue);
+    expect(isComponentInstallNonCancellableState('installing'), isTrue);
+
+    expect(isUnsupportedBridgeCommandError(UnimplementedError()), isTrue);
+    expect(isUnsupportedBridgeCommandError(UnsupportedError('n/a')), isTrue);
+    expect(isUnsupportedBridgeCommandError(MissingPluginException()), isTrue);
+    expect(
+        isUnsupportedBridgeCommandError(StateError('GetExternalTools')), isFalse);
+    expect(
+      isUnsupportedBridgeCommandError(
+          StateError('Unexpected one-shot request: GetExternalTools')),
+      isFalse,
+    );
+  });
+
   testWidgets(
       'RemoteToolsForm installs RustDeskTiny on demand and syncs into external tools list',
       (tester) async {
@@ -469,7 +493,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('下载远程桌面组件'), findsNothing);
-    expect(bridge.syncExternalToolsCalls, greaterThanOrEqualTo(1));
+    expect(bridge.syncExternalToolsCalls, 1);
     expect(bridge.launchExternalCalled, isTrue);
     expect(bridge.lastLaunchArgs?['tool_id'], 'rustdesk-tiny');
     await tester.pumpWidget(const SizedBox());

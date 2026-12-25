@@ -758,13 +758,10 @@ class PublishedServicesFormState extends State<PublishedServicesForm> {
     );
   }
 
-  Widget _buildRuleAdjustPanel(
-    BuildContext context,
-    FluentPalette palette,
-    Map<String, dynamic> svc,
-  ) {
+  /// 将已保存的服务目录项映射为权限联动规则变更描述（优先采用后端下发的 `linkagePreviews`）。
+  RuleChangeDescription _describeServiceRuleChange(Map<String, dynamic> svc) {
     final serviceId = svc['id']?.toString() ?? '';
-    final desc = describePublishedServiceRuleChange(
+    return describePublishedServiceRuleChange(
       targetType: svc['target_type']?.toString() ?? 'virtual_ip',
       protocol: svc['protocol']?.toString() ?? 'tcp',
       port: (svc['port'] as num?)?.toInt() ?? 0,
@@ -775,6 +772,14 @@ class PublishedServicesFormState extends State<PublishedServicesForm> {
       forwardingAnyRules: forwardingAnyRules,
       linkagePreview: linkagePreviews[serviceId],
     );
+  }
+
+  Widget _buildRuleAdjustPanel(
+    BuildContext context,
+    FluentPalette palette,
+    Map<String, dynamic> svc,
+  ) {
+    final desc = _describeServiceRuleChange(svc);
     if (!desc.needed || desc.invalid) return const SizedBox.shrink();
 
     return Container(
@@ -826,7 +831,6 @@ class PublishedServicesFormState extends State<PublishedServicesForm> {
     FluentPalette palette,
     Map<String, dynamic> svc,
   ) {
-    final serviceId = svc['id']?.toString() ?? '';
     final target = svc['target_type']?.toString() ?? 'virtual_ip';
     final proto = (svc['protocol']?.toString() ?? 'tcp').toUpperCase();
     final port = (svc['port'] as num?)?.toInt() ?? 0;
@@ -836,17 +840,7 @@ class PublishedServicesFormState extends State<PublishedServicesForm> {
         ? context.tr('本机虚拟地址 :{port}').replaceAll('{port}', '$port')
         : 'LAN $lanIp:$port';
 
-    final desc = describePublishedServiceRuleChange(
-      targetType: target,
-      protocol: svc['protocol']?.toString() ?? 'tcp',
-      port: port,
-      lanIp: lanIp,
-      serviceAccessPolicy: serviceAccess,
-      lanEnabled: lanEnabled,
-      lanCidrs: lanCidrs,
-      forwardingAnyRules: forwardingAnyRules,
-      linkagePreview: linkagePreviews[serviceId],
-    );
+    final desc = _describeServiceRuleChange(svc);
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),

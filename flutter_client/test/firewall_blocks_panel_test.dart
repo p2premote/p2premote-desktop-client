@@ -271,4 +271,72 @@ void main() {
       findsOneWidget,
     );
   });
+
+  testWidgets(
+      'Forward allow reuses shared any-rule and CIDR helpers including ICMP coverage',
+      (tester) async {
+    tester.view.physicalSize = const Size(1100, 720);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final anyRule = {
+      'target': 'any',
+      'protocol': 'tcp',
+      'port_any': false,
+      'ports': [
+        {'start': 22, 'end': 22}
+      ],
+    };
+    final backend = FirewallBlocksBackend();
+    backend.rules.addAll([
+      anyRule,
+      {
+        'target': '10.20.0.0/24',
+        'protocol': 'icmp',
+        'port_any': true,
+        'ports': <Map<String, int>>[],
+      },
+    ]);
+    backend.items.add({
+      'src_ip': '100.99.0.15',
+      'peer_device_id': 3,
+      'dst_ip': '10.20.0.8',
+      'scope': 'forward',
+      'protocol': 'icmp',
+      'dst_port': 0,
+      'count': 2,
+      'last_seen_ms': DateTime.now().millisecondsSinceEpoch - 2000,
+      'diagnostic': false,
+    });
+
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: FirewallBlocksPanel(
+          bridge: backend,
+          devices: const [
+            {'device_id': 2, 'device_name': 'Office PC'},
+            {'device_id': 3, 'device_name': 'MacBook'},
+          ],
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    // Forward ICMP item within declared CIDR is already covered by policy.
+    expect(find.text('ICMP Ping'), findsOneWidget);
+    expect(find.text('Allowed'), findsOneWidget);
+
+    // Expanding forward TCP item outside declared CIDRs shows Any-rule hint and sends expected_any_rules.
+    await tester.tap(find.text('Allow').last);
+    await tester.pumpAndSettle();
+    expect(
+      find.text(
+          'Note: An existing forwarding Any rule will also cover this host.'),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Confirm allow'));
+    await tester.pumpAndSettle();
+    expect(backend.lastAllow?['scope'], 'forward');
+    expect(backend.lastAllow?['expected_any_rules'], [anyRule]);
+  });
 }

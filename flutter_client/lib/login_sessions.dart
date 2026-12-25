@@ -23,6 +23,19 @@ class _LoginSessionsState extends State<LoginSessions> {
     refresh();
   }
 
+  /// 读取最新登录设备列表并应用成功状态；失败分支由调用方按语境处理。
+  Future<void> _fetchAndApplySessions() async {
+    final result = await widget.bridge.value('GetLoginSessions') as List;
+    if (!mounted) return;
+    setState(() {
+      rows = result.cast<Map>();
+      failed = false;
+      refreshFailedAfterRevoke = false;
+      notice = null;
+      error = null;
+    });
+  }
+
   /// 只读刷新登录设备列表，不触发任何写操作。
   Future<void> refresh() async {
     setState(() {
@@ -31,15 +44,7 @@ class _LoginSessionsState extends State<LoginSessions> {
       error = null;
     });
     try {
-      final result = await widget.bridge.value('GetLoginSessions') as List;
-      if (!mounted) return;
-      setState(() {
-        rows = result.cast<Map>();
-        failed = false;
-        refreshFailedAfterRevoke = false;
-        notice = null;
-        error = null;
-      });
+      await _fetchAndApplySessions();
     } catch (_) {
       if (!mounted) return;
       setState(() {
@@ -78,23 +83,16 @@ class _LoginSessionsState extends State<LoginSessions> {
             id == 'others' ? row['current'] == true : row['id'] != id)
         .toList();
     try {
-      final result = await widget.bridge.value('GetLoginSessions') as List;
-      if (!mounted) return;
-      setState(() {
-        rows = result.cast<Map>();
-        failed = false;
-        refreshFailedAfterRevoke = false;
-        notice = null;
-        busy = false;
-      });
+      await _fetchAndApplySessions();
     } catch (_) {
       if (!mounted) return;
       setState(() {
-        busy = false;
         failed = false;
         refreshFailedAfterRevoke = true;
         notice = context.tr('已退出登录，但设备列表刷新失败');
       });
+    } finally {
+      if (mounted) setState(() => busy = false);
     }
   }
 
