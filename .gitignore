@@ -46,3 +46,6 @@ packaging/linux/docker/p2premote-headless.tar.gz
 docs/
 scripts/regression/*.local.json
 scripts/regression/__pycache__/
+scripts/mutation/__pycache__/
+mutants.out/
+mutants.out.old/

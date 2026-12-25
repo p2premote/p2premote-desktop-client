@@ -1,0 +1,30 @@
+# cargo-mutants 配置文件：用于检验 Rust 核心业务逻辑测试是否真正有效（而非走过场）
+# 注意：由于 core/Cargo.toml 通过相对路径依赖相邻仓库 ../../p2premote-punch-rs，
+# 本地运行请通过 scripts/run-mutation-tests.ps1（内部使用 --in-place 与脏工作区保护）。
+
+gitignore = true
+copy_vcs = false
+
+timeout_multiplier = 3.0
+minimum_test_timeout = 20.0
+
+# 排除纯测试文件、日志/国际化文案、以及强依赖宿主系统调用或 C FFI 的胶水层，
+# 将变异测试聚焦在访问控制、防火墙策略、发布服务、自动重连、穿透策略与原子替换等核心逻辑。
+exclude_globs = [
+    "**/*_tests.rs",
+    "core/tests/**",
+    "core/src/i18n.rs",
+    "core/src/i18n/**",
+    "core/src/logging.rs",
+    "core/src/gonc_ffi.rs",
+    "core/src/macos_service_management.rs",
+    "core/src/device/device_*.rs",
+    "service/**",
+    "notifier/**",
+]
+
+# 排除纯调试/展示 trait 格式化，减少无意义的等价变异噪音
+exclude_re = [
+    "impl fmt::Display",
+    "impl fmt::Debug",
+]

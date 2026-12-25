@@ -224,5 +224,20 @@ void main() {
             .having((e) => e.message, 'message', '安全码错误')),
       );
     });
+
+    test('treats outer envelope with explicit null error as success', () {
+      final inner = jsonEncode({
+        't': 'CommandResponse',
+        'c': {
+          'ok': true,
+          'message': '',
+          'data': {'value': 42},
+        },
+      });
+      final envelope = jsonEncode({'error': null, 'response': inner});
+      final decoded = decodeNativeWebCommandResponse(envelope);
+      expect(decoded['t'], 'CommandResponse');
+      expect(((decoded['c'] as Map)['data'] as Map)['value'], 42);
+    });
   });
 }

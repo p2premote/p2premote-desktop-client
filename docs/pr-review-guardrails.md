@@ -73,6 +73,28 @@ cargo test -p p2premote-flutter -p p2premote-notifier
 cd flutter_client && flutter test test/tray_actions_test.dart test/windows_events_test.dart test/published_services_test.dart
 ```
 
+## 5. 变更级变异测试（Mutation Testing）
+
+用于检验新增和修改的测试是否真正断言了业务行为，而不是“只跑通流程、删掉关键逻辑也全绿”的注水测试。
+
+- **Rust 侧**：通过 `.cargo/mutants.toml` + `cargo-mutants` 覆盖核心策略与状态模块（`service_access.rs`、`firewall_blocks.rs`、`published_services.rs`、`auto_keep.rs`、`traversal_policy.rs`、`external_tools.rs`）。
+- **Dart/Flutter 侧**：通过 `scripts/mutation/dart_mutants.py` 覆盖 `flutter_client/lib/` 核心纯逻辑（错误投影、信封解析、联动计算等）。
+- **处理 `MISSED`（逃逸变异体）的原则**：必须二选一——① 补充真实行为断言杀死变异体；② 若确属等价变异（例如不影响外部可观测语义的分支），在 PR 说明中写明理由。禁止为了过门禁盲目扩大排除列表。
+
+本地验证命令（需保持工作区干净后再执行，或显式加 `-AllowDirty`）：
+
+```powershell
+# 推荐：仅对本次提交/PR 的改动行跑变异测试（Rust + Dart）
+.\scripts\run-mutation-tests.ps1 -Mode diff -BaseRef HEAD~1
+
+# 定向跑单个关键文件（可配合 -Filter 正则缩小范围）
+.\scripts\run-mutation-tests.ps1 -Mode rust -File core/src/published_services.rs -Filter 'compute_adjusted'
+.\scripts\run-mutation-tests.ps1 -Mode dart -File flutter_client/lib/client_exception.dart
+
+# 仅预览变异体列表，不执行测试
+.\scripts\run-mutation-tests.ps1 -Mode critical -ListOnly
+```
+
 ## 合并前全量回归
 
 提交或合并前，在仓库根目录和 `flutter_client/` 分别运行全量测试（Windows 若未将 `flutter.bat` 加入 `PATH`，可通过 `$env:LOCALAPPDATA\p2premote-flutter-win7\flutter\bin\flutter.bat` 调用）：

@@ -775,4 +775,62 @@ mod tests {
         assert!(!inside_preview.already_allowed);
         assert!(inside_preview.inherited_any_rules.is_empty());
     }
+
+    #[test]
+    fn published_service_enabled_defaults_to_true_when_omitted() {
+        let json = r#"{
+            "id": "svc-default",
+            "name": "SSH",
+            "target_type": "virtual_ip",
+            "protocol": "ssh",
+            "port": 22
+        }"#;
+        let svc: PublishedService = serde_json::from_str(json).unwrap();
+        assert!(svc.enabled);
+    }
+
+    #[test]
+    fn adjusted_inbound_and_service_policy_preserve_rules_field() {
+        let current = ServiceAccessPolicy {
+            rules: Some(vec![AccessRule {
+                target: "local".into(),
+                protocol: AccessProtocol::Tcp,
+                port_any: false,
+                ports: vec![PortRange {
+                    start: 22,
+                    end: 22,
+                }],
+            }]),
+            ..Default::default()
+        }
+        .normalized()
+        .unwrap();
+
+        let next_inbound = compute_adjusted_inbound_policy(&current, "tcp", 443, false)
+            .unwrap()
+            .expect("should append local tcp 443 rule");
+        let inbound_rules = next_inbound.rules.as_ref().expect("rules must be preserved");
+        assert!(inbound_rules.iter().any(|r| {
+            r.target == "local"
+                && r.protocol == AccessProtocol::Tcp
+                && r.ports.contains(&PortRange {
+                    start: 443,
+                    end: 443,
+                })
+        }));
+
+        let next_service =
+            compute_adjusted_service_policy(&current, "virtual_ip", "", "tcp", 8080, &[])
+                .unwrap()
+                .expect("should append local tcp 8080 rule");
+        let service_rules = next_service.rules.as_ref().expect("rules must be preserved");
+        assert!(service_rules.iter().any(|r| {
+            r.target == "local"
+                && r.protocol == AccessProtocol::Tcp
+                && r.ports.contains(&PortRange {
+                    start: 8080,
+                    end: 8080,
+                })
+        }));
+    }
 }
