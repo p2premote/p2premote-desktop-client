@@ -719,6 +719,221 @@ void main() {
     expect(find.textContaining('尚未配置外置工具'), findsNothing);
     await tester.pumpWidget(const SizedBox());
   });
+
+  testWidgets(
+      'RemoteToolsForm delete resolves target by stable id after managed tool is inserted at index 0',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    clientLocale.value = const Locale('zh', 'CN');
+    final bridge = _StatefulRemoteToolsBackend(
+      initialTools: [
+        {
+          'id': 'my-vnc',
+          'managed': false,
+          'enabled': true,
+          'name': 'TigerVNC',
+          'executable_path': '/usr/bin/vncviewer',
+          'default_port': 5900,
+          'icon': {'type': 'preset', 'value': 'vnc'},
+          'target_platforms': <String>[],
+          'executable_exists': true,
+        },
+        {
+          'id': 'my-ssh',
+          'managed': false,
+          'enabled': true,
+          'name': 'OpenSSH',
+          'executable_path': '/usr/bin/ssh',
+          'default_port': 22,
+          'icon': {'type': 'preset', 'value': 'terminal'},
+          'target_platforms': <String>[],
+          'executable_exists': true,
+        },
+      ],
+    );
+    bridge.enqueueInstallRun([
+      _compSnapshot(state: 'downloading', downloaded: 6 * 1024 * 1024),
+      _compSnapshot(state: 'installed', installed: true, downloaded: 23799296),
+    ]);
+
+    await tester.pumpWidget(_zhApp(
+      SizedBox(
+        width: 720,
+        height: 600,
+        child: RemoteToolsForm(bridge: bridge),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    // 触发后台安装（进入 downloading 并开启 500ms 轮询）。
+    await tester.tap(find.text('下载并安装'));
+    await tester.pump();
+
+    // 打开原 index 0 工具 TigerVNC 的删除确认弹窗。
+    await tester.tap(find.byTooltip('删除').first);
+    await tester.pumpAndSettle();
+    expect(find.text('删除外置工具'), findsOneWidget);
+
+    // 确认前后台安装完成并同步列表，在 index 0 插入托管 RustDesk，TigerVNC 后移到 index 1。
+    await tester.pump(const Duration(milliseconds: 550));
+    await tester.pumpAndSettle();
+    expect(bridge.syncExternalToolsCalls, 1);
+
+    // 确认删除：必须按稳定 id 仅移除 TigerVNC，绝不能误删 index 0 的托管 RustDesk。
+    await tester.tap(find.widgetWithText(FilledButton, '删除'));
+    await tester.pumpAndSettle();
+
+    expect(bridge.saveExternalToolsCalls, 1);
+    expect(
+      bridge.savedTools.map((t) => t['id']).toList(),
+      ['rustdesk-tiny', 'my-ssh'],
+    );
+    expect(bridge.savedTools.first['managed'], isTrue);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets(
+      'RemoteToolsForm edit resolves target by stable id after managed tool is inserted at index 0',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    clientLocale.value = const Locale('zh', 'CN');
+    final bridge = _StatefulRemoteToolsBackend(
+      initialTools: [
+        {
+          'id': 'my-vnc',
+          'managed': false,
+          'enabled': true,
+          'name': 'TigerVNC',
+          'executable_path': '/usr/bin/vncviewer',
+          'default_port': 5900,
+          'icon': {'type': 'preset', 'value': 'vnc'},
+          'target_platforms': <String>[],
+          'executable_exists': true,
+        },
+        {
+          'id': 'my-ssh',
+          'managed': false,
+          'enabled': true,
+          'name': 'OpenSSH',
+          'executable_path': '/usr/bin/ssh',
+          'default_port': 22,
+          'icon': {'type': 'preset', 'value': 'terminal'},
+          'target_platforms': <String>[],
+          'executable_exists': true,
+        },
+      ],
+    );
+    bridge.enqueueInstallRun([
+      _compSnapshot(state: 'downloading', downloaded: 6 * 1024 * 1024),
+      _compSnapshot(state: 'installed', installed: true, downloaded: 23799296),
+    ]);
+
+    await tester.pumpWidget(_zhApp(
+      SizedBox(
+        width: 720,
+        height: 600,
+        child: RemoteToolsForm(bridge: bridge),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('下载并安装'));
+    await tester.pump();
+
+    // 打开原 index 0 工具 TigerVNC 的编辑弹窗。
+    await tester.tap(find.byTooltip('编辑').first);
+    await tester.pumpAndSettle();
+    expect(find.text('编辑外置工具'), findsOneWidget);
+
+    // 确认前后台安装完成并在 index 0 插入托管 RustDesk，TigerVNC 后移到 index 1。
+    await tester.pump(const Duration(milliseconds: 550));
+    await tester.pumpAndSettle();
+    expect(bridge.syncExternalToolsCalls, 1);
+
+    // 修改名称并保存：必须更新 my-vnc，不能覆盖 index 0 的托管 RustDesk。
+    await tester.enterText(
+      find.widgetWithText(TextField, 'TigerVNC'),
+      'TigerVNC Pro',
+    );
+    await tester.tap(find.widgetWithText(FilledButton, '保存'));
+    await tester.pumpAndSettle();
+
+    expect(bridge.saveExternalToolsCalls, 1);
+    expect(
+      bridge.savedTools.map((t) => '${t['id']}:${t['name']}').toList(),
+      ['rustdesk-tiny:RustDesk', 'my-vnc:TigerVNC Pro', 'my-ssh:OpenSSH'],
+    );
+    expect(bridge.savedTools.first['managed'], isTrue);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets(
+      'RemoteToolsForm aborts delete safely without saving when target tool disappears during confirmation',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    clientLocale.value = const Locale('zh', 'CN');
+    final bridge = _StatefulRemoteToolsBackend(
+      initialTools: [
+        {
+          'id': 'my-vnc',
+          'managed': false,
+          'enabled': true,
+          'name': 'TigerVNC',
+          'executable_path': '/usr/bin/vncviewer',
+          'default_port': 5900,
+          'icon': {'type': 'preset', 'value': 'vnc'},
+          'target_platforms': <String>[],
+          'executable_exists': true,
+        },
+      ],
+    );
+    bridge.onSyncExternalTools = (tools) {
+      tools.removeWhere((t) => t['id'] == 'my-vnc');
+    };
+    bridge.enqueueInstallRun([
+      _compSnapshot(state: 'downloading', downloaded: 6 * 1024 * 1024),
+      _compSnapshot(state: 'installed', installed: true, downloaded: 23799296),
+    ]);
+
+    await tester.pumpWidget(_zhApp(
+      SizedBox(
+        width: 720,
+        height: 600,
+        child: RemoteToolsForm(bridge: bridge),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('下载并安装'));
+    await tester.pump();
+
+    await tester.tap(find.byTooltip('删除').first);
+    await tester.pumpAndSettle();
+
+    // 后台刷新后仅剩 index 0 的托管 rustdesk-tiny，原目标 my-vnc 已被移除。
+    await tester.pump(const Duration(milliseconds: 550));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.widgetWithText(FilledButton, '删除'));
+    await tester.pumpAndSettle();
+
+    expect(bridge.saveExternalToolsCalls, 0);
+    expect(bridge.savedTools.map((t) => t['id']).toList(), ['rustdesk-tiny']);
+    expect(find.text('该工具已不存在，已取消删除'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
 }
 
 class _PollFailure {
@@ -769,6 +984,8 @@ class _StatefulRemoteToolsBackend extends WidgetBackend {
   int statusPollCount = 0;
   int getExternalToolsCalls = 0;
   int syncExternalToolsCalls = 0;
+  int saveExternalToolsCalls = 0;
+  void Function(List<Map<String, dynamic>> tools)? onSyncExternalTools;
   bool launchExternalCalled = false;
   Map<String, dynamic>? lastLaunchArgs;
 
@@ -845,12 +1062,14 @@ class _StatefulRemoteToolsBackend extends WidgetBackend {
           savedTools.removeWhere(
               (t) => t['id'] == 'rustdesk-tiny' && t['managed'] == true);
         }
+        onSyncExternalTools?.call(savedTools);
         return {
           'version': 1,
           'config_path': '/tmp/external_tools.json',
           'tools': [for (final t in savedTools) Map<String, dynamic>.from(t)],
         };
       case 'SaveExternalTools':
+        saveExternalToolsCalls++;
         savedTools = (content?['tools'] as List? ?? [])
             .whereType<Map>()
             .map((e) => Map<String, dynamic>.from(e))

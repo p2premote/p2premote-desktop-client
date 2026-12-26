@@ -378,6 +378,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
           final accountChanged = status['logged_in'] != next['logged_in'] ||
               status['device_id'] != next['device_id'] ||
               status['service_session_id'] != next['service_session_id'];
+          statusGeneration++;
           final approvals = (next['pending_inbound_approvals'] as List? ?? [])
               .map((request) => request['attempt_id'].toString())
               .toSet();
@@ -533,9 +534,10 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
   }
 
   Future<void> loadLoginPreferences() async {
+    final generation = statusGeneration;
     final preferences = await bridge.value('GetLoginPreferences') as Map;
     final saved = await bridge.value('GetSavedLogin') as Map?;
-    if (!mounted) return;
+    if (!mounted || generation != statusGeneration) return;
     if (!loginPreferencesEdited && !busy) {
       rememberMe = preferences['remember_me'] == true;
       autoLogin = rememberMe && preferences['auto_login'] == true;
@@ -577,6 +579,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
 
   /// 清理登录失效或退出登录后的公共会话与表单状态；主动退出额外重置导航。
   void _clearLoggedOutSessionState({bool resetNavigation = false}) {
+    statusGeneration++;
     identifier.clear();
     password.clear();
     savedIdentifier = null;
@@ -599,14 +602,18 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
     if (_isWindows && (!startupReady || !serviceConnected)) {
       return;
     }
-    final generation = statusGeneration;
+    var trackedGeneration = statusGeneration;
     refreshing = true;
     try {
       var next = _isWindows
           ? status
           : Map<String, dynamic>.from(await bridge.value('Status') as Map);
+      if (!mounted || trackedGeneration != statusGeneration) return;
       String? registrationFailure;
-      if (!loginPreferencesLoaded) await loadLoginPreferences();
+      if (!loginPreferencesLoaded) {
+        await loadLoginPreferences();
+        if (!mounted || trackedGeneration != statusGeneration) return;
+      }
       if (next['logged_in'] == true &&
           next['device_registration_error'] == null &&
           !desktopRegistrationChecked) {
@@ -616,9 +623,11 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
         } catch (failure) {
           registrationFailure = failure.toString();
         }
+        if (!mounted || trackedGeneration != statusGeneration) return;
         next = _isWindows
             ? status
             : Map<String, dynamic>.from(await bridge.value('Status') as Map);
+        if (!mounted || trackedGeneration != statusGeneration) return;
       }
       if (!localeRestored && next['locale'] is String) {
         clientLocale.value = next['locale'] == 'en'
@@ -637,15 +646,16 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
           } catch (_) {
             nextProfile = null;
           }
+          if (!mounted || trackedGeneration != statusGeneration) return;
         }
         dynamic result = await bridge.value('GetDeviceList');
+        if (!mounted || trackedGeneration != statusGeneration) return;
         if (result is Map) result = result['data'];
         nextDevices = (result as List)
             .map((e) => Map<String, dynamic>.from(e as Map))
             .toList();
       }
-      if (mounted &&
-          (!_isWindows || generation == statusGeneration)) {
+      if (mounted && trackedGeneration == statusGeneration) {
         final previous = status;
         setState(() {
           if (!_isWindows) status = next;
@@ -662,16 +672,22 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
         if (!_isWindows) {
           _handleStatusTransition(previous, next,
               initial: !notificationsPrimed);
+          trackedGeneration = statusGeneration;
           if (!loginPreferencesLoaded && mounted) {
             await loadLoginPreferences();
-            if (mounted) setState(() {});
+            if (mounted && trackedGeneration == statusGeneration) {
+              setState(() {});
+            }
           }
           if (!startupUpdateChecked) {
             startupUpdateChecked = true;
             unawaited(checkForUpdates());
           }
         }
-        if (mounted && !_isWindows && !_isBrowserWeb) {
+        if (mounted &&
+            !_isWindows &&
+            !_isBrowserWeb &&
+            trackedGeneration == statusGeneration) {
           final ids = (next['pending_inbound_approvals'] as List? ?? [])
               .map((request) => request['attempt_id'].toString())
               .toSet();
@@ -683,12 +699,12 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
         }
       }
     } catch (failure) {
-      if (mounted) setState(() => refreshError = failure.toString());
+      if (mounted && trackedGeneration == statusGeneration) {
+        setState(() => refreshError = failure.toString());
+      }
     } finally {
       refreshing = false;
-      if (mounted &&
-          _isWindows &&
-          generation != statusGeneration) {
+      if (mounted && trackedGeneration != statusGeneration) {
         unawaited(refresh());
       }
     }
@@ -1776,14 +1792,28 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
     });
     _syncGlobalOverlay();
     try {
+      if (command == 'Logout') {
+        statusGeneration++;
+      }
       if (command == 'RegisterDevice' || command == 'ResumeSavedSession') {
         desktopRegistrationChecked = true;
       }
       final response = await bridge.command(command, content);
       if (command == 'Logout' && mounted) {
         setState(() {
+          status = {
+            ...status,
+            'logged_in': false,
+            'device_id': null,
+            'wgvpn_sessions': const <Map<String, dynamic>>[],
+            'active_tunnel_jobs': const <Map<String, dynamic>>[],
+            'tunnel_lifecycles': const <Map<String, dynamic>>[],
+            'auto_keep_statuses': const <Map<String, dynamic>>[],
+            'pending_inbound_approvals': const <Map<String, dynamic>>[],
+          };
           _clearLoggedOutSessionState(resetNavigation: true);
         });
+        _syncApprovalCountdownTimer(status);
       }
       if (command == 'TestTunnelSpeed' && mounted) {
         final values = (response['c'] as Map)['data'] as Map;
@@ -1800,6 +1830,7 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
                 ));
       }
       if (command == 'Login') {
+        statusGeneration++;
         password.clear();
         await bridge.command('SaveLoginSettings', {
           'identifier': content!['identifier'],
@@ -1808,6 +1839,9 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
         });
         desktopRegistrationChecked = true;
         await bridge.command('RegisterDevice');
+      }
+      if (command == 'ResumeSavedSession') {
+        statusGeneration++;
       }
     } catch (failure) {
       if (mounted) {

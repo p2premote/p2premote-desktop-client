@@ -73,6 +73,9 @@ class EventBackend extends ClientBridge {
   bool autoLogin = false;
   String? savedIdentifier;
   int savedLoginQueries = 0;
+  int deviceListCalls = 0;
+  Future<List<Map<String, dynamic>>> Function(int callIndex)? onGetDeviceList;
+  Future<void> Function(String type)? onCommand;
 
   @override
   Future<dynamic> value(String type, [Map<String, dynamic>? content]) async {
@@ -87,6 +90,10 @@ class EventBackend extends ClientBridge {
       case 'GetUserProfile':
         return {'username': 'Owner'};
       case 'GetDeviceList':
+        deviceListCalls++;
+        if (onGetDeviceList != null) {
+          return onGetDeviceList!(deviceListCalls);
+        }
         return deviceReply.future;
       case 'GetExternalTools':
       case 'SyncExternalTools':
@@ -104,11 +111,15 @@ class EventBackend extends ClientBridge {
 
   @override
   Future<Map<String, dynamic>> command(String type,
-          [Map<String, dynamic>? content]) async =>
-      {
-        't': 'CommandResponse',
-        'c': {'ok': true}
-      };
+      [Map<String, dynamic>? content]) async {
+    if (onCommand != null) {
+      await onCommand!(type);
+    }
+    return {
+      't': 'CommandResponse',
+      'c': {'ok': true}
+    };
+  }
 }
 
 void main() {
@@ -294,6 +305,132 @@ void main() {
     expect(fields.first.controller?.text, isEmpty);
     expect(backend.savedLoginQueries, greaterThan(queriesBeforeExpiry));
     expect(find.textContaining('Session expired'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    unawaited(backend.events.close());
+  });
+
+  testWidgets(
+      'Browser refresh discards late GetDeviceList response after SSE logout push',
+      (tester) async {
+    final staleDevices = Completer<List<Map<String, dynamic>>>();
+    final backend = EventBackend()
+      ..onGetDeviceList = (callIndex) {
+        if (callIndex == 1) return staleDevices.future;
+        return Future.value([]);
+      };
+    await tester
+        .pumpWidget(ClientApp(bridge: backend, browserEventsOverride: true));
+    await tester.pump();
+    await tester.pump();
+    expect(backend.deviceListCalls, 1);
+
+    // 刷新在途等待 GetDeviceList 期间收到 SSE 退出推送。
+    backend.update({
+      'logged_in': false,
+      'device_id': null,
+      'last_error': 'session expired',
+    });
+    await tester.pumpAndSettle();
+    expect(find.text('Email or username'), findsOneWidget);
+
+    // 旧 GetDeviceList 晚到：不得恢复已登录页面或旧设备列表。
+    staleDevices.complete([
+      {'device_id': 1, 'device_name': 'Stale PC', 'status': 'online'}
+    ]);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Email or username'), findsOneWidget);
+    expect(find.text('My devices'), findsNothing);
+    expect(find.text('Stale PC'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    unawaited(backend.events.close());
+  });
+
+  testWidgets(
+      'Non-Windows manual logout discards in-flight GetDeviceList response without restoring workspace',
+      (tester) async {
+    final secondRefreshDevices = Completer<List<Map<String, dynamic>>>();
+    final backend = EventBackend();
+    backend.onGetDeviceList = (callIndex) {
+      if (callIndex == 1) {
+        return Future.value([
+          {'device_id': 1, 'device_name': 'Initial PC', 'status': 'online'}
+        ]);
+      }
+      return secondRefreshDevices.future;
+    };
+    backend.onCommand = (type) async {
+      if (type == 'Logout') {
+        backend.snapshot['logged_in'] = false;
+        backend.snapshot['device_id'] = null;
+      }
+    };
+
+    await tester
+        .pumpWidget(ClientApp(bridge: backend, browserEventsOverride: true));
+    await tester.pumpAndSettle();
+    expect(find.text('Initial PC'), findsWidgets);
+
+    // 触发 3 秒定时刷新，使第 2 次 refresh 停留在等待 GetDeviceList。
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pump();
+    expect(backend.deviceListCalls, 2);
+
+    // 在途刷新尚未返回时用户主动退出登录（不依赖 SSE 推送）。
+    await tester.tap(find.byTooltip('User'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Sign out'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Confirm'));
+    await tester.pumpAndSettle();
+    expect(find.text('Email or username'), findsOneWidget);
+
+    // 旧 GetDeviceList 晚到：不得回写已登录状态或旧设备列表。
+    secondRefreshDevices.complete([
+      {'device_id': 2, 'device_name': 'Stale PC', 'status': 'online'}
+    ]);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Email or username'), findsOneWidget);
+    expect(find.text('My devices'), findsNothing);
+    expect(find.text('Stale PC'), findsNothing);
+    expect(find.text('Initial PC'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    unawaited(backend.events.close());
+  });
+
+  testWidgets(
+      'Browser SSE status push is not overwritten by an older in-flight refresh',
+      (tester) async {
+    final staleDevices = Completer<List<Map<String, dynamic>>>();
+    final backend = EventBackend()
+      ..onGetDeviceList = (callIndex) {
+        if (callIndex == 1) return staleDevices.future;
+        return Future.value([
+          {'device_id': 1, 'device_name': 'Fresh PC', 'status': 'online'}
+        ]);
+      };
+
+    await tester
+        .pumpWidget(ClientApp(bridge: backend, browserEventsOverride: true));
+    await tester.pump();
+    await tester.pump();
+    expect(backend.deviceListCalls, 1);
+
+    // 首次 refresh 已拿到旧 Status(ws_connected=true) 并停留在 GetDeviceList，期间 SSE 推送断网态。
+    backend.update({'ws_connected': false});
+    await tester.pumpAndSettle();
+    expect(find.text('Network disconnected. Reconnecting…'), findsOneWidget);
+
+    // 旧 GetDeviceList 晚到：旧 Status(ws_connected=true) 不得覆盖更新的推送，且补刷加载最新设备。
+    staleDevices.complete([
+      {'device_id': 9, 'device_name': 'Stale PC', 'status': 'online'}
+    ]);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Network disconnected. Reconnecting…'), findsOneWidget);
+    expect(find.text('Fresh PC'), findsWidgets);
+    expect(find.text('Stale PC'), findsNothing);
     await tester.pumpWidget(const SizedBox());
     unawaited(backend.events.close());
   });

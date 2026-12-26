@@ -453,16 +453,21 @@ class _RemoteToolsFormState extends State<RemoteToolsForm> {
         ),
       );
       if (picked != null && mounted) {
-        await _editTool(picked, existingIndex: null);
+        await _editTool(picked, existingToolId: null);
       }
     } catch (failure) {
       if (mounted) setState(() => error = failure.toString());
     }
   }
 
+  int _findToolIndexById(String? toolId) {
+    if (toolId == null || toolId.isEmpty) return -1;
+    return tools.indexWhere((t) => t['id']?.toString() == toolId);
+  }
+
   Future<void> _editTool(
     Map<String, dynamic>? initial, {
-    required int? existingIndex,
+    required String? existingToolId,
   }) async {
     final result = await showClientDialog<Map<String, dynamic>>(
       context: context,
@@ -473,16 +478,30 @@ class _RemoteToolsFormState extends State<RemoteToolsForm> {
     );
     if (result == null || !mounted) return;
     final next = [for (final t in tools) Map<String, dynamic>.from(t)];
-    if (existingIndex != null && existingIndex >= 0 && existingIndex < next.length) {
-      next[existingIndex] = result;
+    if (existingToolId != null) {
+      final currentIndex = _findToolIndexById(existingToolId);
+      if (currentIndex < 0) {
+        setState(() => error = context.tr('该工具已不存在或已被移除，已取消保存'));
+        return;
+      }
+      next[currentIndex] = result;
     } else {
       next.add(result);
     }
     await _saveTools(next);
   }
 
-  Future<void> _deleteTool(int index) async {
-    final tool = tools[index];
+  Future<void> _deleteTool(String toolId) async {
+    final initialIndex = _findToolIndexById(toolId);
+    if (initialIndex < 0) {
+      setState(() => error = context.tr('该工具已不存在，已取消删除'));
+      return;
+    }
+    final tool = tools[initialIndex];
+    if (tool['managed'] == true) {
+      setState(() => error = context.tr('托管工具不可删除，请通过上方组件卡片卸载'));
+      return;
+    }
     final confirmed = await showClientDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -501,8 +520,17 @@ class _RemoteToolsFormState extends State<RemoteToolsForm> {
       ),
     );
     if (confirmed != true || !mounted) return;
+    final currentIndex = _findToolIndexById(toolId);
+    if (currentIndex < 0) {
+      setState(() => error = context.tr('该工具已不存在，已取消删除'));
+      return;
+    }
+    if (tools[currentIndex]['managed'] == true) {
+      setState(() => error = context.tr('托管工具不可删除，请通过上方组件卡片卸载'));
+      return;
+    }
     final next = [for (final t in tools) Map<String, dynamic>.from(t)]
-      ..removeAt(index);
+      ..removeAt(currentIndex);
     await _saveTools(next);
   }
 
@@ -716,7 +744,7 @@ class _RemoteToolsFormState extends State<RemoteToolsForm> {
                 FilledButton.icon(
                   onPressed: loading
                       ? null
-                      : () => _editTool(null, existingIndex: null),
+                      : () => _editTool(null, existingToolId: null),
                   icon: const Icon(Icons.add, size: 16),
                   label: Text(context.tr('添加工具')),
                 ),
@@ -837,14 +865,20 @@ class _RemoteToolsFormState extends State<RemoteToolsForm> {
           ),
           IconButton(
             tooltip: context.tr('编辑'),
-            onPressed:
-                loading ? null : () => _editTool(tool, existingIndex: index),
+            onPressed: loading
+                ? null
+                : () => _editTool(
+                      tool,
+                      existingToolId: tool['id']?.toString() ?? '',
+                    ),
             icon: const Icon(Icons.edit_outlined, size: 16),
           ),
           if (!managed)
             IconButton(
               tooltip: context.tr('删除'),
-              onPressed: loading ? null : () => _deleteTool(index),
+              onPressed: loading
+                  ? null
+                  : () => _deleteTool(tool['id']?.toString() ?? ''),
               icon: const Icon(Icons.delete_outline, size: 16),
             ),
         ],
@@ -1074,16 +1108,23 @@ class _ExternalToolEditorDialogState extends State<_ExternalToolEditorDialog> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: DropdownButtonFormField<String>(
+                      isExpanded: true,
                       value: icon['type'] == 'preset' &&
                               toolPresetIcons.containsKey(icon['value'])
                           ? icon['value'] as String
                           : null,
-                      hint: Text(context.tr('预设图标')),
+                      hint: Text(
+                        context.tr('预设图标'),
+                        overflow: TextOverflow.ellipsis,
+                      ),
                       items: [
                         for (final e in toolPresetIcons.entries)
                           DropdownMenuItem(
                             value: e.key,
-                            child: Text(context.tr(e.value)),
+                            child: Text(
+                              context.tr(e.value),
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           ),
                       ],
                       onChanged: (v) {
