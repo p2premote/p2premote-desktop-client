@@ -429,6 +429,64 @@ impl WebSecurityState {
         self.session_revision
             .send_modify(|revision| *revision = revision.wrapping_add(1));
     }
+
+    /// 将热重载后的允许网段与安全码哈希应用到运行中状态。
+    /// 若任一配置项变化，立即使旧会话与引导状态失效并通知会话修订号。
+    fn apply_config_values(
+        &self,
+        allowed_remote_ip: Option<Ipv4Net>,
+        security_code_hash: Option<[u8; 32]>,
+    ) -> bool {
+        let mut allowed_guard = self.allowed_remote_ip.lock();
+        let mut code_guard = self.security_code_hash.lock();
+        if *allowed_guard == allowed_remote_ip && *code_guard == security_code_hash {
+            return false;
+        }
+        *allowed_guard = allowed_remote_ip;
+        *code_guard = security_code_hash;
+        drop(code_guard);
+        drop(allowed_guard);
+        *self.bootstrap_trusted_ip.lock() = None;
+        self.failures.lock().clear();
+        self.clear_session();
+        true
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct WebAdminReloadHandle {
+    current_security: Arc<Mutex<Arc<WebSecurityState>>>,
+    current_listen_addr: Arc<Mutex<Option<SocketAddr>>>,
+    listener_revision: watch::Sender<u64>,
+}
+
+impl WebAdminReloadHandle {
+    pub(super) fn reload_from_config(&self, config: &crate::config::MachineConfig) -> Result<()> {
+        let next = WebSecurityState::from_values(
+            config.web_admin_allowed_ip.as_deref(),
+            config.web_admin_security_code.as_deref(),
+        )?;
+        let next_allowed_ip = *next.allowed_remote_ip.lock();
+        let next_code_hash = *next.security_code_hash.lock();
+        let next_remote_enabled =
+            next_allowed_ip.is_some() || next.first_trust_bootstrap_pending();
+        let next_listen_addr = web_admin_addr(next_remote_enabled)?;
+
+        let security = self.current_security.lock().clone();
+        let security_changed = security.apply_config_values(next_allowed_ip, next_code_hash);
+        let listen_addr_changed = *self.current_listen_addr.lock() != Some(next_listen_addr);
+        if security_changed || listen_addr_changed {
+            info!(
+                "[WebAdmin] reloaded security config (rebind={})",
+                listen_addr_changed
+            );
+        }
+        if listen_addr_changed {
+            self.listener_revision
+                .send_modify(|revision| *revision = revision.wrapping_add(1));
+        }
+        Ok(())
+    }
 }
 
 fn hash_security_code(code: &str) -> [u8; 32] {
@@ -493,22 +551,51 @@ pub(super) fn spawn_web_admin_server(
     wake: Arc<Notify>,
     startup_config: crate::config::MachineConfig,
 ) {
+    if !startup_config.webui_enabled {
+        info!("[WebAdmin] listener disabled by webui_enabled=false");
+        return;
+    }
+    let initial_security = Arc::new(
+        WebSecurityState::from_values(
+            startup_config.web_admin_allowed_ip.as_deref(),
+            startup_config.web_admin_security_code.as_deref(),
+        )
+        .unwrap_or_else(|err| {
+            error!(
+                "[WebAdmin] invalid security configuration: {}; remote access disabled",
+                err
+            );
+            WebSecurityState::localhost_only()
+        }),
+    );
+    let (listener_revision, _) = watch::channel(0_u64);
+    let current_security = Arc::new(Mutex::new(initial_security));
+    let current_listen_addr = Arc::new(Mutex::new(None));
+    shared.lock().web_admin_reload = Some(WebAdminReloadHandle {
+        current_security: current_security.clone(),
+        current_listen_addr: current_listen_addr.clone(),
+        listener_revision: listener_revision.clone(),
+    });
+
     tokio::spawn(async move {
-        if !startup_config.webui_enabled {
-            info!("[WebAdmin] listener disabled by webui_enabled=false");
-            return;
-        }
-        let (listener_revision, _) = watch::channel(0_u64);
+        let mut first_bind = true;
         loop {
-            let security = match WebSecurityState::from_config() {
-                Ok(security) => Arc::new(security),
-                Err(err) => {
-                    error!(
-                        "[WebAdmin] invalid security configuration: {}; remote access disabled",
-                        err
-                    );
-                    Arc::new(WebSecurityState::localhost_only())
-                }
+            let security = if first_bind {
+                first_bind = false;
+                current_security.lock().clone()
+            } else {
+                let reloaded = match WebSecurityState::from_config() {
+                    Ok(security) => Arc::new(security),
+                    Err(err) => {
+                        error!(
+                            "[WebAdmin] invalid security configuration: {}; remote access disabled",
+                            err
+                        );
+                        Arc::new(WebSecurityState::localhost_only())
+                    }
+                };
+                *current_security.lock() = reloaded.clone();
+                reloaded
             };
             let revision_rx = listener_revision.subscribe();
             if let Err(err) = web_admin_server_loop(
@@ -518,6 +605,7 @@ pub(super) fn spawn_web_admin_server(
                     security,
                     listener_revision: listener_revision.clone(),
                 },
+                current_listen_addr.clone(),
                 revision_rx,
             )
             .await
@@ -532,6 +620,7 @@ pub(super) fn spawn_web_admin_server(
 
 async fn web_admin_server_loop(
     state: WebAdminState,
+    current_listen_addr: Arc<Mutex<Option<SocketAddr>>>,
     mut revision_rx: watch::Receiver<u64>,
 ) -> Result<()> {
     let web_dir = resolve_web_ui_dir();
@@ -592,6 +681,7 @@ async fn web_admin_server_loop(
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .context("failed to bind web admin listener")?;
+    *current_listen_addr.lock() = Some(addr);
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
@@ -1223,6 +1313,7 @@ async fn web_events_socket(
     };
     let mut rx = tx.subscribe();
     let mut session_revision = state.security.session_revision.subscribe();
+    let mut listener_revision = state.listener_revision.subscribe();
     let (mut sender, mut receiver) = socket.split();
 
     let initial = state.shared.lock().status.clone();
@@ -1240,16 +1331,27 @@ async fn web_events_socket(
 
     loop {
         tokio::select! {
-            changed = session_revision.changed(), if state.security.security_code_hash.lock().is_some() => {
-                if changed.is_err() || !session_token.as_deref().is_some_and(|token| {
-                    state.security.session_token_valid(token, source_ip, false)
-                }) {
+            changed = session_revision.changed() => {
+                let source_allowed = state.security.source_allowed(source_ip);
+                let requires_code = state.security.security_code_hash.lock().is_some();
+                let session_ok = !requires_code
+                    || session_token.as_deref().is_some_and(|token| {
+                        state.security.session_token_valid(token, source_ip, false)
+                    });
+                if changed.is_err() || !source_allowed || !session_ok {
                     let _ = sender.send(Message::Close(Some(axum::extract::ws::CloseFrame {
                         code: 4001,
                         reason: "web session replaced or logged out".into(),
                     }))).await;
                     break;
                 }
+            }
+            _ = listener_revision.changed() => {
+                let _ = sender.send(Message::Close(Some(axum::extract::ws::CloseFrame {
+                    code: 1012,
+                    reason: "web admin listener rebinding".into(),
+                }))).await;
+                break;
             }
             _ = auth_check.tick() => {
                 if state.security.security_code_hash.lock().is_some()
@@ -1712,6 +1814,7 @@ fn flutter_web_command_allowed(data: &Data) -> bool {
         Data::Status
             | Data::RegisterDevice
             | Data::RefreshTunnelStatus
+            | Data::RefreshNetworkInfo
             | Data::GetDeviceList
             | Data::UpdateDeviceAlias { .. }
             | Data::DeleteDevice { .. }

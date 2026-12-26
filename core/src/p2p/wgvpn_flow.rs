@@ -25,7 +25,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 //   - 被动端（被连接方）IP 固定 100.99.71.1，所有主动端都要能路由到它
 //   - 主动端 IP 由被动端在公钥交换时顺序分配（零碰撞，见 allocate_ip_for_active）
 /// wgvpn 虚拟网段（CIDR）。
-const WGVPN_CIDR: &str = "100.99.71.0/24";
+pub(crate) const WGVPN_CIDR: &str = "100.99.71.0/24";
 /// 网段前三个八位组（用于动态构造 IP 范围，如 "100.99.71.2"）。
 const WGVPN_OCTET0: u8 = 100;
 const WGVPN_OCTET1: u8 = 99;
@@ -1235,20 +1235,23 @@ fn validate_new_lan_routes(routes: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn validate_lan_routes_basic(routes: &[String]) -> Result<()> {
+pub(crate) fn validate_lan_routes_basic(routes: &[String]) -> Result<()> {
     for route in routes {
         let candidate = ipv4_cidr_range(route)?;
         if candidate.0 <= 0x7fff_ffff && candidate.1 >= 0x7f00_0000 {
             return Err(coded(
                 ErrorCode::WireguardConfigureFailed,
-                format!("LAN route overlaps loopback: {}", route),
+                format!("LAN route overlaps loopback (127.0.0.0/8): {}", route),
             ));
         }
         let wgvpn = ipv4_cidr_range(WGVPN_CIDR)?;
         if candidate.0 <= wgvpn.1 && wgvpn.0 <= candidate.1 {
             return Err(coded(
                 ErrorCode::WireguardConfigureFailed,
-                format!("LAN route overlaps wgvpn network: {}", route),
+                format!(
+                    "LAN route overlaps wgvpn network ({}): {}",
+                    WGVPN_CIDR, route
+                ),
             ));
         }
     }

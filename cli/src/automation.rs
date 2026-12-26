@@ -1,5 +1,5 @@
 use anyhow::{anyhow, Result};
-use p2premote_core::control::{connect_with_handshake, Data};
+use p2premote_core::control::{connect_with_handshake, next_command_response, Data};
 use serde_json::{json, Value};
 use std::io::Read;
 use std::time::Duration;
@@ -108,10 +108,9 @@ pub async fn run(timeout_secs: u64) -> Result<()> {
         let response = tokio::time::timeout(Duration::from_secs(timeout_secs), async {
             let mut connection = connect_with_handshake().await?;
             connection.send(&command).await?;
-            connection
-                .next()
-                .await?
-                .ok_or_else(|| anyhow!("missing automation response"))
+            next_command_response(&mut connection)
+                .await
+                .map_err(|_| anyhow!("missing automation response"))
         })
         .await
         .map_err(|_| anyhow!("automation timeout"))??;

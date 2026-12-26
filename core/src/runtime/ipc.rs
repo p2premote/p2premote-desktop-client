@@ -31,14 +31,22 @@ pub(super) async fn control_server_loop(
     shared: Arc<Mutex<SharedRuntimeState>>,
     wake: Arc<Notify>,
 ) -> Result<()> {
+    let server = IpcServer::bind()?;
     loop {
-        let stream = accept_ipc_client().await?;
+        let pending = server.accept().await?;
 
         let shared = shared.clone();
         let wake = wake.clone();
 
-        // 每个连接 spawn 独立 task
+        // 每个连接 spawn 独立 task，Unix 侧对端凭据核验也在单连接 task 内异步完成
         tokio::spawn(async move {
+            let stream = match pending.authorize().await {
+                Ok(stream) => stream,
+                Err(err) => {
+                    tracing::debug!("[ServiceControl] client authorization rejected: {}", err);
+                    return;
+                }
+            };
             if let Err(err) = handle_client(stream, &shared, &wake).await {
                 tracing::debug!("[ServiceControl] client handler error: {}", err);
             }
@@ -1407,6 +1415,16 @@ pub(super) async fn handle_data(
                     &err,
                     Some(shared.lock().status.clone()),
                 ));
+            }
+            let web_admin_reload = shared.lock().web_admin_reload.clone();
+            if let Some(reload_handle) = web_admin_reload {
+                if let Err(err) = reload_handle.reload_from_config(&config) {
+                    return Some(cmd_response(
+                        false,
+                        &format!("failed to reload web admin config: {}", err),
+                        Some(shared.lock().status.clone()),
+                    ));
+                }
             }
             {
                 let mut state = shared.lock();

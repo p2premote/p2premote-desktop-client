@@ -1,8 +1,6 @@
 use p2premote_core::config::{ensure_machine_dirs, load_machine_config, machine_log_dir};
 use p2premote_core::logging::{register_log_level_reloader, DailyLogWriter};
-#[cfg(windows)]
-use p2premote_core::runtime::request_shutdown;
-use p2premote_core::runtime::run_service_foreground;
+use p2premote_core::runtime::{request_shutdown, run_service_foreground};
 #[cfg(windows)]
 use p2premote_core::service_control::SERVICE_NAME;
 #[cfg(windows)]
@@ -499,12 +497,57 @@ fn main() -> anyhow::Result<()> {
     run_foreground()
 }
 
+#[cfg(windows)]
 fn run_foreground() -> anyhow::Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
     let result = runtime.block_on(run_service_foreground());
     result
+}
+
+#[cfg(not(windows))]
+fn run_foreground() -> anyhow::Result<()> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(run_unix_service_foreground())
+}
+
+#[cfg(not(windows))]
+async fn run_unix_service_foreground() -> anyhow::Result<()> {
+    use tokio::signal::unix::{signal, SignalKind};
+
+    let mut sigterm = signal(SignalKind::terminate())
+        .map_err(|err| anyhow::anyhow!("failed to register SIGTERM handler: {err}"))?;
+    let mut sigint = signal(SignalKind::interrupt())
+        .map_err(|err| anyhow::anyhow!("failed to register SIGINT handler: {err}"))?;
+
+    let mut service_task = tokio::spawn(run_service_foreground());
+
+    tokio::select! {
+        res = &mut service_task => {
+            return match res {
+                Ok(inner) => inner,
+                Err(join_err) => Err(anyhow::anyhow!("service task panicked: {join_err}")),
+            };
+        }
+        _ = sigterm.recv() => {
+            tracing::info!("[service] received SIGTERM, initiating graceful shutdown");
+            request_shutdown();
+        }
+        _ = sigint.recv() => {
+            tracing::info!("[service] received SIGINT, initiating graceful shutdown");
+            request_shutdown();
+        }
+    }
+
+    match service_task.await {
+        Ok(inner) => inner,
+        Err(join_err) => Err(anyhow::anyhow!(
+            "service task panicked during graceful shutdown: {join_err}"
+        )),
+    }
 }
 
 #[cfg(windows)]

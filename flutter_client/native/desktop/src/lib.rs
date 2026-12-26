@@ -335,6 +335,8 @@ fn shutdown_all(runtime: &tokio::runtime::Runtime) -> Result<(), String> {
         let status = p2premote_core::service_control::query_service_status()
             .map_err(|error| error.to_string())?;
         if status.installed && status.running {
+            // systemd unit 配置了 Restart=always；经 systemctl stop 投递 SIGTERM，
+            // 由 p2premote-service 的 SIGTERM 处理器走完整隧道拆除与端口映射清理并有序退出。
             if p2premote_core::service_control::stop_service().is_err() {
                 let result = std::process::Command::new("pkexec")
                     .args(["/usr/bin/systemctl", "stop", "p2premote-service.service"])

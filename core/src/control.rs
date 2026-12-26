@@ -853,9 +853,9 @@ fn pipe_security_descriptor() -> Result<LocalSecurityDescriptor> {
     Ok(LocalSecurityDescriptor(descriptor))
 }
 
-/// accept 一个 IPC 客户端连接
+/// accept 一个 IPC 客户端连接（Windows 命名管道需按连接创建实例）
 #[cfg(windows)]
-pub async fn accept_ipc_client() -> Result<IpcStream> {
+async fn accept_windows_ipc_client() -> Result<IpcStream> {
     use std::sync::atomic::{AtomicBool, Ordering};
     use tokio::net::windows::named_pipe::ServerOptions;
     use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
@@ -889,70 +889,121 @@ pub async fn accept_ipc_client() -> Result<IpcStream> {
     Ok(to_ipc_stream(server))
 }
 
+/// 跨平台 IPC 服务端监听器。
+/// Unix 平台在服务启动时只绑定一次 `UnixListener`，连接间绝不销毁重建 socket 文件。
+#[cfg(windows)]
+pub struct IpcServer;
+
+#[cfg(windows)]
+pub struct PendingIpcClient(IpcStream);
+
+#[cfg(windows)]
+impl IpcServer {
+    pub fn bind() -> Result<Self> {
+        Ok(Self)
+    }
+
+    pub async fn accept(&self) -> Result<PendingIpcClient> {
+        accept_windows_ipc_client().await.map(PendingIpcClient)
+    }
+}
+
+#[cfg(windows)]
+impl PendingIpcClient {
+    pub async fn authorize(self) -> Result<IpcStream> {
+        Ok(self.0)
+    }
+}
+
 #[cfg(not(windows))]
-pub async fn accept_ipc_client() -> Result<IpcStream> {
-    use std::os::unix::fs::PermissionsExt;
-    use tokio::net::UnixListener;
-    let path = ipc_socket_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create unix socket dir {:?}", parent))?;
+pub struct IpcServer {
+    listener: tokio::net::UnixListener,
+}
+
+#[cfg(not(windows))]
+pub struct PendingIpcClient {
+    stream: tokio::net::UnixStream,
+}
+
+#[cfg(not(windows))]
+impl IpcServer {
+    pub fn bind() -> Result<Self> {
+        Self::bind_path(&ipc_socket_path())
+    }
+
+    fn bind_path(path: &std::path::Path) -> Result<Self> {
+        use std::os::unix::fs::PermissionsExt;
+        use tokio::net::UnixListener;
+
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("failed to create unix socket dir {:?}", parent))?;
+            #[cfg(target_os = "linux")]
+            {
+                use std::os::unix::fs::MetadataExt;
+                let metadata = std::fs::symlink_metadata(parent)
+                    .with_context(|| format!("failed to inspect unix socket dir {:?}", parent))?;
+                if !metadata.file_type().is_dir() || metadata.uid() != unsafe { libc::geteuid() } {
+                    anyhow::bail!("unsafe unix socket dir owner or type: {:?}", parent);
+                }
+                std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o755))
+                    .with_context(|| format!("failed to secure unix socket dir {:?}", parent))?;
+            }
+            #[cfg(not(target_os = "linux"))]
+            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o755));
+        }
+        let _ = std::fs::remove_file(path);
+        let listener = UnixListener::bind(path)
+            .with_context(|| format!("failed to bind unix socket {:?}", path))?;
+        // Linux 允许本机用户连接，由服务端根据内核提供的对端 UID 校验图形会话。
+        // 握手 secret 来自可读的机器 ID，不能单独作为本机用户的授权依据。
         #[cfg(target_os = "linux")]
-        {
-            use std::os::unix::fs::MetadataExt;
-            let metadata = std::fs::symlink_metadata(parent)
-                .with_context(|| format!("failed to inspect unix socket dir {:?}", parent))?;
-            if !metadata.file_type().is_dir() || metadata.uid() != unsafe { libc::geteuid() } {
-                anyhow::bail!("unsafe unix socket dir owner or type: {:?}", parent);
+        let socket_mode = 0o666;
+        #[cfg(target_os = "macos")]
+        let socket_mode = 0o660;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(socket_mode))
+            .with_context(|| format!("failed to set unix socket permissions for {:?}", path))?;
+        // macOS：socket 由 root 后台服务创建，默认属 wheel 组，GUI（admin 组）
+        // 无法连接。收敛到 admin 组；本地 admin 用户本就具备完整提权能力，
+        // 与 machine logs 目录的共享边界一致。
+        #[cfg(target_os = "macos")]
+        match crate::config::macos_admin_group_gid() {
+            Some(gid) => {
+                if let Err(error) = std::os::unix::fs::chown(path, None, Some(gid)) {
+                    tracing::warn!("[control] failed to set unix socket group: {error}");
+                }
             }
-            std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o755))
-                .with_context(|| format!("failed to secure unix socket dir {:?}", parent))?;
+            None => tracing::warn!("[control] failed to resolve admin group gid"),
         }
-        #[cfg(not(target_os = "linux"))]
-        let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o755));
+        Ok(Self { listener })
     }
-    let _ = std::fs::remove_file(&path);
-    let listener = UnixListener::bind(&path)
-        .with_context(|| format!("failed to bind unix socket {:?}", path))?;
-    // Linux 允许本机用户连接，由服务端根据内核提供的对端 UID 校验图形会话。
-    // 握手 secret 来自可读的机器 ID，不能单独作为本机用户的授权依据。
-    #[cfg(target_os = "linux")]
-    let socket_mode = 0o666;
-    #[cfg(target_os = "macos")]
-    let socket_mode = 0o660;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(socket_mode))
-        .with_context(|| format!("failed to set unix socket permissions for {:?}", path))?;
-    // macOS：socket 由 root 后台服务创建，默认属 wheel 组，GUI（admin 组）
-    // 无法连接。收敛到 admin 组；本地 admin 用户本就具备完整提权能力，
-    // 与 machine logs 目录的共享边界一致。
-    #[cfg(target_os = "macos")]
-    match crate::config::macos_admin_group_gid() {
-        Some(gid) => {
-            if let Err(error) = std::os::unix::fs::chown(&path, None, Some(gid)) {
-                tracing::warn!("[control] failed to set unix socket group: {error}");
-            }
-        }
-        None => tracing::warn!("[control] failed to resolve admin group gid"),
-    }
-    loop {
-        let (stream, _) = listener
+
+    pub async fn accept(&self) -> Result<PendingIpcClient> {
+        let (stream, _) = self
+            .listener
             .accept()
             .await
             .context("failed to accept unix socket client")?;
-        #[cfg(target_os = "linux")]
-        let credential = match stream.peer_cred() {
-            Ok(credential) => credential,
-            Err(error) => {
-                tracing::warn!("rejected local IPC client without peer credentials: {error}");
-                continue;
-            }
-        };
+        Ok(PendingIpcClient { stream })
+    }
+}
+
+#[cfg(not(windows))]
+impl PendingIpcClient {
+    /// 在单连接 task 内完成对端身份核验，避免阻塞主 accept 循环。
+    pub async fn authorize(self) -> Result<IpcStream> {
+        let stream = self.stream;
         #[cfg(target_os = "linux")]
         {
+            let credential = stream.peer_cred().map_err(|error| {
+                tracing::warn!("rejected local IPC client without peer credentials: {error}");
+                anyhow!("IPC access denied: missing peer credentials: {error}")
+            })?;
             let uid = credential.uid();
-            let authorized = tokio::task::spawn_blocking(move || linux_gui_user_is_authorized(uid))
-                .await
-                .context("failed to check Linux IPC peer session")?;
+            let authorized =
+                tokio::task::spawn_blocking(move || linux_gui_user_is_authorized(uid))
+                    .await
+                    .context("failed to check Linux IPC peer session")?;
             let rejection = match authorized {
                 Ok(true) => None,
                 Ok(false) => Some(format!(
@@ -966,22 +1017,21 @@ pub async fn accept_ipc_client() -> Result<IpcStream> {
                 let _ = conn
                     .send(&Data::CommandResponse {
                         ok: false,
-                        message,
+                        message: message.clone(),
                         error: Some(CommandError::new("SERVICE_PERMISSION_DENIED", false)),
                         status: None,
                         data: None,
                     })
                     .await;
-                continue;
+                return Err(anyhow!(message));
             }
+            tracing::debug!(
+                "accepted local IPC client uid={} gid={} pid={:?}",
+                credential.uid(),
+                credential.gid(),
+                credential.pid()
+            );
         }
-        #[cfg(target_os = "linux")]
-        tracing::debug!(
-            "accepted local IPC client uid={} gid={} pid={:?}",
-            credential.uid(),
-            credential.gid(),
-            credential.pid()
-        );
         #[cfg(not(target_os = "linux"))]
         match stream.peer_cred() {
             Ok(credential) => tracing::debug!(
@@ -992,7 +1042,7 @@ pub async fn accept_ipc_client() -> Result<IpcStream> {
             ),
             Err(error) => tracing::warn!("failed to read local IPC client credentials: {error}"),
         }
-        return Ok(to_ipc_stream(stream));
+        Ok(to_ipc_stream(stream))
     }
 }
 
@@ -1064,19 +1114,48 @@ fn linux_session_is_graphical_user(properties: &str, uid: u32) -> bool {
 
 // ---- CLI 便捷封装 ----
 
-/// 一次性连接：connect → send command → read response → disconnect
-pub async fn send_command(data: Data) -> Result<Data> {
-    let mut conn = connect_with_handshake().await?;
-    timeout(Duration::from_secs(10), conn.send(&data))
+/// 持续读取 IPC 帧，跳过 `Data::StatusChanged` 等服务端推送帧，直到收到 `Data::CommandResponse`。
+pub async fn next_command_response<S>(conn: &mut Connection<S>) -> Result<Data>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    loop {
+        match conn.next().await? {
+            Some(resp @ Data::CommandResponse { .. }) => return Ok(resp),
+            Some(Data::StatusChanged(_)) => continue,
+            Some(other) => {
+                tracing::debug!(
+                    "skipping unsolicited IPC frame while waiting for CommandResponse: {:?}",
+                    other
+                );
+            }
+            None => return Err(anyhow!("no response from service")),
+        }
+    }
+}
+
+async fn send_command_on_connection<S>(
+    conn: &mut Connection<S>,
+    data: &Data,
+    response_timeout: Duration,
+) -> Result<Data>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    timeout(Duration::from_secs(10), conn.send(data))
         .await
         .context("ipc command send timeout")??;
     // HTTP 请求自身最多等待 10 秒；IPC 必须留出 service 处理和持久化余量，
     // 避免网络请求刚结束时 GUI 先报后台服务超时。
-    let resp = timeout(Duration::from_secs(20), conn.next())
+    timeout(response_timeout, next_command_response(conn))
         .await
-        .context("ipc command response timeout")??
-        .ok_or_else(|| anyhow!("no response from service"))?;
-    Ok(resp)
+        .context("ipc command response timeout")?
+}
+
+/// 一次性连接：connect → send command → read response → disconnect
+pub async fn send_command(data: Data) -> Result<Data> {
+    let mut conn = connect_with_handshake().await?;
+    send_command_on_connection(&mut conn, &data, Duration::from_secs(20)).await
 }
 
 #[cfg(test)]
@@ -1272,5 +1351,106 @@ mod tests {
             }
             other => panic!("expected CommandResponse, got {:?}", other),
         }
+    }
+
+    #[tokio::test]
+    async fn send_command_skips_status_changed_broadcasts_until_command_response() {
+        let (client, server) = duplex(8192);
+        let mut client_conn = Connection::new(client);
+        let mut server_conn = Connection::new(server);
+
+        let server_task = tokio::spawn(async move {
+            let received = server_conn.next().await.expect("read command");
+            assert!(matches!(received, Some(Data::Ping)));
+
+            let mut pushed = RuntimeStatus::default();
+            pushed.ws_connected = true;
+            server_conn
+                .send(&Data::StatusChanged(pushed.clone()))
+                .await
+                .expect("send first StatusChanged");
+            pushed.logged_in = true;
+            server_conn
+                .send(&Data::StatusChanged(pushed))
+                .await
+                .expect("send second StatusChanged");
+            server_conn
+                .send(&Data::CommandResponse {
+                    ok: true,
+                    message: "pong".to_string(),
+                    error: None,
+                    status: None,
+                    data: Some(serde_json::json!({ "seq": 1 })),
+                })
+                .await
+                .expect("send CommandResponse");
+        });
+
+        let resp = send_command_on_connection(&mut client_conn, &Data::Ping, Duration::from_secs(2))
+            .await
+            .expect("send_command_on_connection should skip StatusChanged");
+        server_task.await.expect("server task completed");
+
+        match resp {
+            Data::CommandResponse {
+                ok, message, data, ..
+            } => {
+                assert!(ok);
+                assert_eq!(message, "pong");
+                assert_eq!(data, Some(serde_json::json!({ "seq": 1 })));
+            }
+            other => panic!("expected CommandResponse, got {:?}", other),
+        }
+    }
+
+    #[tokio::test]
+    async fn send_command_times_out_when_only_status_changed_arrives() {
+        let (client, server) = duplex(4096);
+        let mut client_conn = Connection::new(client);
+        let mut server_conn = Connection::new(server);
+
+        let server_task = tokio::spawn(async move {
+            let _ = server_conn.next().await;
+            let _ = server_conn
+                .send(&Data::StatusChanged(RuntimeStatus::default()))
+                .await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        });
+
+        let err =
+            send_command_on_connection(&mut client_conn, &Data::Ping, Duration::from_millis(80))
+                .await
+                .unwrap_err();
+        assert!(err.to_string().contains("timeout"), "{err:#}");
+        server_task.await.expect("server task completed");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unix_ipc_server_accepts_multiple_clients_without_rebinding() {
+        use std::os::unix::fs::MetadataExt;
+        use tokio::net::UnixStream;
+
+        let dir = std::env::temp_dir().join(format!("p2premote-ipc-test-{}", uuid::Uuid::new_v4()));
+        let sock_path = dir.join("control.sock");
+        let server = IpcServer::bind_path(&sock_path).expect("bind unix ipc server");
+        let initial_ino = std::fs::metadata(&sock_path).expect("stat sock").ino();
+
+        let accept_task = tokio::spawn(async move {
+            for _ in 0..3 {
+                let _pending = server.accept().await.expect("accept client");
+            }
+        });
+
+        let c1 = UnixStream::connect(&sock_path).await.expect("connect 1");
+        let c2 = UnixStream::connect(&sock_path).await.expect("connect 2");
+        let c3 = UnixStream::connect(&sock_path).await.expect("connect 3");
+        accept_task.await.expect("accept task completed");
+        assert_eq!(
+            std::fs::metadata(&sock_path).expect("stat sock after accepts").ino(),
+            initial_ino
+        );
+        drop((c1, c2, c3));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

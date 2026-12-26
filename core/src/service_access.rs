@@ -343,6 +343,8 @@ impl ServiceAccessPolicy {
             }
 
             self.rules = Some(normalized_rules);
+            let derived_cidrs = self.derived_lan_cidrs();
+            crate::p2p::wgvpn_flow::validate_lan_routes_basic(&derived_cidrs)?;
         }
 
         Ok(self)
@@ -1969,5 +1971,83 @@ mod tests {
         .unwrap_err();
         assert!(rolled_back);
         assert!(err.to_string().contains("disk full"));
+    }
+
+    #[test]
+    fn normalized_and_transaction_reject_loopback_and_wgvpn_overlapping_cidrs() {
+        for bad_target in [
+            "127.0.0.1",
+            "127.0.0.0/8",
+            "126.0.0.0/7",
+            "100.99.71.1",
+            "100.99.71.0/24",
+            "100.99.70.0/23",
+            "100.64.0.0/10",
+        ] {
+            let policy = ServiceAccessPolicy {
+                rules: Some(vec![AccessRule {
+                    target: bad_target.into(),
+                    protocol: AccessProtocol::Tcp,
+                    port_any: false,
+                    ports: vec![PortRange {
+                        start: 443,
+                        end: 443,
+                    }],
+                }]),
+                ..Default::default()
+            };
+            let err = policy.clone().normalized().unwrap_err();
+            let msg = err.to_string();
+            if bad_target.starts_with("126.") || bad_target.starts_with("127.") {
+                assert!(msg.contains("loopback"), "{bad_target}: {msg}");
+            } else {
+                assert!(msg.contains("100.99.71.0/24"), "{bad_target}: {msg}");
+            }
+
+            let mut applied = false;
+            let mut persisted = false;
+            let tx_err = execute_policy_transaction(
+                ServiceAccessPolicy::default(),
+                false,
+                &[],
+                |_| Ok(Some(policy)),
+                |_| {
+                    applied = true;
+                    Ok(())
+                },
+                |_| Ok(()),
+                |_| {
+                    persisted = true;
+                    Ok(())
+                },
+            )
+            .unwrap_err();
+            assert!(!applied, "invalid route must fail before apply: {bad_target}");
+            assert!(
+                !persisted,
+                "invalid route must fail before persist: {bad_target}"
+            );
+            assert!(
+                tx_err.to_string().contains("overlaps"),
+                "{bad_target}: {tx_err}"
+            );
+        }
+
+        // 合法私网网段与相邻但无重叠的 CGNAT 网段应放行。
+        for good_target in ["192.168.1.0/24", "10.0.0.8", "100.99.72.0/24"] {
+            let policy = ServiceAccessPolicy {
+                rules: Some(vec![AccessRule {
+                    target: good_target.into(),
+                    protocol: AccessProtocol::Tcp,
+                    port_any: false,
+                    ports: vec![PortRange {
+                        start: 443,
+                        end: 443,
+                    }],
+                }]),
+                ..Default::default()
+            };
+            assert!(policy.normalized().is_ok(), "{good_target} should be valid");
+        }
     }
 }

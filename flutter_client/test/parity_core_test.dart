@@ -23,6 +23,7 @@ class ParityBackend extends WidgetBackend {
     'bypass_virtual_nic': true,
   };
   bool failDesktopLaunch = false;
+  bool failRefreshNetworkInfo = false;
   String wakeResult = 'sent';
   String? lastError;
   bool identityRebuilt = false;
@@ -76,6 +77,9 @@ class ParityBackend extends WidgetBackend {
       };
     }
     if (type == 'RefreshNetworkInfo') {
+      if (failRefreshNetworkInfo) {
+        throw ClientException('unsupported browser command');
+      }
       wsConnected = true;
     }
     if (type == 'Logout') {
@@ -420,6 +424,29 @@ void main() {
     expect(backend.commands.where((c) => c['t'] == 'StopActiveTunnel'), isEmpty);
     expect(
         backend.commands.where((c) => c['t'] == 'StartActiveTunnelJob'), isEmpty);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('Network recovery retry surfaces RefreshNetworkInfo errors instead of swallowing them',
+      (tester) async {
+    final backend = ParityBackend()
+      ..wsConnected = false
+      ..failRefreshNetworkInfo = true;
+    await tester.pumpWidget(ClientApp(bridge: backend));
+    await tester.pumpAndSettle();
+    expect(find.text('立即重试'), findsOneWidget);
+
+    await tester.tap(find.text('立即重试'));
+    await tester.pumpAndSettle();
+    expect(
+        backend.commands.where((c) => c['t'] == 'RefreshNetworkInfo'),
+        isNotEmpty);
+    expect(find.textContaining('unsupported browser command'), findsOneWidget);
+
+    backend.failRefreshNetworkInfo = false;
+    await tester.tap(find.text('立即重试'));
+    await tester.pumpAndSettle();
+    expect(find.text('网络连接已恢复'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
 }

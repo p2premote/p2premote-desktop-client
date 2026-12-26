@@ -736,3 +736,63 @@ async fn pr_guardrail_2_web_admin_invoke_response_serializes_code_and_message() 
         .unwrap()
         .contains("unknown-command"));
 }
+
+#[test]
+fn flutter_command_allowlist_permits_refresh_network_info() {
+    assert!(flutter_web_command_allowed(&Data::RefreshNetworkInfo));
+}
+
+#[test]
+fn reload_config_updates_web_security_state_invalidates_session_and_rebinds_listener() {
+    let security = Arc::new(WebSecurityState::from_values(None, Some("old-code")).unwrap());
+    let now = Instant::now();
+    security.replace_session(WebSession {
+        token: "session-1".into(),
+        source_ip: "127.0.0.1".parse().unwrap(),
+        created_at: now,
+        last_active_at: now,
+    });
+    let (listener_revision, listener_rx) = watch::channel(0_u64);
+    let listen_addr: SocketAddr = DEFAULT_WEB_ADMIN_ADDR.parse().unwrap();
+    let handle = WebAdminReloadHandle {
+        current_security: Arc::new(Mutex::new(security.clone())),
+        current_listen_addr: Arc::new(Mutex::new(Some(listen_addr))),
+        listener_revision,
+    };
+
+    // 1. 仅重载未变化的 Web 配置：不踢出当前会话，也不触发监听重建。
+    let mut cfg = crate::config::MachineConfig::default();
+    cfg.web_admin_security_code = Some("old-code".into());
+    handle.reload_from_config(&cfg).unwrap();
+    assert!(security.session_token_valid("session-1", "127.0.0.1".parse().unwrap(), false));
+    assert_eq!(*listener_rx.borrow(), 0);
+
+    // 2. 更新安全码：立即更新内存哈希并失效旧会话，本地监听地址未变则无需重绑。
+    let session_rev_before = *security.session_revision.borrow();
+    cfg.web_admin_security_code = Some("new-code".into());
+    handle.reload_from_config(&cfg).unwrap();
+    assert_eq!(
+        *security.security_code_hash.lock(),
+        Some(hash_security_code("new-code"))
+    );
+    assert!(!security.session_token_valid("session-1", "127.0.0.1".parse().unwrap(), false));
+    assert_eq!(*security.session_revision.borrow(), session_rev_before + 1);
+    assert_eq!(*listener_rx.borrow(), 0);
+
+    // 3. 开启远程允许 IP：立即放行新网段，并递增 listener_revision 触发 0.0.0.0 重绑。
+    cfg.web_admin_allowed_ip = Some("192.168.10.0/24".into());
+    handle.reload_from_config(&cfg).unwrap();
+    assert!(security.source_allowed("192.168.10.55".parse().unwrap()));
+    assert!(!security.source_allowed("192.168.11.55".parse().unwrap()));
+    assert_eq!(*listener_rx.borrow(), 1);
+
+    // 4. 非法组合（配置了远程 IP 但清空安全码）：拒绝重载并保留原有运行中配置。
+    cfg.web_admin_security_code = None;
+    assert!(handle.reload_from_config(&cfg).is_err());
+    assert!(security.source_allowed("192.168.10.55".parse().unwrap()));
+    assert_eq!(
+        *security.security_code_hash.lock(),
+        Some(hash_security_code("new-code"))
+    );
+    assert_eq!(*listener_rx.borrow(), 1);
+}

@@ -13,7 +13,7 @@ use crate::auth::{
 use crate::auto_keep::{AutoKeepSetting, AutoKeepStatus};
 use crate::config::{derive_control_secret, ensure_machine_config, load_machine_config};
 use crate::control::{
-    accept_ipc_client, Connection, Data, IpcStream, RuntimeStatus, TunnelJobState, TunnelJobStatus,
+    Connection, Data, IpcServer, IpcStream, RuntimeStatus, TunnelJobState, TunnelJobStatus,
     TunnelLastResult, TunnelLifecycleRole, TunnelLifecycleState, TunnelLifecycleStatus,
     WgvpnHealthState, WgvpnSessionStatus,
 };
@@ -196,6 +196,7 @@ pub(super) struct SharedRuntimeState {
     auto_keep_sleep_suppressed: HashSet<i64>,
     auto_keep_settings: Vec<AutoKeepSetting>,
     status_tx: Option<tokio::sync::broadcast::Sender<RuntimeStatus>>,
+    web_admin_reload: Option<web_admin::WebAdminReloadHandle>,
 }
 
 impl SharedRuntimeState {
@@ -504,6 +505,17 @@ async fn rotate_invite_temporary_password(shared: &Arc<Mutex<SharedRuntimeState>
 }
 
 static EXTERNAL_SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
+static EXTERNAL_SHUTDOWN_WAKE: once_cell::sync::Lazy<Mutex<Option<Arc<Notify>>>> =
+    once_cell::sync::Lazy::new(|| Mutex::new(None));
+
+struct ExternalShutdownGuard;
+
+impl Drop for ExternalShutdownGuard {
+    fn drop(&mut self) {
+        *EXTERNAL_SHUTDOWN_WAKE.lock() = None;
+        EXTERNAL_SHUTDOWN_REQUESTED.store(false, Ordering::SeqCst);
+    }
+}
 
 pub async fn run_service_foreground() -> Result<()> {
     // Web UI 使用 HTTP 时，TLS provider 仍会被 API/P2P HTTPS 客户端使用。
@@ -513,7 +525,7 @@ pub async fn run_service_foreground() -> Result<()> {
     let provider = rustls::crypto::ring::default_provider();
     let _ = provider.install_default();
     info!("[ServiceRuntime] starting, pid={}", std::process::id());
-    EXTERNAL_SHUTDOWN_REQUESTED.store(false, Ordering::SeqCst);
+    let _shutdown_guard = ExternalShutdownGuard;
     if let Err(err) = crate::config::clear_cached_public_network_info() {
         info!(
             "[ServiceRuntime] failed to clear stale public network cache: {}",
@@ -574,6 +586,10 @@ pub async fn run_service_foreground() -> Result<()> {
         }
     }
     let wake = shared.lock().bootstrap_wake.clone();
+    *EXTERNAL_SHUTDOWN_WAKE.lock() = Some(wake.clone());
+    if EXTERNAL_SHUTDOWN_REQUESTED.load(Ordering::SeqCst) {
+        wake.notify_one();
+    }
     spawn_control_server(shared.clone(), wake.clone());
     info!("[ServiceRuntime] IPC control server started");
     spawn_auto_keep_coordinator(shared.clone());
@@ -689,11 +705,13 @@ pub async fn run_service_foreground() -> Result<()> {
     let mut refresh_tick = interval(Duration::from_secs(60));
     let mut bootstrap_tick = interval(Duration::from_secs(60));
 
-    if let Err(err) = bootstrap_service(&shared, &ws_client, event_tx.clone()).await {
-        info!("[ServiceRuntime] initial bootstrap failed: {}", err);
-        handle_bootstrap_error(&shared, &ws_client, err).await;
-    } else {
-        info!("[ServiceRuntime] initial bootstrap succeeded");
+    if !EXTERNAL_SHUTDOWN_REQUESTED.load(Ordering::SeqCst) {
+        if let Err(err) = bootstrap_service(&shared, &ws_client, event_tx.clone()).await {
+            info!("[ServiceRuntime] initial bootstrap failed: {}", err);
+            handle_bootstrap_error(&shared, &ws_client, err).await;
+        } else {
+            info!("[ServiceRuntime] initial bootstrap succeeded");
+        }
     }
 
     loop {
@@ -921,6 +939,9 @@ fn spawn_bootstrap_maintenance(
 
 pub fn request_shutdown() {
     EXTERNAL_SHUTDOWN_REQUESTED.store(true, Ordering::SeqCst);
+    if let Some(wake) = EXTERNAL_SHUTDOWN_WAKE.lock().as_ref() {
+        wake.notify_one();
+    }
 }
 
 fn persistent_login_enabled(config: &crate::config::MachineConfig) -> bool {
@@ -1945,5 +1966,20 @@ mod tests {
             status.tunnel_lifecycles[0].state,
             TunnelLifecycleState::NotEstablished
         );
+    }
+
+    #[tokio::test]
+    async fn request_shutdown_wakes_registered_runtime_notifier_immediately() {
+        let _guard = ExternalShutdownGuard;
+        let wake = Arc::new(Notify::new());
+        *EXTERNAL_SHUTDOWN_WAKE.lock() = Some(wake.clone());
+        EXTERNAL_SHUTDOWN_REQUESTED.store(false, Ordering::SeqCst);
+
+        let notified = wake.notified();
+        request_shutdown();
+        assert!(EXTERNAL_SHUTDOWN_REQUESTED.load(Ordering::SeqCst));
+        tokio::time::timeout(Duration::from_millis(100), notified)
+            .await
+            .expect("request_shutdown should wake runtime loop immediately");
     }
 }

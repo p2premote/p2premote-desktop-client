@@ -1098,13 +1098,19 @@ class _ClientHomeState extends State<ClientHome> with WidgetsBindingObserver {
     });
     final wasDown = connectionUnavailable;
     try {
+      Object? probeError;
       try {
         await bridge.command('RefreshNetworkInfo');
-      } catch (_) {}
+      } catch (failure) {
+        probeError = failure;
+      }
       await refresh();
-      if (mounted && wasDown && !connectionUnavailable) {
+      if (!mounted) return;
+      if (wasDown && !connectionUnavailable) {
         wasConnectionUnavailable = false;
         _showSnack(context.tr('网络连接已恢复'));
+      } else if (probeError != null) {
+        _showSnack(probeError.toString());
       }
     } finally {
       if (mounted) setState(() => networkRecoveryRunning = false);

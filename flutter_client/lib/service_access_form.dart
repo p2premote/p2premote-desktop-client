@@ -214,6 +214,52 @@ class ServiceAccessFormState extends State<ServiceAccessForm> {
     saved = draft;
   }
 
+  void _validateForwardTarget(String target) {
+    final parts = target.split('/');
+    if (parts.length > 2) {
+      throw FormatException(
+          context.tr('转发目标格式无效，请填写 IPv4 地址或网段：{target}').replaceAll('{target}', target));
+    }
+    final octets = parts[0].trim().split('.');
+    if (octets.length != 4) {
+      throw FormatException(
+          context.tr('转发目标格式无效，请填写 IPv4 地址或网段：{target}').replaceAll('{target}', target));
+    }
+    int ip = 0;
+    for (final octet in octets) {
+      final value = int.tryParse(octet);
+      if (value == null || value < 0 || value > 255) {
+        throw FormatException(
+            context.tr('转发目标格式无效，请填写 IPv4 地址或网段：{target}').replaceAll('{target}', target));
+      }
+      ip = (ip << 8) | value;
+    }
+    int prefix = 32;
+    if (parts.length == 2) {
+      final parsedPrefix = int.tryParse(parts[1].trim());
+      if (parsedPrefix == null || parsedPrefix < 1 || parsedPrefix > 32) {
+        throw FormatException(
+            context.tr('CIDR 前缀长度必须在 1 至 32 之间：{target}').replaceAll('{target}', target));
+      }
+      prefix = parsedPrefix;
+    }
+    final mask = prefix == 32 ? 0xffffffff : ((0xffffffff << (32 - prefix)) & 0xffffffff);
+    final start = ip & mask;
+    final end = start | ((~mask) & 0xffffffff);
+    // 127.0.0.0/8 回环网段
+    if (start <= 0x7fffffff && end >= 0x7f000000) {
+      throw FormatException(context
+          .tr('转发目标不能与回环网段 127.0.0.0/8 重叠：{target}')
+          .replaceAll('{target}', target));
+    }
+    // 100.99.71.0/24 WireGuard 虚拟网段
+    if (start <= 0x646347ff && end >= 0x64634700) {
+      throw FormatException(context
+          .tr('转发目标不能与隧道虚拟网段 100.99.71.0/24 重叠：{target}')
+          .replaceAll('{target}', target));
+    }
+  }
+
   List<Map<String, dynamic>> _buildRulesPayload() {
     final rules = <Map<String, dynamic>>[];
     if (localMode == 'all') {
@@ -245,6 +291,7 @@ class ServiceAccessFormState extends State<ServiceAccessForm> {
       if (r.targetAny) {
         hasAnyTarget = true;
       } else {
+        _validateForwardTarget(target);
         hasCidrTarget = true;
       }
       final isIcmp = r.protocol == 'icmp';

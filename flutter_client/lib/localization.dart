@@ -248,6 +248,14 @@ final english = {
       'Enter a target IP or CIDR (e.g. 192.168.1.50 or 192.168.1.0/24)',
   '转发规则中使用了目标 Any，但尚未声明任何具体网段或 IP':
       'Target Any requires at least one concrete CIDR or IP rule',
+  '转发目标格式无效，请填写 IPv4 地址或网段：{target}':
+      'Invalid forwarding target. Enter an IPv4 address or CIDR: {target}',
+  'CIDR 前缀长度必须在 1 至 32 之间：{target}':
+      'CIDR prefix length must be between 1 and 32: {target}',
+  '转发目标不能与回环网段 127.0.0.0/8 重叠：{target}':
+      'Forwarding target cannot overlap loopback network 127.0.0.0/8: {target}',
+  '转发目标不能与隧道虚拟网段 100.99.71.0/24 重叠：{target}':
+      'Forwarding target cannot overlap tunnel virtual network 100.99.71.0/24: {target}',
   '常见 TCP 端口：远程桌面 3389、SSH 22、VNC 5900、p2pRemote 桌面 21118。保留端口（健康检查 41119、隧道测速 48084）仅对本机始终豁免。':
       'Common TCP ports: RDP 3389, SSH 22, VNC 5900, p2pRemote Desktop 21118. Reserved ports (health 41119, speed test 48084) stay exempted on this device only.',
   '控制远程设备通过隧道连入时，可访问的目标、协议与端口。所有规则取并集放行，未命中默认阻止。':

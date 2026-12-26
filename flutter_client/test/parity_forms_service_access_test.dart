@@ -74,4 +74,41 @@ void main() {
     expect(find.textContaining('41119'), findsWidgets);
     await tester.pumpWidget(const SizedBox());
   });
+
+  testWidgets('Forwarding targets reject loopback and 100.99.71.0/24 overlap before save',
+      (tester) async {
+    final backend = ServiceLimitBackend();
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: ServiceAccessForm(bridge: backend, embedded: true))));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add forwarding rule'));
+    await tester.pumpAndSettle();
+
+    final fields = find.byType(TextField);
+    final targetField = fields.at(0);
+    final portField = fields.at(1);
+    await tester.enterText(portField, '443');
+
+    for (final invalid in [
+      ('127.0.0.1', '127.0.0.0/8'),
+      ('126.0.0.0/7', '127.0.0.0/8'),
+      ('100.99.71.10', '100.99.71.0/24'),
+      ('100.99.70.0/23', '100.99.71.0/24'),
+    ]) {
+      await tester.enterText(targetField, invalid.$1);
+      await tester.pump();
+      await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+      await tester.pumpAndSettle();
+      expect(backend.saves, 0);
+      expect(find.textContaining(invalid.$2), findsOneWidget);
+    }
+
+    await tester.enterText(targetField, '192.168.10.0/24');
+    await tester.pump();
+    await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+    await tester.pumpAndSettle();
+    expect(backend.saves, 1);
+    await tester.pumpWidget(const SizedBox());
+  });
 }
