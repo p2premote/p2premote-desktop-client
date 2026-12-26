@@ -7,7 +7,10 @@ trait PeerSetupOps {
     fn stop_userspace(&self, handle: &str);
     fn write_config(&self) -> Result<()>;
     fn start_kernel(&self) -> Result<wgvpn::TunnelHandle>;
+    fn stop_kernel(&self, handle: &wgvpn::TunnelHandle);
     fn add_peer(&self) -> Result<()>;
+    fn configure_network(&self, tunnel_name: &str) -> Result<()>;
+    fn rollback_network(&self, tunnel_name: &str);
     fn wait_kernel(&self) -> Result<()>;
     fn remove_peer(&self);
 }
@@ -20,6 +23,7 @@ pub(super) struct LivePeerSetup<'a> {
     pub peer: &'a PeerConfig,
     pub private_key: &'a str,
     pub local_ip: &'a str,
+    pub linux_net_plan: wgvpn::LinuxSessionNetPlan,
 }
 
 impl PeerSetupOps for LivePeerSetup<'_> {
@@ -47,8 +51,28 @@ impl PeerSetupOps for LivePeerSetup<'_> {
     fn start_kernel(&self) -> Result<wgvpn::TunnelHandle> {
         start_tunnel_and_wait(self.conf_path)
     }
+    fn stop_kernel(&self, handle: &wgvpn::TunnelHandle) {
+        let _ = wgvpn::stop_tunnel(&resolve_wireguard_exe(), &handle.tunnel_name);
+    }
     fn add_peer(&self) -> Result<()> {
         wgvpn::add_peer(self.wg_cli, WG_TUNNEL_NAME, self.peer)
+    }
+    fn configure_network(&self, tunnel_name: &str) -> Result<()> {
+        wgvpn::apply_linux_session_network(tunnel_name, &self.linux_net_plan)
+    }
+    fn rollback_network(&self, tunnel_name: &str) {
+        let remaining = active_linux_session_net_entries();
+        let local_to_check = if self.linux_net_plan.add_local_address.is_some() {
+            self.local_ip
+        } else {
+            ""
+        };
+        let teardown = wgvpn::plan_linux_session_teardown(
+            local_to_check,
+            &self.linux_net_plan.routes,
+            &remaining,
+        );
+        let _ = wgvpn::apply_linux_session_teardown(tunnel_name, &teardown);
     }
     fn wait_kernel(&self) -> Result<()> {
         wait_for_handshake_with_peer(
@@ -95,10 +119,20 @@ fn configure_peer_with(
     } else if !existed {
         ops.check_port()?;
         ops.write_config()?;
-        ops.start_kernel().map(|handle| (handle, None))
+        let handle = ops.start_kernel()?;
+        if let Err(error) = ops.configure_network(&handle.tunnel_name) {
+            ops.stop_kernel(&handle);
+            return Err(error);
+        }
+        Ok((handle, None))
     } else {
         ops.add_peer()?;
+        if let Err(error) = ops.configure_network(WG_TUNNEL_NAME) {
+            ops.remove_peer();
+            return Err(error);
+        }
         if let Err(error) = ops.wait_kernel() {
+            ops.rollback_network(WG_TUNNEL_NAME);
             ops.remove_peer();
             return Err(error);
         }

@@ -27,8 +27,10 @@ impl Drop for AttemptWaiterRegistration {
 
 pub(super) fn cancel_all_active_tunnel_jobs(shared: &Arc<Mutex<SharedRuntimeState>>) {
     let cancel_txs: Vec<watch::Sender<bool>> = {
-        let state = shared.lock();
-        state.active_tunnel_job_cancels.values().cloned().collect()
+        let mut state = shared.lock();
+        std::mem::take(&mut state.active_tunnel_job_cancels)
+            .into_values()
+            .collect()
     };
     for tx in cancel_txs {
         let _ = tx.send(true);
@@ -105,10 +107,48 @@ pub(super) fn start_active_tunnel_job(
     )
 }
 
-#[derive(Clone, Copy)]
-enum ActiveTunnelJobOrigin {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ActiveTunnelJobOrigin {
     Manual,
     AutoKeep,
+}
+
+impl ActiveTunnelJobOrigin {
+    pub(super) const fn max_attempts(self) -> u8 {
+        match self {
+            Self::Manual => ACTIVE_TUNNEL_JOB_MAX_ATTEMPTS,
+            Self::AutoKeep => 1,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct ActiveJobWriteGuard {
+    auth_session_generation: Option<u64>,
+    owner: Option<watch::Sender<bool>>,
+}
+
+impl ActiveJobWriteGuard {
+    #[cfg(test)]
+    fn unguarded() -> Self {
+        Self {
+            auth_session_generation: None,
+            owner: None,
+        }
+    }
+
+    fn update_status(
+        &self,
+        shared: &Arc<Mutex<SharedRuntimeState>>,
+        status: TunnelJobStatus,
+    ) -> bool {
+        update_active_tunnel_job_status_guarded(
+            shared,
+            status,
+            self.auth_session_generation,
+            self.owner.as_ref(),
+        )
+    }
 }
 
 pub(super) fn start_auto_keep_tunnel_job(
@@ -210,6 +250,7 @@ fn launch_active_tunnel_job(
             connect_code,
             temporary_password,
             lan_cidrs,
+            origin,
         );
     }
 
@@ -229,35 +270,44 @@ pub(super) fn spawn_active_tunnel_job_task(
     connect_code: Option<String>,
     temporary_password: Option<String>,
     lan_cidrs: Vec<String>,
+    origin: ActiveTunnelJobOrigin,
 ) {
     let shared_for_task = shared.clone();
     let target_uuid_for_task = peer_device_uuid.clone();
+    let max_attempts = origin.max_attempts();
     tokio::spawn(async move {
         // Keep the slot until the task has finished native cleanup and reporting.
         // A cancellation request or terminal display status is not task completion.
-        let _slot = ActiveTunnelJobSlot {
-            shared: shared_for_task.clone(),
-            peer_device_id,
-            owner: shared_for_task
-                .lock()
-                .active_tunnel_job_cancels
-                .get(&peer_device_id)
-                .cloned(),
-        };
-        let (login_enabled, registration_abandoned, wake) = {
+        let (owner, auth_session_generation, login_enabled, registration_abandoned, wake) = {
             let guard = shared_for_task.lock();
             (
+                guard
+                    .active_tunnel_job_cancels
+                    .get(&peer_device_id)
+                    .cloned(),
+                guard.auth_session_generation,
                 guard.login_session_enabled,
                 guard.device_registration_abandoned,
                 guard.bootstrap_wake.clone(),
             )
         };
+        let _slot = ActiveTunnelJobSlot {
+            shared: shared_for_task.clone(),
+            peer_device_id,
+            owner: owner.clone(),
+        };
+        let write_guard = ActiveJobWriteGuard {
+            auth_session_generation: Some(auth_session_generation),
+            owner,
+        };
         if !login_enabled {
             publish_active_tunnel_job_failed(
                 &shared_for_task,
+                &write_guard,
                 peer_device_id,
                 target_uuid_for_task,
                 0,
+                max_attempts,
                 AppError::new(
                     ErrorCode::ConnectionAuthorizeUnauthenticated,
                     "not logged in",
@@ -271,9 +321,11 @@ pub(super) fn spawn_active_tunnel_job_task(
             Err(err) => {
                 publish_active_tunnel_job_failed(
                     &shared_for_task,
+                    &write_guard,
                     peer_device_id,
                     target_uuid_for_task,
                     0,
+                    max_attempts,
                     err.into(),
                 );
                 return;
@@ -286,29 +338,49 @@ pub(super) fn spawn_active_tunnel_job_task(
         ) {
             publish_active_tunnel_job_failed(
                 &shared_for_task,
+                &write_guard,
                 peer_device_id,
                 target_uuid_for_task,
                 0,
+                max_attempts,
                 err.into(),
             );
             return;
         }
-        publish_connecting(
+        if !publish_connecting(
             &shared_for_task,
+            &write_guard,
             peer_device_id,
             &target_uuid_for_task,
             0,
+            max_attempts,
             false,
-        );
+        ) {
+            return;
+        }
         tokio::select! {
             biased;
             _ = cancel_rx.changed() => {
-                publish_active_tunnel_job_cancelled(&shared_for_task, peer_device_id, target_uuid_for_task);
+                publish_active_tunnel_job_cancelled(
+                    &shared_for_task,
+                    &write_guard,
+                    peer_device_id,
+                    target_uuid_for_task,
+                    max_attempts,
+                );
                 return;
             }
             result = ws_client.wait_for_tunnel_signal(&wake) => {
                 if let Err(err) = result {
-                    publish_active_tunnel_job_failed(&shared_for_task, peer_device_id, target_uuid_for_task, 0, err.into());
+                    publish_active_tunnel_job_failed(
+                        &shared_for_task,
+                        &write_guard,
+                        peer_device_id,
+                        target_uuid_for_task,
+                        0,
+                        max_attempts,
+                        err.into(),
+                    );
                     return;
                 }
             }
@@ -318,9 +390,11 @@ pub(super) fn spawn_active_tunnel_job_task(
             Err(err) => {
                 publish_active_tunnel_job_failed(
                     &shared_for_task,
+                    &write_guard,
                     peer_device_id,
                     target_uuid_for_task.clone(),
                     0,
+                    max_attempts,
                     err.into(),
                 );
                 return;
@@ -353,9 +427,11 @@ pub(super) fn spawn_active_tunnel_job_task(
             Err(err) => {
                 publish_active_tunnel_job_failed(
                     &shared_for_task,
+                    &write_guard,
                     peer_device_id,
                     target_uuid_for_task.clone(),
                     0,
+                    max_attempts,
                     err.into(),
                 );
                 return;
@@ -375,14 +451,18 @@ pub(super) fn spawn_active_tunnel_job_task(
             opened,
             peer: peer_device_id,
             client_job_id,
+            max_attempts,
+            cancel_rx: cancel_rx.clone(),
         });
-        run_active_job(
+        run_active_job_with_guard(
             shared_for_task,
             cancel_rx,
             peer_device_id,
             target_uuid_for_task,
             config,
             backend,
+            max_attempts,
+            write_guard,
         )
         .await;
     });
@@ -412,13 +492,15 @@ fn validate_active_tunnel_preconditions(
 
 fn publish_connecting(
     shared: &Arc<Mutex<SharedRuntimeState>>,
+    write_guard: &ActiveJobWriteGuard,
     peer_device_id: i64,
     peer_device_uuid: &str,
     attempt: u8,
+    max_attempts: u8,
     network_help_available: bool,
-) {
+) -> bool {
     let locale = current_locale(shared);
-    update_active_tunnel_job_status(
+    write_guard.update_status(
         shared,
         TunnelJobStatus {
             error_code: String::new(),
@@ -431,22 +513,47 @@ fn publish_connecting(
             peer_device_uuid: peer_device_uuid.to_owned(),
             state: TunnelJobState::Running,
             attempt,
-            max_attempts: ACTIVE_TUNNEL_JOB_MAX_ATTEMPTS,
+            max_attempts,
             message: status::active_connecting_message(locale.as_deref(), attempt),
             result: None,
             updated_at: now_ts(),
         },
-    );
+    )
 }
 
+#[cfg(test)]
 async fn run_active_job(
+    shared_for_task: Arc<Mutex<SharedRuntimeState>>,
+    cancel_rx: watch::Receiver<bool>,
+    peer_device_id: i64,
+    target_uuid_for_task: String,
+    config: MachineConfig,
+    backend: Arc<dyn ActiveJobEffects>,
+) {
+    run_active_job_with_guard(
+        shared_for_task,
+        cancel_rx,
+        peer_device_id,
+        target_uuid_for_task,
+        config,
+        backend,
+        ACTIVE_TUNNEL_JOB_MAX_ATTEMPTS,
+        ActiveJobWriteGuard::unguarded(),
+    )
+    .await;
+}
+
+async fn run_active_job_with_guard(
     shared_for_task: Arc<Mutex<SharedRuntimeState>>,
     mut cancel_rx: watch::Receiver<bool>,
     peer_device_id: i64,
     target_uuid_for_task: String,
     config: MachineConfig,
     backend: Arc<dyn ActiveJobEffects>,
+    max_attempts: u8,
+    write_guard: ActiveJobWriteGuard,
 ) {
+    let max_attempts = max_attempts.max(1);
     let mut last_message = String::new();
     let mut last_code = ErrorCode::RuntimeExecutionUnclassified;
     let mut last_attempt = 0;
@@ -459,13 +566,15 @@ async fn run_active_job(
     let mut last_network = String::new();
     let mut attempted_networks = Vec::new();
     let mut network_help_available = false;
-    for attempt in 1..=ACTIVE_TUNNEL_JOB_MAX_ATTEMPTS {
+    for attempt in 1..=max_attempts {
         last_attempt = attempt;
         if *cancel_rx.borrow() {
             publish_active_tunnel_job_cancelled(
                 &shared_for_task,
+                &write_guard,
                 peer_device_id,
                 target_uuid_for_task.clone(),
+                max_attempts,
             );
             let _ = backend
                 .report(JobReport {
@@ -482,13 +591,17 @@ async fn run_active_job(
             return;
         }
 
-        publish_connecting(
+        if !publish_connecting(
             &shared_for_task,
+            &write_guard,
             peer_device_id,
             &target_uuid_for_task,
             attempt,
+            max_attempts,
             network_help_available,
-        );
+        ) {
+            return;
+        }
 
         let attempt_id = build_punch_token(&format!(
             "attempt-{}-{}-{}",
@@ -518,7 +631,7 @@ async fn run_active_job(
             }),
             _ = tokio::time::sleep(Duration::from_secs(ACTIVE_TUNNEL_JOB_ATTEMPT_TOTAL_SECS)) => {
                 backend.cancel(attempt_id.clone(), "attempt_deadline_exceeded").await;
-                    let _ = attempt_handle.await;
+                let _ = attempt_handle.await;
                 let _ = backend.stop().await;
                 last_code = ErrorCode::ConnectionExecutionDeadlineExceeded;
                 last_message = localized_message(
@@ -538,8 +651,10 @@ async fn run_active_job(
                     let _ = backend.stop().await;
                     publish_active_tunnel_job_cancelled(
                         &shared_for_task,
+                        &write_guard,
                         peer_device_id,
                         target_uuid_for_task.clone(),
+                        max_attempts,
                     );
                     let _ = backend.report(JobReport { attempt_id: (&attempt_id).to_string(), success: false, source_nat: last_source_nat.clone(), target_nat: last_target_nat.clone(), network: last_network.clone(), elapsed_secs: started_at.elapsed().as_secs(), error_code: "connection.execution.user_cancelled".to_string(), message: "connection.execution.user_cancelled".to_string() }).await;
                     return;
@@ -558,8 +673,10 @@ async fn run_active_job(
                     backend.stop().await;
                     publish_active_tunnel_job_cancelled(
                         &shared_for_task,
+                        &write_guard,
                         peer_device_id,
                         target_uuid_for_task.clone(),
+                        max_attempts,
                     );
                     let _ = backend
                         .report(JobReport {
@@ -575,7 +692,7 @@ async fn run_active_job(
                         .await;
                     return;
                 }
-                update_active_tunnel_job_status(
+                let committed = write_guard.update_status(
                     &shared_for_task,
                     TunnelJobStatus {
                         error_code: String::new(),
@@ -588,7 +705,7 @@ async fn run_active_job(
                         peer_device_uuid: target_uuid_for_task.clone(),
                         state: TunnelJobState::Succeeded,
                         attempt,
-                        max_attempts: ACTIVE_TUNNEL_JOB_MAX_ATTEMPTS,
+                        max_attempts,
                         message: localized_message(
                             current_locale(&shared_for_task).as_deref(),
                             "tunnel.job.auto_established",
@@ -598,6 +715,10 @@ async fn run_active_job(
                         updated_at: now_ts(),
                     },
                 );
+                if !committed {
+                    backend.stop().await;
+                    return;
+                }
                 backend.established();
                 let _ = backend
                     .report(JobReport {
@@ -622,7 +743,7 @@ async fn run_active_job(
                         "[wgvpn] active job attempt failed: peer_device_id={}, attempt={}/{}, error={:#}",
                         peer_device_id,
                         attempt,
-                        ACTIVE_TUNNEL_JOB_MAX_ATTEMPTS,
+                        max_attempts,
                         err
                     );
                 if let Some(failure) = err.downcast_ref::<crate::gonc_ffi::UdpTunnelFailure>() {
@@ -663,8 +784,8 @@ async fn run_active_job(
             break;
         }
 
-        if attempt < ACTIVE_TUNNEL_JOB_MAX_ATTEMPTS {
-            update_active_tunnel_job_status(
+        if attempt < max_attempts {
+            if !write_guard.update_status(
                 &shared_for_task,
                 TunnelJobStatus {
                     error_code: last_code.as_str().to_owned(),
@@ -686,7 +807,7 @@ async fn run_active_job(
                     peer_device_uuid: target_uuid_for_task.clone(),
                     state: TunnelJobState::Waiting,
                     attempt,
-                    max_attempts: ACTIVE_TUNNEL_JOB_MAX_ATTEMPTS,
+                    max_attempts,
                     message: localized_message(
                         current_locale(&shared_for_task).as_deref(),
                         "tunnel.job.attempt_failed_retry",
@@ -698,14 +819,18 @@ async fn run_active_job(
                     result: None,
                     updated_at: now_ts(),
                 },
-            );
+            ) {
+                return;
+            }
             tokio::select! {
                 _ = cancel_rx.changed() => {
                     if *cancel_rx.borrow() {
                         publish_active_tunnel_job_cancelled(
                             &shared_for_task,
+                            &write_guard,
                             peer_device_id,
                             target_uuid_for_task.clone(),
+                            max_attempts,
                         );
                         let _ = backend.report(JobReport { attempt_id: (&attempt_id).to_string(), success: false, source_nat: last_source_nat.clone(), target_nat: last_target_nat.clone(), network: last_network.clone(), elapsed_secs: started_at.elapsed().as_secs(), error_code: "connection.execution.user_cancelled".to_string(), message: "connection.execution.user_cancelled".to_string() }).await;
                         return;
@@ -716,7 +841,7 @@ async fn run_active_job(
         }
     }
 
-    update_active_tunnel_job_status(
+    let _ = write_guard.update_status(
         &shared_for_task,
         TunnelJobStatus {
             error_code: last_code.as_str().to_owned(),
@@ -737,7 +862,7 @@ async fn run_active_job(
             peer_device_uuid: target_uuid_for_task,
             state: TunnelJobState::Failed,
             attempt: last_attempt,
-            max_attempts: ACTIVE_TUNNEL_JOB_MAX_ATTEMPTS,
+            max_attempts,
             message: if last_message.is_empty() {
                 localized_message(
                     current_locale(&shared_for_task).as_deref(),
@@ -796,6 +921,79 @@ fn update_port_collision(
     }
 }
 
+async fn wait_for_cancel(cancel_rx: &mut watch::Receiver<bool>) {
+    if *cancel_rx.borrow() {
+        return;
+    }
+    loop {
+        if cancel_rx.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+        if *cancel_rx.borrow() {
+            return;
+        }
+    }
+}
+
+async fn wait_for_ready_event(
+    event_rx: &mut mpsc::UnboundedReceiver<P2PAttemptEvent>,
+    cancel_rx: &mut watch::Receiver<bool>,
+) -> Result<(
+    u16,
+    bool,
+    Option<crate::traversal_policy::Negotiation>,
+    Option<p2premote_punch::easyp2p::signal::TransportSelection>,
+)> {
+    if *cancel_rx.borrow() {
+        return Err(coded(
+            ErrorCode::ConnectionExecutionUserCancelled,
+            "connection.execution.user_cancelled",
+        ));
+    }
+    let ready = tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::select! {
+            biased;
+            _ = wait_for_cancel(cancel_rx) => Err(coded(
+                ErrorCode::ConnectionExecutionUserCancelled,
+                "connection.execution.user_cancelled",
+            )),
+            event = event_rx.recv() => match event {
+                Some(P2PAttemptEvent::Ready {
+                    rdp_port,
+                    approval_required,
+                    traversal_negotiation,
+                    signal_transport,
+                }) => Ok((
+                    rdp_port,
+                    approval_required,
+                    traversal_negotiation,
+                    signal_transport,
+                )),
+                Some(P2PAttemptEvent::Failed {
+                    error_code,
+                    message,
+                }) => Err(AppError::from_wire(&error_code, message).into()),
+                Some(P2PAttemptEvent::Cancelled) => Err(coded(
+                    ErrorCode::ConnectionExecutionPeerCancelled,
+                    "connection.execution.peer_cancelled",
+                )),
+                _ => Err(coded(
+                    ErrorCode::ConnectionPeerPrepareTimeout,
+                    "connection.peer_prepare.timeout",
+                )),
+            },
+        }
+    })
+    .await;
+    match ready {
+        Ok(result) => result,
+        Err(_) => Err(coded(
+            ErrorCode::ConnectionPeerPrepareTimeout,
+            "connection.peer_prepare.timeout",
+        )),
+    }
+}
+
 pub(super) async fn start_wgvpn_active_with_notify(
     shared: &Arc<Mutex<SharedRuntimeState>>,
     ws_client: &ServiceWsClient,
@@ -804,8 +1002,10 @@ pub(super) async fn start_wgvpn_active_with_notify(
     client_job_id: &str,
     opened: &ActiveP2POpenResult,
     attempt: u8,
+    max_attempts: u8,
     attempt_id: String,
     punch_token: String,
+    mut cancel_rx: watch::Receiver<bool>,
 ) -> Result<ActiveStartResult> {
     let (event_tx, mut event_rx) = mpsc::unbounded_channel();
     let source_device = {
@@ -827,7 +1027,7 @@ pub(super) async fn start_wgvpn_active_with_notify(
         client_job_id: client_job_id.to_string(),
         attempt_id: attempt_id.clone(),
         attempt,
-        max_attempts: ACTIVE_TUNNEL_JOB_MAX_ATTEMPTS,
+        max_attempts,
         punch_token: punch_token.clone(),
         source_user_id: opened.source_user_id,
         source_username: opened.source_username.clone(),
@@ -864,50 +1064,27 @@ pub(super) async fn start_wgvpn_active_with_notify(
         ));
     }
 
-    let ready = tokio::time::timeout(Duration::from_secs(30), event_rx.recv()).await;
-    let (rdp_port, approval_required, traversal_negotiation, signal_transport) = match ready {
-        Ok(Some(P2PAttemptEvent::Ready {
-            rdp_port,
-            approval_required,
-            traversal_negotiation,
-            signal_transport,
-        })) => (
-            rdp_port,
-            approval_required,
-            traversal_negotiation,
-            signal_transport,
-        ),
-        Ok(Some(P2PAttemptEvent::Failed {
-            error_code,
-            message,
-        })) => {
-            return Err(AppError::from_wire(&error_code, message).into());
-        }
-        Ok(Some(P2PAttemptEvent::Cancelled)) => {
-            return Err(coded(
-                ErrorCode::ConnectionExecutionPeerCancelled,
-                "connection.execution.peer_cancelled",
-            ));
-        }
-        _ => {
-            let _ = send_p2p_attempt_message(
-                ws_client,
-                opened.connection_id.clone(),
-                peer_device_id,
-                opened.access_grant.clone(),
-                P2PAttemptMessage::AttemptCancel {
-                    protocol_version: 1,
-                    attempt_id,
-                    reason: "connection.peer_prepare.timeout".to_string(),
-                },
-            )
-            .await;
-            return Err(coded(
-                ErrorCode::ConnectionPeerPrepareTimeout,
-                "connection.peer_prepare.timeout",
-            ));
-        }
-    };
+    let (rdp_port, approval_required, traversal_negotiation, signal_transport) =
+        match wait_for_ready_event(&mut event_rx, &mut cancel_rx).await {
+            Ok(ready) => ready,
+            Err(err) => {
+                if code_of(&err) == ErrorCode::ConnectionPeerPrepareTimeout {
+                    let _ = send_p2p_attempt_message(
+                        ws_client,
+                        opened.connection_id.clone(),
+                        peer_device_id,
+                        opened.access_grant.clone(),
+                        P2PAttemptMessage::AttemptCancel {
+                            protocol_version: 1,
+                            attempt_id,
+                            reason: "connection.peer_prepare.timeout".to_string(),
+                        },
+                    )
+                    .await;
+                }
+                return Err(err);
+            }
+        };
 
     let use_ws_signal = signal_offer
         .validate_selection(signal_transport.as_ref(), traversal_negotiation.is_some())
@@ -973,6 +1150,23 @@ pub(super) async fn start_wgvpn_active_with_notify(
     let mut approval_signal_received = false;
     let mut early_approval_result: Option<Result<()>> = None;
     let result = tokio::select! {
+        biased;
+        _ = wait_for_cancel(&mut cancel_rx) => {
+            crate::traversal::cancel(&attempt_id);
+            if let Ok(Ok(started)) = start_handle.await {
+                let _ = wgvpn_flow::stop_wgvpn_session(
+                    config,
+                    peer_device_id,
+                    started.session_id,
+                    false,
+                )
+                .await;
+            }
+            Err(coded(
+                ErrorCode::ConnectionExecutionUserCancelled,
+                "connection.execution.user_cancelled",
+            ))
+        }
         result = &mut start_handle => match result {
             Ok(result) => result,
             Err(err) => Err(AppError::with_source(if err.is_cancelled() { ErrorCode::TraversalExecutionCancelled } else { ErrorCode::RuntimeExecutionPanicked }, "active wgvpn task failed", err).into()),
@@ -980,15 +1174,30 @@ pub(super) async fn start_wgvpn_active_with_notify(
         event = event_rx.recv() => match event {
             Some(P2PAttemptEvent::Failed { error_code, message }) => {
                 let local_result = start_handle.await;
-                let _ = wgvpn_flow::stop_wgvpn(config, peer_device_id).await;
+                if let Ok(Ok(started)) = &local_result {
+                    let _ = wgvpn_flow::stop_wgvpn_session(
+                        config,
+                        peer_device_id,
+                        started.session_id,
+                        false,
+                    )
+                    .await;
+                }
                 match local_result {
                     Ok(Err(error)) if code_of(&error) == ErrorCode::TraversalExecutionExhausted => Err(error),
                     _ => Err(AppError::from_wire(&error_code, message).into()),
                 }
             },
             Some(P2PAttemptEvent::Cancelled) => {
-                let _ = start_handle.await;
-                let _ = wgvpn_flow::stop_wgvpn(config, peer_device_id).await;
+                if let Ok(Ok(started)) = start_handle.await {
+                    let _ = wgvpn_flow::stop_wgvpn_session(
+                        config,
+                        peer_device_id,
+                        started.session_id,
+                        false,
+                    )
+                    .await;
+                }
                 Err(coded(ErrorCode::ConnectionExecutionPeerCancelled, "connection.execution.peer_cancelled"))
             },
             Some(P2PAttemptEvent::ApprovalRequired) => {
@@ -1027,11 +1236,23 @@ pub(super) async fn start_wgvpn_active_with_notify(
     };
     let started = result?;
     if approval_required {
-        if let Some(approval_result) = early_approval_result {
-            approval_result?;
-        } else {
-            await_active_inbound_approval(&mut event_rx, approval_signal_received).await?;
-        }
+        let session_id = started.session_id;
+        complete_active_approval_with_cleanup(
+            early_approval_result,
+            &mut event_rx,
+            approval_signal_received,
+            &mut cancel_rx,
+            || async move {
+                let _ = wgvpn_flow::stop_wgvpn_session(
+                    config,
+                    peer_device_id,
+                    session_id,
+                    false,
+                )
+                .await;
+            },
+        )
+        .await?;
     }
     let target_remote_port = if rdp_port == 0 {
         opened.target_remote_access.port.max(opened.target_rdp_port)
@@ -1061,45 +1282,87 @@ pub(super) async fn start_wgvpn_active_with_notify(
     })
 }
 
+/// 统一处理主动端早到审批结果与正常审批等待：任一路径失败、超时、取消或信令中断时，
+/// 均先按本次句柄拆除 WG/UDP/路由资源，再返回原始错误，防止遗留孤儿隧道。
+async fn complete_active_approval_with_cleanup<F, Fut>(
+    early_approval_result: Option<Result<()>>,
+    event_rx: &mut mpsc::UnboundedReceiver<P2PAttemptEvent>,
+    approval_signal_received: bool,
+    cancel_rx: &mut watch::Receiver<bool>,
+    cleanup_session: F,
+) -> Result<()>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let approval_result = match early_approval_result {
+        Some(result) => result,
+        None => {
+            await_active_inbound_approval(event_rx, approval_signal_received, cancel_rx).await
+        }
+    };
+    if let Err(err) = approval_result {
+        cleanup_session().await;
+        return Err(err);
+    }
+    Ok(())
+}
+
 async fn await_active_inbound_approval(
     event_rx: &mut mpsc::UnboundedReceiver<P2PAttemptEvent>,
     approval_signal_received: bool,
+    cancel_rx: &mut watch::Receiver<bool>,
 ) -> Result<()> {
+    if *cancel_rx.borrow() {
+        return Err(coded(
+            ErrorCode::ConnectionExecutionUserCancelled,
+            "connection.execution.user_cancelled",
+        ));
+    }
     let result = tokio::time::timeout(Duration::from_secs(65), async {
         let mut required = approval_signal_received;
         loop {
-            match event_rx.recv().await {
-                Some(P2PAttemptEvent::ApprovalRequired) => required = true,
-                Some(P2PAttemptEvent::ApprovalGranted) if required => return Ok(()),
-                Some(P2PAttemptEvent::ApprovalDenied) => {
+            tokio::select! {
+                biased;
+                _ = wait_for_cancel(cancel_rx) => {
                     return Err(coded(
-                        ErrorCode::ConnectionApprovalDenied,
-                        "connection.approval.denied",
-                    ))
+                        ErrorCode::ConnectionExecutionUserCancelled,
+                        "connection.execution.user_cancelled",
+                    ));
                 }
-                Some(P2PAttemptEvent::ApprovalTimeout) => {
-                    return Err(coded(
-                        ErrorCode::ConnectionApprovalTimeout,
-                        "connection.approval.timeout",
-                    ))
-                }
-                Some(P2PAttemptEvent::Failed {
-                    error_code,
-                    message,
-                }) => return Err(AppError::from_wire(&error_code, message).into()),
-                Some(P2PAttemptEvent::Cancelled) => {
-                    return Err(coded(
-                        ErrorCode::ConnectionExecutionPeerCancelled,
-                        "connection.execution.peer_cancelled",
-                    ))
-                }
-                Some(_) => {}
-                None => {
-                    return Err(coded(
-                        ErrorCode::SignalReceiveClosed,
-                        "approval channel closed",
-                    ))
-                }
+                event = event_rx.recv() => match event {
+                    Some(P2PAttemptEvent::ApprovalRequired) => required = true,
+                    Some(P2PAttemptEvent::ApprovalGranted) if required => return Ok(()),
+                    Some(P2PAttemptEvent::ApprovalDenied) => {
+                        return Err(coded(
+                            ErrorCode::ConnectionApprovalDenied,
+                            "connection.approval.denied",
+                        ))
+                    }
+                    Some(P2PAttemptEvent::ApprovalTimeout) => {
+                        return Err(coded(
+                            ErrorCode::ConnectionApprovalTimeout,
+                            "connection.approval.timeout",
+                        ))
+                    }
+                    Some(P2PAttemptEvent::Failed {
+                        error_code,
+                        message,
+                    }) => return Err(AppError::from_wire(&error_code, message).into()),
+                    Some(P2PAttemptEvent::Cancelled) => {
+                        return Err(coded(
+                            ErrorCode::ConnectionExecutionPeerCancelled,
+                            "connection.execution.peer_cancelled",
+                        ))
+                    }
+                    Some(_) => {}
+                    None => {
+                        return Err(coded(
+                            ErrorCode::SignalReceiveClosed,
+                            "approval channel closed",
+                        ))
+                    }
+                },
             }
         }
     })
@@ -1112,17 +1375,19 @@ async fn await_active_inbound_approval(
     })?
 }
 
-pub(super) fn publish_active_tunnel_job_failed(
+fn publish_active_tunnel_job_failed(
     shared: &Arc<Mutex<SharedRuntimeState>>,
+    write_guard: &ActiveJobWriteGuard,
     peer_device_id: i64,
     peer_device_uuid: String,
     attempt: u8,
+    max_attempts: u8,
     error: anyhow::Error,
 ) {
     let error_code = code_of(&error).as_str().to_owned();
     tracing::error!(peer_device_id, error_code, error = %format!("{error:#}"), "active connection failed before establishment");
     let message = error.to_string();
-    update_active_tunnel_job_status(
+    let _ = write_guard.update_status(
         shared,
         TunnelJobStatus {
             error_code: error_code.clone(),
@@ -1135,7 +1400,7 @@ pub(super) fn publish_active_tunnel_job_failed(
             peer_device_uuid,
             state: TunnelJobState::Failed,
             attempt,
-            max_attempts: ACTIVE_TUNNEL_JOB_MAX_ATTEMPTS,
+            max_attempts,
             message,
             result: None,
             updated_at: now_ts(),
@@ -1163,13 +1428,15 @@ impl Drop for ActiveTunnelJobSlot {
     }
 }
 
-pub(super) fn publish_active_tunnel_job_cancelled(
+fn publish_active_tunnel_job_cancelled(
     shared: &Arc<Mutex<SharedRuntimeState>>,
+    write_guard: &ActiveJobWriteGuard,
     peer_device_id: i64,
     peer_device_uuid: String,
+    max_attempts: u8,
 ) {
     let locale = current_locale(shared);
-    update_active_tunnel_job_status(
+    let _ = write_guard.update_status(
         shared,
         TunnelJobStatus {
             error_code: crate::error::ErrorCode::ConnectionExecutionUserCancelled
@@ -1184,7 +1451,7 @@ pub(super) fn publish_active_tunnel_job_cancelled(
             peer_device_uuid,
             state: TunnelJobState::Cancelled,
             attempt: 0,
-            max_attempts: ACTIVE_TUNNEL_JOB_MAX_ATTEMPTS,
+            max_attempts,
             message: localized_message(locale.as_deref(), "tunnel.job.cancelled", &[]),
             result: None,
             updated_at: now_ts(),
@@ -1283,7 +1550,13 @@ mod lifecycle_tests {
             peer_device_id: 42,
             owner: shared.lock().active_tunnel_job_cancels.get(&42).cloned(),
         };
-        publish_active_tunnel_job_cancelled(&shared, 42, "peer".into());
+        publish_active_tunnel_job_cancelled(
+            &shared,
+            &ActiveJobWriteGuard::unguarded(),
+            42,
+            "peer".into(),
+            ACTIVE_TUNNEL_JOB_MAX_ATTEMPTS,
+        );
         tokio::task::yield_now().await;
         assert!(!stop.is_finished());
         assert!(shared.lock().active_tunnel_job_cancels.contains_key(&42));
@@ -1336,6 +1609,7 @@ mod lifecycle_tests {
             None,
             None,
             Vec::new(),
+            ActiveTunnelJobOrigin::Manual,
         );
         tokio::time::timeout(Duration::from_secs(1), cancel_tx.closed())
             .await

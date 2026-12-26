@@ -695,6 +695,16 @@ pub(super) fn spawn_passive_attempt_failure_reporter(
                     let removed = {
                         let mut state = shared.lock();
                         if state
+                            .passive_p2p_attempts
+                            .get(&source_device_id)
+                            .is_some_and(|current| {
+                                current.connection_id == connection_id
+                                    && current.attempt_id == attempt_id
+                            })
+                        {
+                            state.passive_p2p_attempts.remove(&source_device_id);
+                        }
+                        if state
                             .pending_inbound_approval
                             .as_ref()
                             .is_some_and(|pending| pending.status.attempt_id == attempt_id)

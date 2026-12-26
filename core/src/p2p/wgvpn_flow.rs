@@ -14,6 +14,7 @@ use crate::wgvpn_exchange;
 use setup::{configure_peer, finish_setup, LivePeerSetup};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 // ===== wgvpn 虚拟网段定义 =====
@@ -80,10 +81,14 @@ fn skip_userspace_cleanup_on_legacy_windows() -> bool {
 /// wgvpn 会话句柄（停止时用）。扩展字段支持多 peer 按 pubkey 精确增删。
 #[derive(Debug, Clone, Default)]
 pub struct WgVpnSession {
+    /// 单次建连实例的唯一递增标识，用于按句柄精确拆除且避免旧代次误拆新一代。
+    pub session_id: u64,
     pub network: String,
     pub target_device_id: i64,
     pub tunnel_name: String, // WireGuard 隧道名（多 peer 模式下永远 "wg0"）
     pub virtual_ip: String,  // 本端虚拟 IP
+    /// Linux 内核/wireguard-go 路径下由本会话安装的系统路由条目，用于按引用计数回收。
+    pub installed_linux_routes: Vec<wgvpn::LinuxRouteEntry>,
     // ---- 多 peer 扩展字段 ----
     pub peer_device_id: i64,     // 对端 device_id
     pub peer_pubkey: String,     // 对端公钥（wg set remove 用）
@@ -332,6 +337,8 @@ async fn stop_conflicting_sessions(
 #[derive(Debug, Clone)]
 pub struct WgVpnStartResult {
     pub success: bool,
+    /// 本次启动写入 WGVPN_SESSIONS 的唯一实例标识。
+    pub session_id: u64,
     pub virtual_ip: String,
     pub peer_virtual_ip: String,
     pub peer_health_port: u16,
@@ -522,6 +529,17 @@ pub async fn start_active_wgvpn(
     let mut peer = PeerConfig::active(&peer_pubkey, &local_endpoint, &peer_ip);
     peer.allowed_ips
         .extend(peer_exposed_lan_cidrs.iter().cloned());
+    let linux_net_plan = if uses_userspace_wg() {
+        wgvpn::LinuxSessionNetPlan::default()
+    } else {
+        let active_local_ips = active_linux_local_ips();
+        wgvpn::plan_linux_session_setup(
+            &my_ip,
+            &peer.allowed_ips,
+            tunnel_existed,
+            &active_local_ips,
+        )
+    };
 
     let ops = LivePeerSetup {
         library: Path::new(&punch_lib),
@@ -543,6 +561,7 @@ pub async fn start_active_wgvpn(
         peer: &peer,
         private_key: &priv_key,
         local_ip: &my_ip,
+        linux_net_plan: linux_net_plan.clone(),
     };
     let setup_result = configure_peer(&ops, uses_userspace_wg(), tunnel_existed);
     let (handle, userspace_result) = finish_setup(setup_result.map_err(|err| {
@@ -562,10 +581,13 @@ pub async fn start_active_wgvpn(
         .map(|result| result.handle_id)
         .unwrap_or_default();
 
+    let session_id = next_wgvpn_session_id();
     let session = WgVpnSession {
+        session_id,
         target_device_id,
         tunnel_name: handle.tunnel_name.clone(),
         virtual_ip: my_ip.clone(),
+        installed_linux_routes: linux_net_plan.routes,
         peer_device_id,
         peer_pubkey: peer_pubkey.clone(),
         peer_virtual_ip: peer_ip.clone(),
@@ -582,11 +604,20 @@ pub async fn start_active_wgvpn(
         ..Default::default()
     };
     let audit_event = wgvpn_audit_event(TunnelAuditAction::Established, config.device_id, &session);
-    WGVPN_SESSIONS.lock().insert(target_device_id, session);
+    let displaced = WGVPN_SESSIONS.lock().insert(target_device_id, session);
+    if let Some(old_session) = displaced {
+        if let Err(err) = teardown_wgvpn_session(config, old_session, false).await {
+            warn!(
+                "[wgvpn] displaced active session teardown failed: peer_device_id={}, error={:#}",
+                target_device_id, err
+            );
+        }
+    }
     record_tunnel_audit(audit_event);
 
     Ok(WgVpnStartResult {
         success: true,
+        session_id,
         virtual_ip: my_ip,
         peer_virtual_ip: peer_ip,
         peer_health_port,
@@ -611,6 +642,25 @@ pub async fn start_passive_wgvpn(
     punch_token: String,
     lan_cidrs: Vec<String>,
 ) -> Result<WgVpnStartResult> {
+    start_passive_wgvpn_with_guard(config, source_device_id, punch_token, lan_cidrs, |commit| {
+        commit();
+        true
+    })
+    .await
+}
+
+/// 带提交点守卫的被动端启动：在写入 `WGVPN_SESSIONS` 前由调用方核对任务代次。
+/// 若守卫返回 `false`（代次已过期），则立即拆除本次自身创建的全部句柄而不触碰新一代会话。
+pub async fn start_passive_wgvpn_with_guard<F>(
+    config: &MachineConfig,
+    source_device_id: i64,
+    punch_token: String,
+    lan_cidrs: Vec<String>,
+    commit_guard: F,
+) -> Result<WgVpnStartResult>
+where
+    F: FnOnce(&mut dyn FnMut()) -> bool,
+{
     let _registration = crate::traversal::Registration(punch_token.clone());
     crate::service_access::ensure_ready()?;
     let requested_lan_cidrs = wgvpn_exchange::normalize_exposed_lan_cidrs(&lan_cidrs)?;
@@ -763,6 +813,17 @@ pub async fn start_passive_wgvpn(
     let tunnel_existed = !use_userspace_router && wgvpn::tunnel_exists(&wg_cli, WG_TUNNEL_NAME);
     let local_endpoint = format!("127.0.0.1:{}", udp_tunnel.local_forward_port);
     let peer = PeerConfig::active(&peer_pubkey, &local_endpoint, &peer_ip);
+    let linux_net_plan = if use_userspace_router {
+        wgvpn::LinuxSessionNetPlan::default()
+    } else {
+        let active_local_ips = active_linux_local_ips();
+        wgvpn::plan_linux_session_setup(
+            &my_ip,
+            &peer.allowed_ips,
+            tunnel_existed,
+            &active_local_ips,
+        )
+    };
 
     let ops = LivePeerSetup {
         library: Path::new(&punch_lib),
@@ -784,6 +845,7 @@ pub async fn start_passive_wgvpn(
         peer: &peer,
         private_key: &priv_key,
         local_ip: &my_ip,
+        linux_net_plan: linux_net_plan.clone(),
     };
     let setup_result = configure_peer(&ops, use_userspace_router, tunnel_existed);
     let (handle, userspace_result) = finish_setup(setup_result.map_err(|err| {
@@ -823,6 +885,20 @@ pub async fn start_passive_wgvpn(
             Ok(value) => value,
             Err(err) => {
                 if !handle.tunnel_name.is_empty() {
+                    if tunnel_existed {
+                        let remaining = active_linux_session_net_entries();
+                        let local_to_check = if linux_net_plan.add_local_address.is_some() {
+                            my_ip.as_str()
+                        } else {
+                            ""
+                        };
+                        let teardown = wgvpn::plan_linux_session_teardown(
+                            local_to_check,
+                            &linux_net_plan.routes,
+                            &remaining,
+                        );
+                        let _ = wgvpn::apply_linux_session_teardown(&handle.tunnel_name, &teardown);
+                    }
                     let _ = wgvpn::remove_peer(&wg_cli, &handle.tunnel_name, &peer_pubkey);
                 }
                 if !tunnel_existed && !handle.tunnel_name.is_empty() {
@@ -840,10 +916,13 @@ pub async fn start_passive_wgvpn(
         router = Some(started);
     }
 
+    let session_id = next_wgvpn_session_id();
     let session = WgVpnSession {
+        session_id,
         target_device_id: source_device_id,
         tunnel_name: handle.tunnel_name.clone(),
         virtual_ip: my_ip.clone(),
+        installed_linux_routes: linux_net_plan.routes,
         peer_device_id,
         peer_pubkey: peer_pubkey.clone(),
         peer_virtual_ip: peer_ip.clone(),
@@ -912,12 +991,37 @@ pub async fn start_passive_wgvpn(
         ..Default::default()
     };
     let audit_event = wgvpn_audit_event(TunnelAuditAction::Established, config.device_id, &session);
-    WGVPN_SESSIONS.lock().insert(source_device_id, session);
+    let mut pending_session = Some(session);
+    let mut displaced: Option<WgVpnSession> = None;
+    let mut insert_session = || {
+        if let Some(current) = pending_session.take() {
+            displaced = WGVPN_SESSIONS.lock().insert(source_device_id, current);
+        }
+    };
+    let committed = commit_guard(&mut insert_session);
     release_reserved_ip(reserved_peer_ip);
+    if !committed {
+        if let Some(uncommitted) = pending_session.take() {
+            let _ = teardown_wgvpn_session(config, uncommitted, false).await;
+        }
+        return Err(coded(
+            ErrorCode::TraversalExecutionCancelled,
+            "passive wgvpn job generation expired before commit",
+        ));
+    }
+    if let Some(old_session) = displaced {
+        if let Err(err) = teardown_wgvpn_session(config, old_session, false).await {
+            warn!(
+                "[wgvpn] displaced passive session teardown failed: peer_device_id={}, error={:#}",
+                source_device_id, err
+            );
+        }
+    }
     record_tunnel_audit(audit_event);
 
     Ok(WgVpnStartResult {
         success: true,
+        session_id,
         virtual_ip: my_ip,
         peer_virtual_ip: peer_ip,
         peer_health_port,
@@ -937,6 +1041,31 @@ pub async fn stop_wgvpn(config: &MachineConfig, target_device_id: i64) -> Result
     stop_wgvpn_internal(config, target_device_id, true).await
 }
 
+/// 仅当 `WGVPN_SESSIONS` 中当前会话匹配 `expected_session_id` 时精确拆除本次句柄，
+/// 避免旧代次或失败收尾误拆新一代会话。
+pub async fn stop_wgvpn_session(
+    config: &MachineConfig,
+    target_device_id: i64,
+    expected_session_id: u64,
+    notify_remote: bool,
+) -> Result<()> {
+    let removed = {
+        let mut sessions = WGVPN_SESSIONS.lock();
+        if sessions
+            .get(&target_device_id)
+            .is_some_and(|session| session.session_id == expected_session_id)
+        {
+            sessions.remove(&target_device_id)
+        } else {
+            None
+        }
+    };
+    let Some(session) = removed else {
+        return Ok(());
+    };
+    teardown_wgvpn_session(config, session, notify_remote).await
+}
+
 async fn stop_wgvpn_internal(
     config: &MachineConfig,
     target_device_id: i64,
@@ -945,7 +1074,14 @@ async fn stop_wgvpn_internal(
     let Some(session) = WGVPN_SESSIONS.lock().remove(&target_device_id) else {
         return Ok(());
     };
+    teardown_wgvpn_session(config, session, notify_remote).await
+}
 
+async fn teardown_wgvpn_session(
+    config: &MachineConfig,
+    session: WgVpnSession,
+    notify_remote: bool,
+) -> Result<()> {
     // 主动端断开时，经已建立的虚拟网卡通知被动端同步清理会话。
     // 被动端执行 stop 时 is_active=false，不会反向通知，避免停止消息循环。
     if notify_remote && session.is_active && !session.peer_virtual_ip.is_empty() {
@@ -975,12 +1111,21 @@ async fn stop_wgvpn_internal(
             cleanup_errors.push(format!("stop userspace WG peer: {e:#}"));
         }
     } else if !session.tunnel_name.is_empty() {
-        if let Err(e) = wgvpn::remove_peer(&wg_cli, &session.tunnel_name, &session.peer_pubkey) {
-            warn!(
-                "[wgvpn] remove peer failed (will continue cleanup): {:#}",
-                e
-            );
-            cleanup_errors.push(format!("remove WireGuard peer: {e:#}"));
+        // 若新一代会话仍在使用同一 tunnel + peer_pubkey，则保留该 kernel peer，避免旧代次误拆。
+        let pubkey_still_active = WGVPN_SESSIONS.lock().values().any(|other| {
+            !other.userspace_wg
+                && other.tunnel_name == session.tunnel_name
+                && other.peer_pubkey == session.peer_pubkey
+        });
+        if !pubkey_still_active {
+            if let Err(e) = wgvpn::remove_peer(&wg_cli, &session.tunnel_name, &session.peer_pubkey)
+            {
+                warn!(
+                    "[wgvpn] remove peer failed (will continue cleanup): {:#}",
+                    e
+                );
+                cleanup_errors.push(format!("remove WireGuard peer: {e:#}"));
+            }
         }
     }
 
@@ -993,6 +1138,20 @@ async fn stop_wgvpn_internal(
     if let Err(e) = gonc_ffi::stop_udp_tunnel(&session.gonc_handle_id) {
         warn!("[wgvpn] stop gonc tunnel failed: {:#}", e);
         cleanup_errors.push(format!("stop gonc UDP tunnel: {e:#}"));
+    }
+
+    // 2.5 Linux 路径按剩余活跃会话引用计数回收系统路由与本地虚拟地址。
+    if !session.userspace_wg && !session.tunnel_name.is_empty() {
+        let remaining_net = active_linux_session_net_entries();
+        let teardown_plan = wgvpn::plan_linux_session_teardown(
+            &session.virtual_ip,
+            &session.installed_linux_routes,
+            &remaining_net,
+        );
+        if let Err(e) = wgvpn::apply_linux_session_teardown(&session.tunnel_name, &teardown_plan) {
+            warn!("[wgvpn] linux route/address teardown failed: {:#}", e);
+            cleanup_errors.push(format!("linux route/address teardown: {e:#}"));
+        }
     }
 
     // 3. 判断是否还要保留 wg0 接口。系统接口的 peer 数与本 service
@@ -1109,12 +1268,52 @@ fn ensure_wgvpn_cleanup_complete(cleanup_errors: &[String]) -> Result<()> {
 
 // ============ 内部辅助 ============
 
+static NEXT_WGVPN_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 static WGVPN_SESSIONS: once_cell::sync::Lazy<Mutex<HashMap<i64, WgVpnSession>>> =
     once_cell::sync::Lazy::new(|| Mutex::new(HashMap::new()));
 static RESERVED_ACTIVE_IPS: once_cell::sync::Lazy<Mutex<HashSet<u32>>> =
     once_cell::sync::Lazy::new(|| Mutex::new(HashSet::new()));
 static IP_ALLOCATION_LOCK: once_cell::sync::Lazy<Mutex<()>> =
     once_cell::sync::Lazy::new(|| Mutex::new(()));
+
+pub(crate) fn next_wgvpn_session_id() -> u64 {
+    NEXT_WGVPN_SESSION_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+fn active_linux_local_ips() -> Vec<String> {
+    WGVPN_SESSIONS
+        .lock()
+        .values()
+        .filter(|session| !session.userspace_wg && !session.virtual_ip.is_empty())
+        .map(|session| session.virtual_ip.clone())
+        .collect()
+}
+
+pub(super) fn active_linux_session_net_entries() -> Vec<(String, Vec<wgvpn::LinuxRouteEntry>)> {
+    WGVPN_SESSIONS
+        .lock()
+        .values()
+        .filter(|session| !session.userspace_wg)
+        .map(|session| {
+            (
+                session.virtual_ip.clone(),
+                session.installed_linux_routes.clone(),
+            )
+        })
+        .collect()
+}
+
+#[cfg(test)]
+pub(crate) fn insert_test_session(session: WgVpnSession) {
+    WGVPN_SESSIONS
+        .lock()
+        .insert(session.target_device_id, session);
+}
+
+#[cfg(test)]
+pub(crate) fn remove_test_session(target_device_id: i64) {
+    WGVPN_SESSIONS.lock().remove(&target_device_id);
+}
 fn wgvpn_dir() -> PathBuf {
     install_data_dir().join("wgvpn")
 }

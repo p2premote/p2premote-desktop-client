@@ -492,20 +492,7 @@ pub(super) fn cleanup_wgvpn_session_async(
 ) {
     tokio::spawn(async move {
         let locale = current_locale(&shared);
-        let eligible = {
-            let mut state = shared.lock();
-            claim_wgvpn_cleanup_locked(&mut state, peer_device_id, guard)
-        };
-        if !eligible {
-            return;
-        }
-        stop_wgvpn_health_monitor(&shared, peer_device_id);
-        cancel_passive_health_grace(&shared, peer_device_id);
-        info!(
-            "[wgvpn-health] cleaning session: peer_device_id={}, reason={}",
-            peer_device_id, reason
-        );
-        let role = wgvpn_flow::snapshot_sessions()
+        let snapshot_role = wgvpn_flow::snapshot_sessions()
             .into_iter()
             .find(|session| session.peer_device_id == peer_device_id)
             .map(|session| {
@@ -514,8 +501,45 @@ pub(super) fn cleanup_wgvpn_session_async(
                 } else {
                     TunnelLifecycleRole::Passive
                 }
-            })
-            .unwrap_or(TunnelLifecycleRole::Active);
+            });
+        let (eligible, role, passive_connection_id, approval_cleared) = {
+            let mut state = shared.lock();
+            if !claim_wgvpn_cleanup_locked(&mut state, peer_device_id, guard) {
+                (false, TunnelLifecycleRole::Active, None, false)
+            } else {
+                let role = resolve_cleanup_role_locked(&state, peer_device_id, snapshot_role);
+                let passive_connection_id = if role == TunnelLifecycleRole::Passive {
+                    state
+                        .passive_p2p_attempts
+                        .get(&peer_device_id)
+                        .map(|attempt| attempt.connection_id.clone())
+                } else {
+                    None
+                };
+                let approval_cleared = if role == TunnelLifecycleRole::Passive {
+                    clear_passive_attempt_for_peer_locked(
+                        &mut state,
+                        peer_device_id,
+                        passive_connection_id.as_deref(),
+                    )
+                } else {
+                    false
+                };
+                (true, role, passive_connection_id, approval_cleared)
+            }
+        };
+        if !eligible {
+            return;
+        }
+        if approval_cleared {
+            refresh_pending_inbound_approvals(&shared);
+        }
+        stop_wgvpn_health_monitor(&shared, peer_device_id);
+        cancel_passive_health_grace(&shared, peer_device_id);
+        info!(
+            "[wgvpn-health] cleaning session: peer_device_id={}, reason={}",
+            peer_device_id, reason
+        );
         match load_machine_config() {
             Ok(config) => {
                 let cleanup_error = wgvpn_flow::stop_wgvpn(&config, peer_device_id).await.err();
@@ -525,67 +549,20 @@ pub(super) fn cleanup_wgvpn_session_async(
                         peer_device_id, err
                     );
                 }
-                {
+                let approval_cleared_after = {
                     let mut state = shared.lock();
-                    if role == TunnelLifecycleRole::Active {
-                        // A completed job is only valid while its data-plane
-                        // session exists. Do not leave Succeeded behind for a
-                        // restarted GUI to interpret as a fresh connection.
-                        state
-                            .status
-                            .active_tunnel_jobs
-                            .retain(|job| job.peer_device_id != peer_device_id);
-                    }
-                    upsert_tunnel_lifecycle(
-                        &mut state.status,
-                        TunnelLifecycleStatus {
-                            peer_device_id,
-                            source_user_id: 0,
-                            source_username: String::new(),
-                            source_email: String::new(),
-                            peer_device_name: String::new(),
-                            peer_device_alias: String::new(),
-                            peer_public_ip: String::new(),
-                            role,
-                            state: TunnelLifecycleState::NotEstablished,
-                            attempt: 0,
-                            max_attempts: ACTIVE_TUNNEL_JOB_MAX_ATTEMPTS,
-                            stage: None,
-                            virtual_ip: None,
-                            peer_virtual_ip: None,
-                            last_result: if cleanup_error.is_some() {
-                                TunnelLastResult::AttemptFailed
-                            } else if reason == "health_grace_expired" {
-                                TunnelLastResult::HealthGraceExpired
-                            } else {
-                                TunnelLastResult::PeerDisconnected
-                            },
-                            error_code: Some(if cleanup_error.is_some() {
-                                "cleanup_failed".to_string()
-                            } else {
-                                reason.to_string()
-                            }),
-                            message: Some(if let Some(err) = cleanup_error.as_ref() {
-                                err.to_string()
-                            } else if reason == "health_grace_expired" {
-                                localized_message(
-                                    locale.as_deref(),
-                                    "tunnel.lifecycle.health_grace_expired",
-                                    &[],
-                                )
-                            } else {
-                                localized_message(
-                                    locale.as_deref(),
-                                    "tunnel.lifecycle.disconnected",
-                                    &[],
-                                )
-                            }),
-                            health_failures: 0,
-                            health_grace_deadline: None,
-                            connected_at: None,
-                            updated_at: now_ts(),
-                        },
-                    );
+                    finish_wgvpn_cleanup_locked(
+                        &mut state,
+                        peer_device_id,
+                        role,
+                        passive_connection_id.as_deref(),
+                        reason,
+                        cleanup_error.as_ref().map(|err| err.to_string()).as_deref(),
+                        locale.as_deref(),
+                    )
+                };
+                if approval_cleared_after {
+                    refresh_pending_inbound_approvals(&shared);
                 }
                 refresh_wgvpn_sessions(&shared);
             }
@@ -595,6 +572,135 @@ pub(super) fn cleanup_wgvpn_session_async(
             ),
         }
     });
+}
+
+fn resolve_cleanup_role_locked(
+    state: &SharedRuntimeState,
+    peer_device_id: i64,
+    snapshot_role: Option<TunnelLifecycleRole>,
+) -> TunnelLifecycleRole {
+    if let Some(role) = snapshot_role {
+        return role;
+    }
+    if let Some(session) = state
+        .status
+        .wgvpn_sessions
+        .iter()
+        .find(|session| session.peer_device_id == peer_device_id)
+    {
+        return if session.is_active {
+            TunnelLifecycleRole::Active
+        } else {
+            TunnelLifecycleRole::Passive
+        };
+    }
+    if state.passive_p2p_attempts.contains_key(&peer_device_id)
+        || state.status.tunnel_lifecycles.iter().any(|lifecycle| {
+            lifecycle.peer_device_id == peer_device_id
+                && lifecycle.role == TunnelLifecycleRole::Passive
+                && lifecycle.state != TunnelLifecycleState::NotEstablished
+        })
+    {
+        return TunnelLifecycleRole::Passive;
+    }
+    TunnelLifecycleRole::Active
+}
+
+/// 按 `peer_device_id` 及可选 `connection_id` 清理被动会话在 `passive_p2p_attempts`
+/// 与 `pending_inbound_approval` 中的残留记录，避免新连接已被替换时误删新记录。
+pub(super) fn clear_passive_attempt_for_peer_locked(
+    state: &mut SharedRuntimeState,
+    peer_device_id: i64,
+    expected_connection_id: Option<&str>,
+) -> bool {
+    let should_remove_attempt = match (
+        state.passive_p2p_attempts.get(&peer_device_id),
+        expected_connection_id,
+    ) {
+        (Some(current), Some(expected)) => current.connection_id == expected,
+        (Some(_), None) => true,
+        (None, _) => false,
+    };
+    if should_remove_attempt {
+        state.passive_p2p_attempts.remove(&peer_device_id);
+    }
+    let should_clear_approval = state.pending_inbound_approval.as_ref().is_some_and(|pending| {
+        pending.source_device_id == peer_device_id
+            && expected_connection_id.map_or(true, |expected| pending.connection_id == expected)
+    });
+    if should_clear_approval {
+        state.pending_inbound_approval = None;
+    }
+    should_clear_approval
+}
+
+/// 异步清理完成后的状态收尾：主动端清理 `active_tunnel_jobs`，被动端按连接标识清理
+/// `passive_p2p_attempts`，并将对应生命周期推进为 `NotEstablished`。
+pub(super) fn finish_wgvpn_cleanup_locked(
+    state: &mut SharedRuntimeState,
+    peer_device_id: i64,
+    role: TunnelLifecycleRole,
+    expected_connection_id: Option<&str>,
+    reason: &'static str,
+    cleanup_error: Option<&str>,
+    locale: Option<&str>,
+) -> bool {
+    let mut approval_cleared = false;
+    if role == TunnelLifecycleRole::Active {
+        // A completed job is only valid while its data-plane
+        // session exists. Do not leave Succeeded behind for a
+        // restarted GUI to interpret as a fresh connection.
+        state
+            .status
+            .active_tunnel_jobs
+            .retain(|job| job.peer_device_id != peer_device_id);
+    } else {
+        approval_cleared =
+            clear_passive_attempt_for_peer_locked(state, peer_device_id, expected_connection_id);
+    }
+    upsert_tunnel_lifecycle(
+        &mut state.status,
+        TunnelLifecycleStatus {
+            peer_device_id,
+            source_user_id: 0,
+            source_username: String::new(),
+            source_email: String::new(),
+            peer_device_name: String::new(),
+            peer_device_alias: String::new(),
+            peer_public_ip: String::new(),
+            role,
+            state: TunnelLifecycleState::NotEstablished,
+            attempt: 0,
+            max_attempts: ACTIVE_TUNNEL_JOB_MAX_ATTEMPTS,
+            stage: None,
+            virtual_ip: None,
+            peer_virtual_ip: None,
+            last_result: if cleanup_error.is_some() {
+                TunnelLastResult::AttemptFailed
+            } else if reason == "health_grace_expired" {
+                TunnelLastResult::HealthGraceExpired
+            } else {
+                TunnelLastResult::PeerDisconnected
+            },
+            error_code: Some(if cleanup_error.is_some() {
+                "cleanup_failed".to_string()
+            } else {
+                reason.to_string()
+            }),
+            message: Some(if let Some(err) = cleanup_error {
+                err.to_string()
+            } else if reason == "health_grace_expired" {
+                localized_message(locale, "tunnel.lifecycle.health_grace_expired", &[])
+            } else {
+                localized_message(locale, "tunnel.lifecycle.disconnected", &[])
+            }),
+            health_failures: 0,
+            health_grace_deadline: None,
+            connected_at: None,
+            updated_at: now_ts(),
+        },
+    );
+    approval_cleared
 }
 
 pub(super) fn claim_wgvpn_cleanup_locked(

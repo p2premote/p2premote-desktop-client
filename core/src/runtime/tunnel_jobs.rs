@@ -171,6 +171,8 @@ pub(super) fn spawn_wgvpn_job_task(
             let attempt_config = config.clone();
             let attempt_token = token.clone();
             let attempt_lan_cidrs = lan_cidrs.clone();
+            let shared_for_commit = shared.clone();
+            let cancel_for_commit = cancel_rx.clone();
             let runtime_handle = tokio::runtime::Handle::current();
             let mut attempt_handle = tokio::task::spawn_blocking(move || {
                 if is_active {
@@ -181,11 +183,21 @@ pub(super) fn spawn_wgvpn_job_task(
                         attempt_lan_cidrs,
                     ))
                 } else {
-                    runtime_handle.block_on(wgvpn_flow::start_passive_wgvpn(
+                    runtime_handle.block_on(wgvpn_flow::start_passive_wgvpn_with_guard(
                         &attempt_config,
                         peer_device_id,
                         attempt_token,
                         attempt_lan_cidrs,
+                        move |commit| {
+                            let state = shared_for_commit.lock();
+                            if *cancel_for_commit.borrow()
+                                || !is_current_wgvpn_job_locked(&state, peer_device_id, generation)
+                            {
+                                return false;
+                            }
+                            commit();
+                            true
+                        },
                     ))
                 }
             });
@@ -195,7 +207,7 @@ pub(super) fn spawn_wgvpn_job_task(
             // attempt_handle 完成，再清理。这样彻底消除"attempt 在 stop 之后才 insert
             // session 导致幽灵会话"的竞态（N-H2）。spawn_blocking 不可取消，但 await
             // 它能保证 attempt 的所有副作用（含 insert session + persist）都已落地，
-            // 随后的 stop_wgvpn 会把它们一并清理。
+            // 随后的 stop_wgvpn_session 会按本次 session_id 精确清理。
             let mut timed_out = false;
             let mut cancelled = false;
             let mut attempt_result = tokio::select! {
@@ -215,14 +227,38 @@ pub(super) fn spawn_wgvpn_job_task(
                 }
             };
 
-            // 超时或取消：先等 detached attempt 完全结束，再清理它可能已建的资源。
+            // 超时或取消：先等 detached attempt 完全结束，再按本次句柄精确撤回自身资源。
             if timed_out || cancelled {
                 crate::traversal::cancel_token(&token);
-                let _ = attempt_handle.await;
+                let drained = attempt_handle.await;
+                let started_session_id = match &drained {
+                    Ok(Ok(result)) if result.success => Some(result.session_id),
+                    _ => None,
+                };
                 if !is_current_wgvpn_job(&shared, peer_device_id, generation) {
+                    // 旧代次被换代后绝不覆盖新一代，但必须拆除本次自身已登记的句柄。
+                    if let Some(session_id) = started_session_id {
+                        let _ = wgvpn_flow::stop_wgvpn_session(
+                            &config,
+                            peer_device_id,
+                            session_id,
+                            false,
+                        )
+                        .await;
+                    }
                     return;
                 }
-                let _ = wgvpn_flow::stop_wgvpn(&config, peer_device_id).await;
+                if let Some(session_id) = started_session_id {
+                    let _ = wgvpn_flow::stop_wgvpn_session(
+                        &config,
+                        peer_device_id,
+                        session_id,
+                        false,
+                    )
+                    .await;
+                } else {
+                    let _ = wgvpn_flow::stop_wgvpn(&config, peer_device_id).await;
+                }
                 if cancelled {
                     publish_wgvpn_job_cancelled(&shared, peer_device_id, is_active, generation);
                     return;
@@ -243,6 +279,7 @@ pub(super) fn spawn_wgvpn_job_task(
 
             match attempt_result {
                 Some(Ok(result)) if result.success => {
+                    let session_id = result.session_id;
                     if !is_active && approval_required {
                         if let Err(err) = await_passive_inbound_approval(
                             &shared,
@@ -255,10 +292,19 @@ pub(super) fn spawn_wgvpn_job_task(
                         )
                         .await
                         {
+                            // 若审批失败时本任务已过代或缺少审批请求，按本次 session_id 精确撤回自身句柄（不影响新一代）。
+                            if !is_current_wgvpn_job(&shared, peer_device_id, generation)
+                                || code_of(&err) == ErrorCode::ConnectionApprovalRequestMissing
+                            {
+                                let _ = wgvpn_flow::stop_wgvpn_session(
+                                    &config,
+                                    peer_device_id,
+                                    session_id,
+                                    false,
+                                )
+                                .await;
+                            }
                             if let Some(attempt_id) = approval_attempt_id.as_deref() {
-                                if code_of(&err) == ErrorCode::ConnectionApprovalRequestMissing {
-                                    let _ = wgvpn_flow::stop_wgvpn(&config, peer_device_id).await;
-                                }
                                 let mut state = shared.lock();
                                 if state
                                     .pending_inbound_approval
@@ -285,44 +331,41 @@ pub(super) fn spawn_wgvpn_job_task(
                             return;
                         }
                     }
-                    let peer_virtual_ip = result.peer_virtual_ip.clone();
-                    shared
-                        .lock()
-                        .wgvpn_health_runtime
-                        .insert(peer_device_id, WgvpnHealthRuntime::default());
-                    // 成功：更新 job 状态为 Succeeded，刷新 sessions 快照
-                    update_wgvpn_job_status(
+                    let is_cancelled = *cancel_rx.borrow();
+                    let config_for_teardown = config.clone();
+                    let shared_for_monitor = shared.clone();
+                    let shared_for_watchdog = shared.clone();
+                    let _ = commit_wgvpn_success_with(
                         &shared,
-                        TunnelJobStatus {
-                            error_code: String::new(),
-                            peer_device_uuid: String::new(),
-                            result: None,
-                            tcp_retry_recommended: false,
-                            symmetric_nat_help_recommended: false,
-                            network_help_available: false,
-                            port_collision: false,
-                            peer_device_id,
-                            is_active,
-                            state: TunnelJobState::Succeeded,
-                            attempt,
-                            max_attempts,
-                            message: result.message,
-                            updated_at: now_ts(),
+                        peer_device_id,
+                        is_active,
+                        generation,
+                        attempt,
+                        max_attempts,
+                        is_cancelled,
+                        result,
+                        |own_session_id| async move {
+                            let _ = wgvpn_flow::stop_wgvpn_session(
+                                &config_for_teardown,
+                                peer_device_id,
+                                own_session_id,
+                                false,
+                            )
+                            .await;
                         },
-                        Some(generation),
-                    );
-                    refresh_wgvpn_sessions(&shared);
-                    if is_active && !peer_virtual_ip.is_empty() {
-                        spawn_wgvpn_health_monitor(
-                            shared.clone(),
-                            peer_device_id,
-                            peer_virtual_ip,
-                            result.peer_health_port,
-                        );
-                    } else if !is_active {
-                        spawn_passive_health_watchdog(shared.clone(), peer_device_id);
-                    }
-                    remove_wgvpn_job_if_current(&shared, peer_device_id, generation);
+                        |peer_virtual_ip, peer_health_port| {
+                            spawn_wgvpn_health_monitor(
+                                shared_for_monitor,
+                                peer_device_id,
+                                peer_virtual_ip,
+                                peer_health_port,
+                            );
+                        },
+                        || {
+                            spawn_passive_health_watchdog(shared_for_watchdog, peer_device_id);
+                        },
+                    )
+                    .await;
                     return;
                 }
                 Some(Err(err)) => {
@@ -952,10 +995,84 @@ pub(super) async fn cancel_all_wgvpn_jobs(shared: &Arc<Mutex<SharedRuntimeState>
     {
         let mut state = shared.lock();
         state.status.wgvpn_jobs.clear();
+        state.status.active_tunnel_jobs.clear();
+        state.status.tunnel_lifecycles.clear();
+        state.passive_p2p_attempts.clear();
         state.pending_inbound_approval = None;
     }
     refresh_pending_inbound_approvals(shared);
     refresh_wgvpn_sessions(shared);
+}
+
+/// 在提交 wgvpn 成功结果、写入健康运行态与启动监控/watchdog 前校验当前代次。
+/// 若已过代或已取消，仅撤回本次自身创建的句柄，绝不写 `wgvpn_health_runtime` 或启动 watchdog。
+async fn commit_wgvpn_success_with<F, Fut, M, W>(
+    shared: &Arc<Mutex<SharedRuntimeState>>,
+    peer_device_id: i64,
+    is_active: bool,
+    generation: u64,
+    attempt: u8,
+    max_attempts: u8,
+    cancelled: bool,
+    result: wgvpn_flow::WgVpnStartResult,
+    teardown_own: F,
+    start_active_monitor: M,
+    start_passive_watchdog: W,
+) -> bool
+where
+    F: FnOnce(u64) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+    M: FnOnce(String, u16),
+    W: FnOnce(),
+{
+    if cancelled || !is_current_wgvpn_job(shared, peer_device_id, generation) {
+        teardown_own(result.session_id).await;
+        if cancelled {
+            publish_wgvpn_job_cancelled(shared, peer_device_id, is_active, generation);
+        }
+        return false;
+    }
+
+    let peer_virtual_ip = result.peer_virtual_ip.clone();
+    let peer_health_port = result.peer_health_port;
+    let updated = update_wgvpn_job_status(
+        shared,
+        TunnelJobStatus {
+            error_code: String::new(),
+            peer_device_uuid: String::new(),
+            result: None,
+            tcp_retry_recommended: false,
+            symmetric_nat_help_recommended: false,
+            network_help_available: false,
+            port_collision: false,
+            peer_device_id,
+            is_active,
+            state: TunnelJobState::Succeeded,
+            attempt,
+            max_attempts,
+            message: result.message,
+            updated_at: now_ts(),
+        },
+        Some(generation),
+    );
+    if !updated {
+        teardown_own(result.session_id).await;
+        return false;
+    }
+    refresh_wgvpn_sessions(shared);
+    // 仅在仍属当前代次时挂载健康监控/看门狗并释放代次槽，防止换代并发挂入旧 watchdog。
+    if is_current_wgvpn_job(shared, peer_device_id, generation) {
+        if is_active && !peer_virtual_ip.is_empty() {
+            start_active_monitor(peer_virtual_ip, peer_health_port);
+        } else if !is_active {
+            start_passive_watchdog();
+        }
+        remove_wgvpn_job_if_current(shared, peer_device_id, generation);
+        true
+    } else {
+        teardown_own(result.session_id).await;
+        false
+    }
 }
 
 pub(super) fn publish_wgvpn_job_cancelled(
@@ -990,16 +1107,23 @@ pub(super) fn publish_wgvpn_job_cancelled(
     remove_wgvpn_job_if_current(shared, peer_device_id, generation);
 }
 
+pub(super) fn is_current_wgvpn_job_locked(
+    state: &SharedRuntimeState,
+    peer_device_id: i64,
+    generation: u64,
+) -> bool {
+    state
+        .wgvpn_job_cancels
+        .get(&peer_device_id)
+        .is_some_and(|control| control.generation == generation)
+}
+
 pub(super) fn is_current_wgvpn_job(
     shared: &Arc<Mutex<SharedRuntimeState>>,
     peer_device_id: i64,
     generation: u64,
 ) -> bool {
-    shared
-        .lock()
-        .wgvpn_job_cancels
-        .get(&peer_device_id)
-        .is_some_and(|control| control.generation == generation)
+    is_current_wgvpn_job_locked(&shared.lock(), peer_device_id, generation)
 }
 
 pub(super) fn remove_wgvpn_job_if_current(
@@ -1025,13 +1149,14 @@ pub(super) fn update_wgvpn_job_status(
     let mut state = shared.lock();
     let mut passive_popup = None;
     if let Some(generation) = generation {
-        let is_current = state
-            .wgvpn_job_cancels
-            .get(&status.peer_device_id)
-            .is_some_and(|control| control.generation == generation);
-        if !is_current {
+        if !is_current_wgvpn_job_locked(&state, status.peer_device_id, generation) {
             return false;
         }
+    }
+    if status.state == TunnelJobState::Succeeded {
+        state
+            .wgvpn_health_runtime
+            .insert(status.peer_device_id, WgvpnHealthRuntime::default());
     }
     localize_tunnel_job_feedback(
         state.status.locale.as_deref(),

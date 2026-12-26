@@ -79,8 +79,17 @@ impl PeerSetupOps for Ops {
             conf_path: "unit.conf".into(),
         })
     }
+    fn stop_kernel(&self, _handle: &wgvpn::TunnelHandle) {
+        self.call("stop_kernel").unwrap();
+    }
     fn add_peer(&self) -> Result<()> {
         self.call("add")
+    }
+    fn configure_network(&self, _tunnel_name: &str) -> Result<()> {
+        self.call("configure_network")
+    }
+    fn rollback_network(&self, _tunnel_name: &str) {
+        self.call("rollback_network").unwrap();
     }
     fn wait_kernel(&self) -> Result<()> {
         self.call("wait_kernel")
@@ -108,12 +117,36 @@ fn each_setup_failure_rolls_back_only_acquired_resources_and_preserves_code() {
             "start_kernel",
             vec!["port", "write", "start_kernel"],
         ),
+        (
+            false,
+            false,
+            "configure_network",
+            vec![
+                "port",
+                "write",
+                "start_kernel",
+                "configure_network",
+                "stop_kernel",
+            ],
+        ),
         (false, true, "add", vec!["add"]),
         (
             false,
             true,
+            "configure_network",
+            vec!["add", "configure_network", "remove"],
+        ),
+        (
+            false,
+            true,
             "wait_kernel",
-            vec!["add", "wait_kernel", "remove"],
+            vec![
+                "add",
+                "configure_network",
+                "wait_kernel",
+                "rollback_network",
+                "remove",
+            ],
         ),
     ] {
         for passive in [false, true] {
@@ -162,8 +195,16 @@ fn successful_setup_transfers_ownership_without_cleanup_for_all_platform_paths()
     for (userspace, existed, expected) in [
         (true, false, vec!["start_userspace", "wait_userspace"]),
         (true, true, vec!["start_userspace", "wait_userspace"]),
-        (false, false, vec!["port", "write", "start_kernel"]),
-        (false, true, vec!["add", "wait_kernel"]),
+        (
+            false,
+            false,
+            vec!["port", "write", "start_kernel", "configure_network"],
+        ),
+        (
+            false,
+            true,
+            vec!["add", "configure_network", "wait_kernel"],
+        ),
     ] {
         let ops = Ops {
             fail: "",

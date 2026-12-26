@@ -9,8 +9,8 @@ const SUSPEND_GAP_SECS: i64 = 60;
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct AutoKeepRetryRuntime {
-    failures: u32,
-    next_retry_at: i64,
+    pub(super) failures: u32,
+    pub(super) next_retry_at: i64,
     waiting: AutoKeepWaiting,
     last_trigger_at: Option<i64>,
 }
@@ -52,7 +52,7 @@ fn rebuild_auto_keep_statuses(state: &mut SharedRuntimeState) {
         .collect();
 }
 
-fn apply_local_settings(state: &mut SharedRuntimeState, config: &MachineConfig) {
+pub(super) fn apply_local_settings(state: &mut SharedRuntimeState, config: &MachineConfig) {
     state.auto_keep_settings = config
         .auto_keep_settings
         .iter()
@@ -204,7 +204,7 @@ pub(super) async fn refresh_auto_keep_statuses(
     Ok(state.status.auto_keep_statuses.clone())
 }
 
-fn save_local_setting(
+pub(super) fn save_local_setting(
     config: &mut MachineConfig,
     target_device_id: i64,
     enabled: bool,
@@ -252,7 +252,7 @@ pub(super) fn has_passive_tunnel(state: &SharedRuntimeState, target_device_id: i
         })
 }
 
-fn may_enable_auto_keep(state: &SharedRuntimeState, target_device_id: i64) -> bool {
+pub(super) fn may_enable_auto_keep(state: &SharedRuntimeState, target_device_id: i64) -> bool {
     if has_passive_tunnel(state, target_device_id) {
         return false;
     }
@@ -364,7 +364,7 @@ pub(super) fn clear_auto_keep_runtime_state(state: &mut SharedRuntimeState) {
     state.status.auto_keep_statuses.clear();
 }
 
-fn select_next_auto_keep_target(state: &mut SharedRuntimeState, now: i64) -> Option<i64> {
+pub(super) fn select_next_auto_keep_target(state: &mut SharedRuntimeState, now: i64) -> Option<i64> {
     if !state.status.logged_in || !state.status.ws_connected {
         return None;
     }

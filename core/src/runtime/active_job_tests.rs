@@ -367,3 +367,213 @@ fn old_job_slot_cannot_remove_a_replacement_slot() {
     });
     assert!(!shared.lock().active_tunnel_job_cancels.contains_key(&42));
 }
+
+#[tokio::test(start_paused = true)]
+async fn active_approval_failure_cleans_up_session_for_early_and_awaited_paths() {
+    // 覆盖早到拒绝、早到超时、等待拒绝、等待超时与信令关闭五种路径，
+    // 均需先按本次 session_id 拆除 WGVPN_SESSIONS 再返回原始错误。
+    for (idx, (case, expected)) in [
+        ("early_denied", ErrorCode::ConnectionApprovalDenied),
+        ("early_timeout", ErrorCode::ConnectionApprovalTimeout),
+        ("await_denied", ErrorCode::ConnectionApprovalDenied),
+        ("await_timeout", ErrorCode::ConnectionApprovalTimeout),
+        ("await_closed", ErrorCode::SignalReceiveClosed),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let peer_id = 910_100 + idx as i64;
+        let session_id = wgvpn_flow::next_wgvpn_session_id();
+        wgvpn_flow::insert_test_session(wgvpn_flow::WgVpnSession {
+            session_id,
+            target_device_id: peer_id,
+            peer_device_id: peer_id,
+            is_active: true,
+            userspace_wg: true,
+            ..Default::default()
+        });
+        assert!(wgvpn_flow::snapshot_sessions()
+            .iter()
+            .any(|s| s.target_device_id == peer_id && s.session_id == session_id));
+
+        let (event_tx, mut event_rx) = mpsc::unbounded_channel();
+        let (_cancel_tx, mut cancel_rx) = watch::channel(false);
+        let early = match case {
+            "early_denied" => Some(Err(coded(
+                ErrorCode::ConnectionApprovalDenied,
+                "connection.approval.denied",
+            ))),
+            "early_timeout" => Some(Err(coded(
+                ErrorCode::ConnectionApprovalTimeout,
+                "connection.approval.timeout",
+            ))),
+            "await_denied" => {
+                event_tx.send(P2PAttemptEvent::ApprovalDenied).unwrap();
+                None
+            }
+            "await_closed" => {
+                drop(event_tx);
+                None
+            }
+            _ => None, // await_timeout: 保持通道打开但不发结果，由 65s 定时触发超时
+        };
+
+        let cleanup_calls = Arc::new(Mutex::new(0usize));
+        let cleanup_calls_for_closure = cleanup_calls.clone();
+        let config = MachineConfig::default();
+        let err = complete_active_approval_with_cleanup(
+            early,
+            &mut event_rx,
+            true,
+            &mut cancel_rx,
+            || {
+                let cleanup_calls = cleanup_calls_for_closure.clone();
+                let config = config.clone();
+                async move {
+                    *cleanup_calls.lock() += 1;
+                    let _ = wgvpn_flow::stop_wgvpn_session(&config, peer_id, session_id, false).await;
+                }
+            },
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(code_of(&err), expected, "case={case}");
+        assert_eq!(*cleanup_calls.lock(), 1, "case={case}");
+        assert!(
+            !wgvpn_flow::snapshot_sessions()
+                .iter()
+                .any(|s| s.target_device_id == peer_id),
+            "WGVPN_SESSIONS should not retain orphaned session for case={case}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn cancel_wakes_ready_and_approval_waiters_immediately() {
+    // Ready 等待（30s 超时）在触发本地取消后必须毫秒级返回，不能卡死 30s。
+    let (_ready_tx, mut ready_rx) = mpsc::unbounded_channel::<P2PAttemptEvent>();
+    let (cancel_tx, mut cancel_rx) = watch::channel(false);
+    let started_ready = std::time::Instant::now();
+    let ready_task = tokio::spawn(async move {
+        wait_for_ready_event(&mut ready_rx, &mut cancel_rx).await
+    });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    cancel_tx.send(true).unwrap();
+    let ready_err = ready_task.await.unwrap().unwrap_err();
+    assert_eq!(code_of(&ready_err), ErrorCode::ConnectionExecutionUserCancelled);
+    assert!(
+        started_ready.elapsed() < Duration::from_secs(2),
+        "ready wait took too long after cancel: {:?}",
+        started_ready.elapsed()
+    );
+
+    // 审批等待（65s 超时）在触发本地取消后必须毫秒级返回，并执行会话清理。
+    let (_approval_tx, mut approval_rx) = mpsc::unbounded_channel::<P2PAttemptEvent>();
+    let (cancel_tx2, mut cancel_rx2) = watch::channel(false);
+    let cleaned = Arc::new(Mutex::new(false));
+    let cleaned_flag = cleaned.clone();
+    let started_approval = std::time::Instant::now();
+    let approval_task = tokio::spawn(async move {
+        complete_active_approval_with_cleanup(
+            None,
+            &mut approval_rx,
+            true,
+            &mut cancel_rx2,
+            || {
+                let cleaned = cleaned_flag.clone();
+                async move {
+                    *cleaned.lock() = true;
+                }
+            },
+        )
+        .await
+    });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    cancel_tx2.send(true).unwrap();
+    let approval_err = approval_task.await.unwrap().unwrap_err();
+    assert_eq!(
+        code_of(&approval_err),
+        ErrorCode::ConnectionExecutionUserCancelled
+    );
+    assert!(*cleaned.lock());
+    assert!(
+        started_approval.elapsed() < Duration::from_secs(2),
+        "approval wait took too long after cancel: {:?}",
+        started_approval.elapsed()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn auto_keep_job_attempts_once_frees_slot_and_rotates_to_second_target() {
+    let shared = state();
+    let mut cfg = MachineConfig {
+        server_url: "https://example.test".into(),
+        user_email: Some("a@example.test".into()),
+        device_uuid: Some("source".into()),
+        ..Default::default()
+    };
+    save_local_setting(&mut cfg, 920_001, true).unwrap();
+    save_local_setting(&mut cfg, 920_002, true).unwrap();
+    let (cancel_tx, cancel_rx) = watch::channel(false);
+    {
+        let mut s = shared.lock();
+        s.status.logged_in = true;
+        s.status.ws_connected = true;
+        apply_local_settings(&mut s, &cfg);
+        s.active_tunnel_job_cancels
+            .insert(920_001, cancel_tx.clone());
+        note_auto_keep_job_started(&mut s, 920_001, now_ts());
+    }
+
+    // 仅给 1 次可重试失败；如果自动保持误走 30 次循环会触发 panic("unexpected extra attempt")。
+    let backend = script(vec![Outcome::Error(ErrorCode::TraversalPunchTimeout)]);
+    let write_guard = ActiveJobWriteGuard {
+        auth_session_generation: Some(0),
+        owner: Some(cancel_tx.clone()),
+    };
+    {
+        let _slot = ActiveTunnelJobSlot {
+            shared: shared.clone(),
+            peer_device_id: 920_001,
+            owner: Some(cancel_tx),
+        };
+        run_active_job_with_guard(
+            shared.clone(),
+            cancel_rx,
+            920_001,
+            "peer-1".into(),
+            cfg.clone(),
+            backend.clone(),
+            ActiveTunnelJobOrigin::AutoKeep.max_attempts(),
+            write_guard,
+        )
+        .await;
+    }
+
+    assert_eq!(
+        backend
+            .calls
+            .lock()
+            .iter()
+            .filter(|call| call.starts_with("attempt:"))
+            .count(),
+        1
+    );
+    let mut s = shared.lock();
+    assert!(s.active_tunnel_job_cancels.is_empty());
+    let job = s
+        .status
+        .active_tunnel_jobs
+        .iter()
+        .find(|item| item.peer_device_id == 920_001)
+        .unwrap();
+    assert_eq!(job.state, TunnelJobState::Failed);
+    assert_eq!(job.attempt, 1);
+    assert_eq!(job.max_attempts, 1);
+    assert_eq!(s.auto_keep_retries[&920_001].failures, 1);
+    assert!(s.auto_keep_retries[&920_001].next_retry_at > now_ts());
+
+    // 全局槽已释放且目标 1 进入退避，下一轮调度应立即轮转到第二个目标 920_002。
+    assert_eq!(select_next_auto_keep_target(&mut s, now_ts()), Some(920_002));
+}

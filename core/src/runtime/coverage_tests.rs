@@ -469,3 +469,155 @@ async fn pure_ipc_commands_and_response_builders_preserve_typed_errors() {
         matches!(response_from_result::<()>(Err(error),|_|panic!("failure must not run success mapper")),Data::CommandResponse {ok:false,error:Some(error),..} if error.code=="signal.send.timeout")
     );
 }
+
+#[tokio::test]
+async fn logout_and_revocation_clear_active_jobs_lifecycles_and_reject_stale_writeback() {
+    let shared = shared();
+    let peer_id = 930_042;
+    let mut cfg = crate::config::MachineConfig {
+        server_url: "https://example.test".into(),
+        user_email: Some("user@example.test".into()),
+        device_uuid: Some("local-uuid".into()),
+        ..Default::default()
+    };
+    save_local_setting(&mut cfg, peer_id, true).unwrap();
+
+    let (old_tx, _old_rx) = watch::channel(false);
+    let old_auth_gen;
+    {
+        let mut state = shared.lock();
+        old_auth_gen = state.auth_session_generation;
+        state.status.logged_in = true;
+        state.status.ws_connected = true;
+        state.login_session_enabled = true;
+        state.ws_client = Some(ServiceWsClient::new());
+        state.active_tunnel_job_cancels.insert(peer_id, old_tx.clone());
+        apply_local_settings(&mut state, &cfg);
+        let mut succeeded = job(peer_id, true, "succeeded");
+        succeeded.result = Some(
+            serde_json::from_value(serde_json::json!({
+                "success": true,
+                "rdp_address": "100.99.71.1:3389",
+                "message": "connected"
+            }))
+            .unwrap(),
+        );
+        state.status.active_tunnel_jobs.push(succeeded);
+        state
+            .status
+            .tunnel_lifecycles
+            .push(lifecycle(peer_id, "active", "connected"));
+    }
+
+    // 登出前：手动连接会被判已连接，自动保持也会跳过已连接目标。
+    assert!(matches!(
+        start_active_tunnel_job(&shared, peer_id, "peer-uuid".into(), None, None, vec![]),
+        Some(Data::CommandResponse { ok: false, message, .. })
+            if message == "active tunnel already connected"
+    ));
+
+    // 执行登出 / 会话吊销的内存态清理流程。
+    cancel_all_active_tunnel_jobs(&shared);
+    {
+        let mut state = shared.lock();
+        state.bump_auth_session_generation();
+        reset_session_memory_state_locked(&mut state, true);
+    }
+    {
+        let state = shared.lock();
+        assert!(state.status.active_tunnel_jobs.is_empty());
+        assert!(state.status.tunnel_lifecycles.is_empty());
+        assert!(state.active_tunnel_job_cancels.is_empty());
+    }
+
+    // 已取消的旧任务尝试回填状态必须被拒绝。
+    assert!(!update_active_tunnel_job_status_guarded(
+        &shared,
+        job(peer_id, true, "cancelled"),
+        Some(old_auth_gen),
+        Some(&old_tx),
+    ));
+    assert!(shared.lock().status.active_tunnel_jobs.is_empty());
+    assert!(shared.lock().status.tunnel_lifecycles.is_empty());
+
+    // 同进程重新登录后：自动保持可选中该目标，手动建连也不再误判 "active tunnel already connected"。
+    {
+        let mut state = shared.lock();
+        state.bump_auth_session_generation();
+        state.status.logged_in = true;
+        state.status.ws_connected = true;
+        state.login_session_enabled = true;
+        state.ws_client = Some(ServiceWsClient::new());
+        apply_local_settings(&mut state, &cfg);
+        assert_eq!(
+            select_next_auto_keep_target(&mut state, now_ts()),
+            Some(peer_id)
+        );
+    }
+    let resp = start_active_tunnel_job(&shared, peer_id, "peer-uuid".into(), None, None, vec![]);
+    assert!(matches!(
+        resp,
+        Some(Data::CommandResponse { ok: true, message, .. })
+            if message == "active tunnel job started"
+    ));
+    cancel_all_active_tunnel_jobs(&shared);
+}
+
+#[test]
+fn async_passive_disconnect_clears_passive_attempts_and_allows_reverse_auto_keep() {
+    for reason in ["remote_stop", "health_grace_expired"] {
+        let mut state = SharedRuntimeState::default();
+        state.passive_p2p_attempts.insert(
+            42,
+            PassiveP2PAttempt {
+                connection_id: "conn-1".into(),
+                attempt_id: "att-1".into(),
+            },
+        );
+        state.passive_p2p_attempts.insert(
+            99,
+            PassiveP2PAttempt {
+                connection_id: "conn-99".into(),
+                attempt_id: "att-99".into(),
+            },
+        );
+        state
+            .status
+            .tunnel_lifecycles
+            .push(lifecycle(42, "passive", "connected"));
+        assert!(has_passive_tunnel(&state, 42));
+        assert!(!may_enable_auto_keep(&state, 42));
+
+        // 模拟被动连接异步断开后的清理收尾。
+        let _ = finish_wgvpn_cleanup_locked(
+            &mut state,
+            42,
+            TunnelLifecycleRole::Passive,
+            Some("conn-1"),
+            reason,
+            None,
+            None,
+        );
+        assert!(!state.passive_p2p_attempts.contains_key(&42));
+        assert!(state.passive_p2p_attempts.contains_key(&99));
+        assert!(!has_passive_tunnel(&state, 42));
+
+        // 反向建立主动连接后可正常开启自动保持，不再报 AUTO_KEEP_ACTIVE_SIDE_REQUIRED。
+        state
+            .status
+            .tunnel_lifecycles
+            .push(lifecycle(42, "active", "connected"));
+        assert!(may_enable_auto_keep(&state, 42));
+
+        // 若旧清理针对过期的 connection_id 执行，不应误删同 peer 的新被动连接记录。
+        state.passive_p2p_attempts.insert(
+            42,
+            PassiveP2PAttempt {
+                connection_id: "conn-2".into(),
+                attempt_id: "att-2".into(),
+            },
+        );
+        let _ = clear_passive_attempt_for_peer_locked(&mut state, 42, Some("conn-1"));
+        assert_eq!(state.passive_p2p_attempts[&42].connection_id, "conn-2");
+    }
+}

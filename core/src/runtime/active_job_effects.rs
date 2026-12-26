@@ -34,6 +34,8 @@ pub(super) struct LiveActiveJob {
     pub opened: crate::p2p::ActiveP2POpenResult,
     pub peer: i64,
     pub client_job_id: String,
+    pub max_attempts: u8,
+    pub cancel_rx: watch::Receiver<bool>,
 }
 
 impl ActiveJobEffects for LiveActiveJob {
@@ -43,6 +45,7 @@ impl ActiveJobEffects for LiveActiveJob {
         id: String,
         token: String,
     ) -> JobFuture<'_, Result<ActiveStartResult>> {
+        let cancel_rx = self.cancel_rx.clone();
         Box::pin(async move {
             start_wgvpn_active_with_notify(
                 &self.shared,
@@ -52,8 +55,10 @@ impl ActiveJobEffects for LiveActiveJob {
                 &self.client_job_id,
                 &self.opened,
                 number,
+                self.max_attempts,
                 id,
                 token,
+                cancel_rx,
             )
             .await
         })
@@ -61,6 +66,8 @@ impl ActiveJobEffects for LiveActiveJob {
     fn cancel(&self, id: String, reason: &'static str) -> JobFuture<'_, ()> {
         Box::pin(async move {
             crate::traversal::cancel(&id);
+            // 立即移除本地 waiter，确保等待 Ready / 审批的协程在超时或取消时即时唤醒。
+            self.shared.lock().p2p_attempt_waiters.remove(&id);
             let _ = send_p2p_attempt_message(
                 &self.ws,
                 self.opened.connection_id.clone(),

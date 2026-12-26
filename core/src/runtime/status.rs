@@ -370,9 +370,34 @@ pub(super) fn active_connecting_message(locale: Option<&str>, attempt: u8) -> St
 
 pub(super) fn update_active_tunnel_job_status(
     shared: &Arc<Mutex<SharedRuntimeState>>,
-    mut status: TunnelJobStatus,
+    status: TunnelJobStatus,
 ) {
+    let _ = update_active_tunnel_job_status_guarded(shared, status, None, None);
+}
+
+/// 带登录会话代次与任务槽所有权校验的主动任务状态更新。
+/// 当登录会话已登出/吊销/切换，或旧主动任务槽已被清理时拒绝回填，返回 `false`。
+pub(super) fn update_active_tunnel_job_status_guarded(
+    shared: &Arc<Mutex<SharedRuntimeState>>,
+    mut status: TunnelJobStatus,
+    expected_auth_generation: Option<u64>,
+    expected_owner: Option<&tokio::sync::watch::Sender<bool>>,
+) -> bool {
     let mut state = shared.lock();
+    if let Some(auth_generation) = expected_auth_generation {
+        if state.auth_session_generation != auth_generation {
+            return false;
+        }
+    }
+    if let Some(owner) = expected_owner {
+        let owns_slot = state
+            .active_tunnel_job_cancels
+            .get(&status.peer_device_id)
+            .is_some_and(|current| current.same_channel(owner));
+        if !owns_slot {
+            return false;
+        }
+    }
     localize_tunnel_job_feedback(
         state.status.locale.as_deref(),
         &mut status,
@@ -427,6 +452,7 @@ pub(super) fn update_active_tunnel_job_status(
     if let Some(tx) = &state.status_tx {
         let _ = tx.send(state.status.clone());
     }
+    true
 }
 
 pub(super) fn clear_active_tunnel_job_status(

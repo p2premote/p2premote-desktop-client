@@ -74,7 +74,7 @@ use p2p_signal::*;
 use status::{
     clear_active_tunnel_job_status, current_locale, localize_tunnel_job_feedback,
     relocalize_runtime_status, tunnel_job_lifecycle_projection, update_active_tunnel_job_status,
-    update_status, upsert_tunnel_lifecycle,
+    update_active_tunnel_job_status_guarded, update_status, upsert_tunnel_lifecycle,
 };
 use tunnel_health::*;
 use tunnel_jobs::*;
@@ -1504,6 +1504,18 @@ pub(super) fn reset_session_memory_state_locked(
     state.ws_auth_session_generation = None;
     state.reconnect_requested = reconnect_requested;
     state.device_registration_abandoned = false;
+    state.active_tunnel_job_cancels.clear();
+    state.wgvpn_job_cancels.clear();
+    state.wgvpn_health_runtime.clear();
+    state.passive_p2p_attempts.clear();
+    state.passive_peer_infos.clear();
+    state.pending_inbound_approval = None;
+    state.p2p_attempt_waiters.clear();
+    state.status.active_tunnel_jobs.clear();
+    state.status.tunnel_lifecycles.clear();
+    state.status.wgvpn_jobs.clear();
+    state.status.wgvpn_sessions.clear();
+    state.status.pending_inbound_approvals.clear();
     clear_auto_keep_runtime_state(state);
 }
 

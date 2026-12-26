@@ -287,3 +287,136 @@ async fn replaced_generation_rejects_old_grant_and_preserves_new_request_and_tun
     );
     assert_eq!(shared.lock().wgvpn_job_cancels[&42].generation, 2);
 }
+
+#[tokio::test]
+async fn stale_passive_generation_cleans_own_session_without_overwriting_new_generation() {
+    let peer_id = 915_042;
+    let old_session_id = wgvpn_flow::next_wgvpn_session_id();
+    let new_session_id = wgvpn_flow::next_wgvpn_session_id();
+    let shared = Arc::new(Mutex::new(SharedRuntimeState::default()));
+    let (new_cancel_tx, _new_cancel_rx) = watch::channel(false);
+    shared.lock().wgvpn_job_cancels.insert(
+        peer_id,
+        WgvpnJobControl {
+            generation: 2,
+            cancel_tx: new_cancel_tx,
+        },
+    );
+
+    // 场景 A：新一代会话已写入 WGVPN_SESSIONS，旧代次（gen=1, session_id=old_session_id）晚到成功。
+    wgvpn_flow::insert_test_session(wgvpn_flow::WgVpnSession {
+        session_id: new_session_id,
+        target_device_id: peer_id,
+        peer_device_id: peer_id,
+        is_active: false,
+        userspace_wg: true,
+        ..Default::default()
+    });
+    let torn_down = Arc::new(Mutex::new(Vec::new()));
+    let watchdog_started = Arc::new(Mutex::new(0usize));
+    let torn_down_a = torn_down.clone();
+    let watchdog_a = watchdog_started.clone();
+    let committed = commit_wgvpn_success_with(
+        &shared,
+        peer_id,
+        false,
+        1,
+        1,
+        1,
+        false,
+        wgvpn_flow::WgVpnStartResult {
+            success: true,
+            session_id: old_session_id,
+            virtual_ip: "100.99.71.1".into(),
+            peer_virtual_ip: "100.99.71.2".into(),
+            peer_health_port: 48082,
+            network: "udp4".into(),
+            local_nat_type: String::new(),
+            remote_nat_type: String::new(),
+            message: "stale".into(),
+            warning: None,
+        },
+        move |sid| {
+            let torn_down = torn_down_a.clone();
+            async move {
+                torn_down.lock().push(sid);
+                let _ = wgvpn_flow::stop_wgvpn_session(
+                    &crate::config::MachineConfig::default(),
+                    peer_id,
+                    sid,
+                    false,
+                )
+                .await;
+            }
+        },
+        |_, _| panic!("passive job must not start active monitor"),
+        move || {
+            *watchdog_a.lock() += 1;
+        },
+    )
+    .await;
+
+    assert!(!committed);
+    assert_eq!(*torn_down.lock(), vec![old_session_id]);
+    assert_eq!(*watchdog_started.lock(), 0);
+    // 绝不写入 wgvpn_health_runtime，且新一代会话完好保留在 WGVPN_SESSIONS 中。
+    assert!(!shared.lock().wgvpn_health_runtime.contains_key(&peer_id));
+    assert_eq!(shared.lock().wgvpn_job_cancels[&peer_id].generation, 2);
+    assert!(wgvpn_flow::snapshot_sessions()
+        .iter()
+        .any(|s| s.target_device_id == peer_id && s.session_id == new_session_id));
+
+    // 场景 B：新一代尚未落库，WGVPN_SESSIONS 里仍是旧代次句柄，旧代次取消/过代提交必须拆除自身句柄。
+    wgvpn_flow::insert_test_session(wgvpn_flow::WgVpnSession {
+        session_id: old_session_id,
+        target_device_id: peer_id,
+        peer_device_id: peer_id,
+        is_active: false,
+        userspace_wg: true,
+        ..Default::default()
+    });
+    let watchdog_b = watchdog_started.clone();
+    let committed_b = commit_wgvpn_success_with(
+        &shared,
+        peer_id,
+        false,
+        1,
+        1,
+        1,
+        true,
+        wgvpn_flow::WgVpnStartResult {
+            success: true,
+            session_id: old_session_id,
+            virtual_ip: "100.99.71.1".into(),
+            peer_virtual_ip: "100.99.71.2".into(),
+            peer_health_port: 48082,
+            network: "udp4".into(),
+            local_nat_type: String::new(),
+            remote_nat_type: String::new(),
+            message: "stale-cancelled".into(),
+            warning: None,
+        },
+        move |sid| async move {
+            let _ = wgvpn_flow::stop_wgvpn_session(
+                &crate::config::MachineConfig::default(),
+                peer_id,
+                sid,
+                false,
+            )
+            .await;
+        },
+        |_, _| panic!("passive job must not start active monitor"),
+        move || {
+            *watchdog_b.lock() += 1;
+        },
+    )
+    .await;
+
+    assert!(!committed_b);
+    assert_eq!(*watchdog_started.lock(), 0);
+    assert!(!shared.lock().wgvpn_health_runtime.contains_key(&peer_id));
+    assert!(!wgvpn_flow::snapshot_sessions()
+        .iter()
+        .any(|s| s.target_device_id == peer_id));
+    wgvpn_flow::remove_test_session(peer_id);
+}

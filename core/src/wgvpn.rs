@@ -466,8 +466,10 @@ fn start_tunnel_linux(
             start_linux_userspace_wireguard(wireguard_exe, tunnel_name, conf_path, &conf_text)?;
         }
     }
+    let host_address = format_host_cidr(&address);
+    let addr_args = build_linux_addr_add_args(&host_address, tunnel_name);
     let configure_result = (|| {
-        run_linux_command("ip", &["address", "add", &address, "dev", tunnel_name])?;
+        run_linux_command_owned("ip", &addr_args)?;
         run_linux_command(
             "ip",
             &["link", "set", "mtu", &mtu.to_string(), "dev", tunnel_name],
@@ -776,6 +778,320 @@ fn run_linux_command(cmd: &str, args: &[&str]) -> Result<()> {
             String::from_utf8_lossy(&output.stderr)
         ));
     }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn run_linux_command_owned(cmd: &str, args: &[String]) -> Result<()> {
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    run_linux_command(cmd, &refs)
+}
+
+#[cfg(target_os = "linux")]
+fn run_linux_command_allow_missing(
+    cmd: &str,
+    args: &[String],
+    ignored_markers: &[&str],
+) -> Result<()> {
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let output = run_command_with_timeout(
+        Command::new(cmd).args(&refs),
+        &format!("{} {}", cmd, refs.join(" ")),
+    )?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if !ignored_markers.iter().any(|marker| stderr.contains(marker)) {
+            return Err(anyhow!("{} {} failed: {}", cmd, refs.join(" "), stderr));
+        }
+    }
+    Ok(())
+}
+
+/// Linux wg0 上的单条系统路由条目（目标 CIDR 与首选源地址）。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct LinuxRouteEntry {
+    pub cidr: String,
+    pub src_ip: String,
+}
+
+/// Linux 单会话安装阶段的本地虚拟地址与系统路由规划。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LinuxSessionNetPlan {
+    /// 当 wg0 已存在且该本地虚拟地址尚未被其他活跃会话绑定时，需追加的 `/32` 地址。
+    pub add_local_address: Option<String>,
+    /// 本会话需要安装到 wg0 的系统路由（对端 `/32` 路由及主动端接收的远端 LAN CIDR）。
+    pub routes: Vec<LinuxRouteEntry>,
+}
+
+/// Linux 单会话移除/回滚阶段的路由与本地虚拟地址回收规划。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LinuxSessionNetTeardownPlan {
+    /// 不再被其他活跃会话引用的系统路由。
+    pub remove_routes: Vec<LinuxRouteEntry>,
+    /// 不再被其他活跃会话引用的本地 `/32` 虚拟地址。
+    pub remove_local_address: Option<String>,
+}
+
+/// 去除 IPv4 地址或 CIDR 中的前缀掩码，仅保留主机 IP。
+pub fn normalize_ipv4_host(ip_or_cidr: &str) -> String {
+    ip_or_cidr
+        .trim()
+        .split('/')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
+/// 将 IPv4 地址或 CIDR 规范化为 `/32` 主机地址格式，避免多对端共享接口时产生主/副网段级联删除。
+pub fn format_host_cidr(ip_or_cidr: &str) -> String {
+    let host = normalize_ipv4_host(ip_or_cidr);
+    if host.is_empty() {
+        String::new()
+    } else {
+        format!("{host}/32")
+    }
+}
+
+/// 规划 Linux 会话建立时需要追加的本地 `/32` 地址与系统路由。
+///
+/// - 首次创建 wg0（`tunnel_existed == false`）时，接口初始化已绑定 `local_ip/32`，因此不再重复追加地址，但仍需安装所有目标路由（对端 `/32` 与远端 LAN CIDR）。
+/// - 复用已有 wg0（`tunnel_existed == true`）时，仅当 `local_ip` 未被现有活跃会话绑定时追加 `local_ip/32`，并为所有目标路由设置 `src <local_ip>`。
+pub fn plan_linux_session_setup(
+    local_ip: &str,
+    peer_allowed_ips: &[String],
+    tunnel_existed: bool,
+    active_local_ips: &[String],
+) -> LinuxSessionNetPlan {
+    let host_ip = normalize_ipv4_host(local_ip);
+    let already_bound = !host_ip.is_empty()
+        && active_local_ips
+            .iter()
+            .any(|existing| normalize_ipv4_host(existing) == host_ip);
+    let add_local_address = if tunnel_existed && !host_ip.is_empty() && !already_bound {
+        Some(format!("{host_ip}/32"))
+    } else {
+        None
+    };
+
+    let mut seen_cidrs = HashSet::new();
+    let mut routes = Vec::new();
+    for raw in peer_allowed_ips {
+        let cidr = raw.trim();
+        if cidr.is_empty() || !seen_cidrs.insert(cidr.to_string()) {
+            continue;
+        }
+        routes.push(LinuxRouteEntry {
+            cidr: cidr.to_string(),
+            src_ip: host_ip.clone(),
+        });
+    }
+
+    LinuxSessionNetPlan {
+        add_local_address,
+        routes,
+    }
+}
+
+/// 规划 Linux 会话移除或失败回滚时需要回收的系统路由与本地 `/32` 地址。
+///
+/// 仅回收不再被 `remaining_sessions` 中任何活跃会话使用的路由和本地虚拟地址。
+pub fn plan_linux_session_teardown(
+    session_local_ip: &str,
+    session_routes: &[LinuxRouteEntry],
+    remaining_sessions: &[(String, Vec<LinuxRouteEntry>)],
+) -> LinuxSessionNetTeardownPlan {
+    let remaining_cidrs: HashSet<&str> = remaining_sessions
+        .iter()
+        .flat_map(|(_, routes)| routes.iter().map(|route| route.cidr.as_str()))
+        .collect();
+    let mut seen_removed = HashSet::new();
+    let remove_routes = session_routes
+        .iter()
+        .filter(|route| {
+            !route.cidr.is_empty()
+                && !remaining_cidrs.contains(route.cidr.as_str())
+                && seen_removed.insert(route.cidr.as_str())
+        })
+        .cloned()
+        .collect();
+
+    let host_ip = normalize_ipv4_host(session_local_ip);
+    let still_used_local_ip = !host_ip.is_empty()
+        && remaining_sessions
+            .iter()
+            .any(|(other_ip, _)| normalize_ipv4_host(other_ip) == host_ip);
+    let remove_local_address = if !host_ip.is_empty() && !still_used_local_ip {
+        Some(format!("{host_ip}/32"))
+    } else {
+        None
+    };
+
+    LinuxSessionNetTeardownPlan {
+        remove_routes,
+        remove_local_address,
+    }
+}
+
+/// 构造 Linux 追加本地虚拟地址的 `ip` 命令参数。
+pub fn build_linux_addr_add_args(address_cidr: &str, tunnel_name: &str) -> Vec<String> {
+    vec![
+        "address".to_string(),
+        "replace".to_string(),
+        address_cidr.to_string(),
+        "dev".to_string(),
+        tunnel_name.to_string(),
+    ]
+}
+
+/// 构造 Linux 删除本地虚拟地址的 `ip` 命令参数。
+pub fn build_linux_addr_del_args(address_cidr: &str, tunnel_name: &str) -> Vec<String> {
+    vec![
+        "address".to_string(),
+        "del".to_string(),
+        address_cidr.to_string(),
+        "dev".to_string(),
+        tunnel_name.to_string(),
+    ]
+}
+
+/// 构造 Linux 安装系统路由的 `ip` 命令参数（带首选源地址 `src <my_ip>`）。
+pub fn build_linux_route_replace_args(route: &LinuxRouteEntry, tunnel_name: &str) -> Vec<String> {
+    let mut args = vec![
+        "route".to_string(),
+        "replace".to_string(),
+        route.cidr.clone(),
+        "dev".to_string(),
+        tunnel_name.to_string(),
+    ];
+    if !route.src_ip.is_empty() {
+        args.push("src".to_string());
+        args.push(route.src_ip.clone());
+    }
+    args
+}
+
+/// 构造 Linux 删除系统路由的 `ip` 命令参数。
+pub fn build_linux_route_del_args(route: &LinuxRouteEntry, tunnel_name: &str) -> Vec<String> {
+    vec![
+        "route".to_string(),
+        "del".to_string(),
+        route.cidr.clone(),
+        "dev".to_string(),
+        tunnel_name.to_string(),
+    ]
+}
+
+/// 使用自定义命令执行器应用 Linux 会话网络规划；中途失败时按逆序回滚本次已应用的条目。
+pub fn apply_linux_session_network_with<F, R>(
+    tunnel_name: &str,
+    plan: &LinuxSessionNetPlan,
+    mut exec: F,
+    mut rollback: R,
+) -> Result<()>
+where
+    F: FnMut(&[String]) -> Result<()>,
+    R: FnMut(&[String]),
+{
+    let mut applied_addr: Option<String> = None;
+    let mut applied_routes: Vec<LinuxRouteEntry> = Vec::new();
+
+    if let Some(addr) = &plan.add_local_address {
+        let args = build_linux_addr_add_args(addr, tunnel_name);
+        if let Err(err) = exec(&args) {
+            return Err(err);
+        }
+        applied_addr = Some(addr.clone());
+    }
+
+    for route in &plan.routes {
+        let args = build_linux_route_replace_args(route, tunnel_name);
+        if let Err(err) = exec(&args) {
+            for installed in applied_routes.iter().rev() {
+                let del_args = build_linux_route_del_args(installed, tunnel_name);
+                rollback(&del_args);
+            }
+            if let Some(addr) = applied_addr.as_deref() {
+                let del_args = build_linux_addr_del_args(addr, tunnel_name);
+                rollback(&del_args);
+            }
+            return Err(err);
+        }
+        applied_routes.push(route.clone());
+    }
+
+    Ok(())
+}
+
+/// 在 Linux 上应用单会话的本地虚拟地址与系统路由规划。
+#[cfg(target_os = "linux")]
+pub fn apply_linux_session_network(tunnel_name: &str, plan: &LinuxSessionNetPlan) -> Result<()> {
+    apply_linux_session_network_with(
+        tunnel_name,
+        plan,
+        |args| run_linux_command_owned("ip", args),
+        |args| {
+            let _ = run_linux_command_allow_missing(
+                "ip",
+                args,
+                &[
+                    "No such process",
+                    "Cannot assign requested address",
+                    "Cannot find device",
+                ],
+            );
+        },
+    )
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn apply_linux_session_network(_tunnel_name: &str, _plan: &LinuxSessionNetPlan) -> Result<()> {
+    Ok(())
+}
+
+/// 在 Linux 上回收单会话不再被其他活跃会话引用的系统路由与本地虚拟地址。
+#[cfg(target_os = "linux")]
+pub fn apply_linux_session_teardown(
+    tunnel_name: &str,
+    plan: &LinuxSessionNetTeardownPlan,
+) -> Result<()> {
+    let mut errors = Vec::new();
+    for route in &plan.remove_routes {
+        let args = build_linux_route_del_args(route, tunnel_name);
+        if let Err(err) = run_linux_command_allow_missing(
+            "ip",
+            &args,
+            &["No such process", "Cannot find device"],
+        ) {
+            errors.push(format!("route {}: {err:#}", route.cidr));
+        }
+    }
+    if let Some(addr) = &plan.remove_local_address {
+        let args = build_linux_addr_del_args(addr, tunnel_name);
+        if let Err(err) = run_linux_command_allow_missing(
+            "ip",
+            &args,
+            &["Cannot assign requested address", "Cannot find device"],
+        ) {
+            errors.push(format!("address {addr}: {err:#}"));
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(anyhow!(
+            "linux wg network teardown failed on {}: {}",
+            tunnel_name,
+            errors.join("; ")
+        ))
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn apply_linux_session_teardown(
+    _tunnel_name: &str,
+    _plan: &LinuxSessionNetTeardownPlan,
+) -> Result<()> {
     Ok(())
 }
 
@@ -1131,6 +1447,208 @@ pub fn list_peer_allowed_ips(wg_cli: &str, tunnel_name: &str) -> HashSet<String>
         }
     }
     used
+}
+
+#[cfg(test)]
+mod linux_net_tests {
+    use super::*;
+
+    #[test]
+    fn linux_setup_plan_installs_peer_and_remote_lan_routes_on_first_tunnel_without_dup_addr() {
+        let plan = plan_linux_session_setup(
+            "100.99.71.2",
+            &[
+                "100.99.71.10/32".to_string(),
+                "192.168.10.0/24".to_string(),
+                "192.168.10.0/24".to_string(),
+                "10.20.0.0/16".to_string(),
+            ],
+            false,
+            &[],
+        );
+        // 首建 wg0 已在接口初始化阶段绑定 100.99.71.2/32，此处不重复追加地址，
+        // 但必须安装对端 /32 与全部远端 LAN CIDR 系统路由。
+        assert_eq!(plan.add_local_address, None);
+        assert_eq!(
+            plan.routes,
+            vec![
+                LinuxRouteEntry {
+                    cidr: "100.99.71.10/32".to_string(),
+                    src_ip: "100.99.71.2".to_string(),
+                },
+                LinuxRouteEntry {
+                    cidr: "192.168.10.0/24".to_string(),
+                    src_ip: "100.99.71.2".to_string(),
+                },
+                LinuxRouteEntry {
+                    cidr: "10.20.0.0/16".to_string(),
+                    src_ip: "100.99.71.2".to_string(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn linux_setup_plan_adds_second_peer_local_ip_and_sets_preferred_source() {
+        let new_ip_plan = plan_linux_session_setup(
+            "100.99.71.5",
+            &["100.99.71.20/32".to_string(), "172.16.8.0/24".to_string()],
+            true,
+            &["100.99.71.2".to_string()],
+        );
+        assert_eq!(
+            new_ip_plan.add_local_address.as_deref(),
+            Some("100.99.71.5/32")
+        );
+        assert_eq!(
+            build_linux_addr_add_args("100.99.71.5/32", "wg0"),
+            vec!["address", "replace", "100.99.71.5/32", "dev", "wg0"]
+        );
+        assert_eq!(
+            build_linux_route_replace_args(&new_ip_plan.routes[0], "wg0"),
+            vec![
+                "route",
+                "replace",
+                "100.99.71.20/32",
+                "dev",
+                "wg0",
+                "src",
+                "100.99.71.5"
+            ]
+        );
+        assert_eq!(
+            build_linux_route_replace_args(&new_ip_plan.routes[1], "wg0"),
+            vec![
+                "route",
+                "replace",
+                "172.16.8.0/24",
+                "dev",
+                "wg0",
+                "src",
+                "100.99.71.5"
+            ]
+        );
+
+        // 若该本地虚拟地址已被其他活跃会话绑定，则不重复添加地址。
+        let shared_ip_plan = plan_linux_session_setup(
+            "100.99.71.2",
+            &["100.99.71.30/32".to_string()],
+            true,
+            &["100.99.71.2/24".to_string()],
+        );
+        assert_eq!(shared_ip_plan.add_local_address, None);
+    }
+
+    #[test]
+    fn linux_teardown_plan_refcounts_shared_routes_and_local_addresses() {
+        let peer_a_routes = vec![
+            LinuxRouteEntry {
+                cidr: "100.99.71.10/32".to_string(),
+                src_ip: "100.99.71.2".to_string(),
+            },
+            LinuxRouteEntry {
+                cidr: "192.168.10.0/24".to_string(),
+                src_ip: "100.99.71.2".to_string(),
+            },
+        ];
+        let peer_b_routes = vec![
+            LinuxRouteEntry {
+                cidr: "100.99.71.20/32".to_string(),
+                src_ip: "100.99.71.2".to_string(),
+            },
+            LinuxRouteEntry {
+                cidr: "192.168.10.0/24".to_string(),
+                src_ip: "100.99.71.2".to_string(),
+            },
+        ];
+        // peer_b 仍在共享本地地址 100.99.71.2 与路由 192.168.10.0/24：
+        // 仅回收 peer_a 独占路由 100.99.71.10/32，不删共享路由也不删共享本地地址。
+        let partial = plan_linux_session_teardown(
+            "100.99.71.2",
+            &peer_a_routes,
+            &[("100.99.71.2".to_string(), peer_b_routes.clone())],
+        );
+        assert_eq!(partial.remove_routes, vec![peer_a_routes[0].clone()]);
+        assert_eq!(partial.remove_local_address, None);
+
+        // 最后一个使用 100.99.71.2 的会话退出，而另一个会话使用 100.99.71.5：
+        // 必须回收 100.99.71.2/32 与其独占路由，同时不影响 100.99.71.5。
+        let last_for_ip = plan_linux_session_teardown(
+            "100.99.71.2",
+            &peer_b_routes,
+            &[(
+                "100.99.71.5".to_string(),
+                vec![LinuxRouteEntry {
+                    cidr: "100.99.71.30/32".to_string(),
+                    src_ip: "100.99.71.5".to_string(),
+                }],
+            )],
+        );
+        assert_eq!(last_for_ip.remove_routes, peer_b_routes);
+        assert_eq!(
+            last_for_ip.remove_local_address.as_deref(),
+            Some("100.99.71.2/32")
+        );
+        assert_eq!(
+            build_linux_addr_del_args("100.99.71.2/32", "wg0"),
+            vec!["address", "del", "100.99.71.2/32", "dev", "wg0"]
+        );
+        assert_eq!(
+            build_linux_route_del_args(&peer_b_routes[1], "wg0"),
+            vec!["route", "del", "192.168.10.0/24", "dev", "wg0"]
+        );
+    }
+
+    #[test]
+    fn linux_apply_network_rolls_back_partial_routes_and_addr_on_failure() {
+        let plan = LinuxSessionNetPlan {
+            add_local_address: Some("100.99.71.5/32".to_string()),
+            routes: vec![
+                LinuxRouteEntry {
+                    cidr: "100.99.71.20/32".to_string(),
+                    src_ip: "100.99.71.5".to_string(),
+                },
+                LinuxRouteEntry {
+                    cidr: "192.168.20.0/24".to_string(),
+                    src_ip: "100.99.71.5".to_string(),
+                },
+            ],
+        };
+        let mut applied = Vec::new();
+        let mut rolled_back = Vec::new();
+        let err = apply_linux_session_network_with(
+            "wg0",
+            &plan,
+            |args| {
+                applied.push(args.join(" "));
+                if args.iter().any(|arg| arg == "192.168.20.0/24") {
+                    Err(anyhow!("simulated route failure"))
+                } else {
+                    Ok(())
+                }
+            },
+            |args| {
+                rolled_back.push(args.join(" "));
+            },
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("simulated route failure"));
+        assert_eq!(
+            applied,
+            vec![
+                "address replace 100.99.71.5/32 dev wg0",
+                "route replace 100.99.71.20/32 dev wg0 src 100.99.71.5",
+                "route replace 192.168.20.0/24 dev wg0 src 100.99.71.5",
+            ]
+        );
+        assert_eq!(
+            rolled_back,
+            vec![
+                "route del 100.99.71.20/32 dev wg0",
+                "address del 100.99.71.5/32 dev wg0",
+            ]
+        );
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]
