@@ -369,7 +369,84 @@ fn detect_local_lan_ip(bypass_virtual_nic: bool) -> String {
         .unwrap_or_else(|_| "127.0.0.1".to_string())
 }
 
+/// 设备注册被服务端明确业务拒绝（如设备数量已达上限、会员限制、参数拒绝）。
+/// 仅此类型错误会停止后台周期重试；网络超时、5xx、限流等临时故障保持重试。
+#[derive(Debug, Clone)]
+pub struct DeviceRegistrationRejected {
+    pub http_status: u16,
+    pub api_code: i32,
+    pub message: String,
+}
+
+impl std::fmt::Display for DeviceRegistrationRejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for DeviceRegistrationRejected {}
+
+pub fn is_permanent_device_registration_rejection(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<DeviceRegistrationRejected>().is_some()
+}
+
+pub(crate) fn parse_register_device_response(
+    status: reqwest::StatusCode,
+    body: &str,
+    locale: Option<&str>,
+) -> Result<DeviceInfo> {
+    if status.is_server_error()
+        || status == reqwest::StatusCode::REQUEST_TIMEOUT
+        || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+    {
+        return Err(anyhow!("register device transient http error: {}", status));
+    }
+    let parsed: RegisterResponse = serde_json::from_str(body)
+        .map_err(|e| anyhow!("invalid register response body={}: {}", body, e))?;
+    if parsed.code != 0 {
+        let message = parsed.localized_error_message(locale);
+        if status == reqwest::StatusCode::UNAUTHORIZED
+            || crate::auth::is_invalid_saved_session_code(parsed.code)
+        {
+            return Err(anyhow!(crate::auth::InvalidSavedSession {
+                code: parsed.code,
+                message,
+            }));
+        }
+        // 服务端内部错误与限流属于临时故障，交由后续周期维护重试。
+        if matches!(parsed.code, 408 | 429 | 500..=599 | 1303 | 1305) {
+            return Err(anyhow!(message));
+        }
+        return Err(anyhow!(DeviceRegistrationRejected {
+            http_status: status.as_u16(),
+            api_code: parsed.code,
+            message,
+        }));
+    }
+    parsed
+        .data
+        .ok_or_else(|| anyhow!("register response missing device data"))
+}
+
 pub async fn register_current_device_auto(config: &mut MachineConfig) -> Result<DeviceInfo> {
+    let expected_generation = crate::auth::current_auth_session_generation();
+    register_current_device_auto_checked(config, || {
+        crate::auth::current_auth_session_generation() == expected_generation
+    })
+    .await
+}
+
+pub async fn register_current_device_auto_checked<F>(
+    config: &mut MachineConfig,
+    is_current: F,
+) -> Result<DeviceInfo>
+where
+    F: Fn() -> bool,
+{
+    if !is_current() {
+        return Err(anyhow!(crate::auth::StaleAuthSession));
+    }
+
     let hostname = hostname::get()
         .map(|h| h.to_string_lossy().to_string())
         .unwrap_or_else(|_| "Unknown".to_string());
@@ -394,6 +471,9 @@ pub async fn register_current_device_auto(config: &mut MachineConfig) -> Result<
         .unwrap_or_else(get_rdp_port_from_registry);
     let rdp_enabled = is_rdp_enabled();
     let public_network = refresh_public_network_info(config, false).await;
+    if !is_current() {
+        return Err(anyhow!(crate::auth::StaleAuthSession));
+    }
     let system_version = get_system_version();
 
     let url = server_url(config, "/api/v1/devices");
@@ -417,30 +497,36 @@ pub async fn register_current_device_auto(config: &mut MachineConfig) -> Result<
         ),
     };
     let client = shared_client();
-    let resp = send_authed(config, |token| {
+    let resp = match send_authed(config, |token| {
         client
             .post(&url)
             .header("Authorization", format!("Bearer {}", token))
             .json(&request)
     })
-    .await?;
-    let parsed: RegisterResponse = serde_json::from_str(&resp.body)
-        .map_err(|e| anyhow!("invalid register response body={}: {}", resp.body, e))?;
-    if parsed.code != 0 {
-        return Err(anyhow!(
-            parsed.localized_error_message(config.locale.as_deref())
-        ));
+    .await
+    {
+        Ok(resp) => resp,
+        Err(err) => {
+            if !is_current() {
+                return Err(anyhow!(crate::auth::StaleAuthSession));
+            }
+            return Err(err);
+        }
+    };
+    if !is_current() {
+        return Err(anyhow!(crate::auth::StaleAuthSession));
     }
-    let device = parsed
-        .data
-        .ok_or_else(|| anyhow!("register response missing device data"))?;
+    let device = parse_register_device_response(resp.status, &resp.body, config.locale.as_deref())?;
 
+    let persisted = crate::config::update_machine_state_if(&is_current, |state| {
+        state.device_id = Some(device.device_id);
+        state.device_uuid = Some(device.device_uuid.clone());
+    })?;
+    if !persisted {
+        return Err(anyhow!(crate::auth::StaleAuthSession));
+    }
     config.device_id = Some(device.device_id);
     config.device_uuid = Some(device.device_uuid.clone());
-    crate::config::update_machine_state(|state| {
-        state.device_id = config.device_id;
-        state.device_uuid = config.device_uuid.clone();
-    })?;
     Ok(device)
 }
 
@@ -1384,5 +1470,54 @@ mod tests {
             Some("Ubuntu".to_string())
         );
         assert_eq!(parse_linux_system_version("VERSION_ID=20.04\n"), None);
+    }
+
+    #[test]
+    fn register_device_response_distinguishes_permanent_rejection_from_transient_errors() {
+        use reqwest::StatusCode;
+
+        // 5xx / 408 / 429 / 限流 / 网关 HTML 均属于临时故障，不应放弃周期重试
+        for (status, body) in [
+            (StatusCode::INTERNAL_SERVER_ERROR, "<html>500</html>"),
+            (StatusCode::BAD_GATEWAY, "bad gateway"),
+            (StatusCode::SERVICE_UNAVAILABLE, r#"{"code":503,"msg":"busy"}"#),
+            (StatusCode::REQUEST_TIMEOUT, r#"{"code":408,"msg":"timeout"}"#),
+            (StatusCode::TOO_MANY_REQUESTS, r#"{"code":429,"msg":"rate limited"}"#),
+            (StatusCode::OK, r#"{"code":500,"msg":"internal error"}"#),
+            (StatusCode::OK, r#"{"code":1303,"msg":"too frequent"}"#),
+            (StatusCode::OK, r#"{"code":1305,"msg":"rate limit"}"#),
+            (StatusCode::FORBIDDEN, "<html>403 Forbidden by WAF</html>"),
+        ] {
+            let err = parse_register_device_response(status, body, Some("en"))
+                .expect_err("transient response must fail");
+            assert!(
+                !is_permanent_device_registration_rejection(&err),
+                "transient ({status}, {body}) must not be permanent rejection: {err}"
+            );
+        }
+
+        // 401 / 1004 属于会话认证失效，不应置设备注册放弃标志
+        let auth_err = parse_register_device_response(
+            StatusCode::UNAUTHORIZED,
+            r#"{"code":1004,"msg":"invalid token"}"#,
+            Some("en"),
+        )
+        .expect_err("auth error must fail");
+        assert!(crate::auth::is_invalid_saved_session(&auth_err));
+        assert!(!is_permanent_device_registration_rejection(&auth_err));
+
+        // 明确的业务拒绝（如设备上限 2051 / 2052、4xx 业务拒绝）置放弃标志
+        for (status, body) in [
+            (StatusCode::BAD_REQUEST, r#"{"code":2051,"msg":"device limit reached"}"#),
+            (StatusCode::FORBIDDEN, r#"{"code":2052,"msg":"pro limit reached"}"#),
+            (StatusCode::OK, r#"{"code":1302,"msg":"invalid parameter"}"#),
+        ] {
+            let err = parse_register_device_response(status, body, Some("en"))
+                .expect_err("business rejection must fail");
+            assert!(
+                is_permanent_device_registration_rejection(&err),
+                "business rejection ({status}, {body}) must be permanent: {err}"
+            );
+        }
     }
 }

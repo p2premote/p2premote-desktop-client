@@ -1,9 +1,14 @@
 use crate::auth_http::send_authed;
-use crate::config::{load_machine_config, update_machine_state, MachineConfig};
+use crate::config::{
+    load_machine_config, update_machine_state, update_machine_state_and_commit,
+    update_machine_state_if, MachineConfig,
+};
 use crate::http::{shared_client, ApiResponse};
 use anyhow::{anyhow, Result};
+use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -46,6 +51,44 @@ type AuthEnvelope = ApiResponse<Option<AuthBundle>>;
 
 const INVALID_SAVED_SESSION_CODES: &[i32] = &[401, 1001, 1004, 1005];
 
+static GLOBAL_AUTH_SESSION_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Default)]
+struct RefreshCache {
+    last: Option<(u64, String, AuthBundle)>,
+}
+
+static AUTH_REFRESH_LOCK: Lazy<tokio::sync::Mutex<RefreshCache>> =
+    Lazy::new(|| tokio::sync::Mutex::new(RefreshCache::default()));
+
+/// 读取进程级认证会话代次（供未直接持有 SharedRuntimeState 的鉴权请求复用）。
+pub fn current_auth_session_generation() -> u64 {
+    GLOBAL_AUTH_SESSION_GENERATION.load(Ordering::Acquire)
+}
+
+/// 推进进程级认证会话代次（每次登录、登出、切换服务器或会话吊销时调用）。
+pub fn bump_auth_session_generation() -> u64 {
+    GLOBAL_AUTH_SESSION_GENERATION
+        .fetch_add(1, Ordering::AcqRel)
+        .wrapping_add(1)
+}
+
+/// 标记过时的会话异步结果（发起请求后会话已登出、换号或切换服务器）。
+#[derive(Debug)]
+pub struct StaleAuthSession;
+
+impl fmt::Display for StaleAuthSession {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("auth session changed while request was in flight")
+    }
+}
+
+impl std::error::Error for StaleAuthSession {}
+
+pub fn is_stale_auth_session(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<StaleAuthSession>().is_some()
+}
+
 #[derive(Debug)]
 pub struct InvalidSavedSession {
     pub code: i32,
@@ -68,7 +111,7 @@ pub fn is_invalid_saved_session(error: &anyhow::Error) -> bool {
     error.downcast_ref::<InvalidSavedSession>().is_some()
 }
 
-fn is_invalid_saved_session_code(code: i32) -> bool {
+pub(crate) fn is_invalid_saved_session_code(code: i32) -> bool {
     INVALID_SAVED_SESSION_CODES.contains(&code)
 }
 
@@ -184,8 +227,26 @@ pub async fn login_and_persist(identifier: &str, password: &str) -> Result<AuthB
     let mut config = load_machine_config()?;
     let bundle = login(&config.server_url, identifier, password).await?;
     apply_auth_bundle(&mut config, &bundle);
-    persist_auth_credentials(&config)?;
+    persist_login_and_commit(&config, || {
+        bump_auth_session_generation();
+    })?;
     Ok(bundle)
+}
+
+/// 原子持久化登录凭据并在 CONFIG_UPDATE_LOCK 内执行会话切换提交回调。
+pub(crate) fn persist_login_and_commit(
+    config: &MachineConfig,
+    on_commit: impl FnOnce(),
+) -> Result<()> {
+    update_machine_state_and_commit(
+        |state| {
+            state.auth_token = config.auth_token.clone();
+            state.refresh_token = config.refresh_token.clone();
+            state.access_token_expires_at = config.access_token_expires_at;
+            state.user_email = config.user_email.clone();
+        },
+        on_commit,
+    )
 }
 
 pub async fn login(server_url: &str, identifier: &str, password: &str) -> Result<AuthBundle> {
@@ -216,13 +277,83 @@ pub async fn login(server_url: &str, identifier: &str, password: &str) -> Result
 }
 
 pub async fn refresh_with_config(config: &mut MachineConfig) -> Result<AuthBundle> {
+    let expected_generation = current_auth_session_generation();
+    refresh_with_config_checked(config, || {
+        current_auth_session_generation() == expected_generation
+    })
+    .await
+}
+
+/// 带会话代次核对与并发互斥的令牌刷新。
+///
+/// 1. 在 `AUTH_REFRESH_LOCK` 互斥下串行刷新，若同代次已有并发请求刚完成刷新则直接复用新令牌；
+/// 2. 写回 `state.json` 前在 `CONFIG_UPDATE_LOCK` 内复核 `is_current()`，若期间发生登出、换号或切服，
+///    则丢弃过时响应（无论成功或失败），返回 `StaleAuthSession`。
+pub async fn refresh_with_config_checked<F>(
+    config: &mut MachineConfig,
+    is_current: F,
+) -> Result<AuthBundle>
+where
+    F: Fn() -> bool,
+{
+    if !is_current() {
+        return Err(anyhow!(StaleAuthSession));
+    }
+
+    let mut refresh_guard = AUTH_REFRESH_LOCK.lock().await;
+    if !is_current() {
+        return Err(anyhow!(StaleAuthSession));
+    }
+
+    let global_gen = current_auth_session_generation();
+    let latest_config = load_machine_config().ok();
+
+    if let Some((cached_gen, cached_server, cached_bundle)) = &refresh_guard.last {
+        let same_session = *cached_gen == global_gen
+            && crate::config::normalize_server_url(cached_server)
+                == crate::config::normalize_server_url(&config.server_url);
+        let caller_had_older_token =
+            config.auth_token.as_deref() != Some(cached_bundle.access_token.as_str());
+        let disk_matches_cache = latest_config
+            .as_ref()
+            .and_then(|cfg| cfg.auth_token.as_deref())
+            == Some(cached_bundle.access_token.as_str());
+        if same_session && caller_had_older_token && disk_matches_cache {
+            let bundle = cached_bundle.clone();
+            apply_auth_bundle(config, &bundle);
+            return Ok(bundle);
+        }
+    }
+
+    // 锁内复读磁盘上的最新 refresh_token，避免旧请求携带已被轮换掉的 refresh_token 再次刷新。
+    if let Some(latest) = latest_config.as_ref() {
+        if crate::config::normalize_server_url(&latest.server_url)
+            == crate::config::normalize_server_url(&config.server_url)
+            && latest.refresh_token.is_some()
+        {
+            if latest.refresh_token != config.refresh_token {
+                config.refresh_token = latest.refresh_token.clone();
+            }
+        }
+    }
+
     let refresh_token = config
         .refresh_token
         .clone()
         .ok_or_else(|| anyhow!("missing refresh token"))?;
-    let bundle = refresh(&config.server_url, refresh_token.as_str()).await?;
-    apply_auth_bundle(config, &bundle);
-    persist_auth_credentials(config)?;
+    let result = refresh(&config.server_url, refresh_token.as_str()).await;
+    if !is_current() {
+        return Err(anyhow!(StaleAuthSession));
+    }
+    let bundle = result?;
+    let mut updated = config.clone();
+    apply_auth_bundle(&mut updated, &bundle);
+    let persisted = persist_auth_credentials_if(&updated, &is_current)?;
+    if !persisted {
+        return Err(anyhow!(StaleAuthSession));
+    }
+    *config = updated;
+    refresh_guard.last = Some((global_gen, config.server_url.clone(), bundle.clone()));
     Ok(bundle)
 }
 
@@ -316,6 +447,19 @@ pub fn apply_auth_bundle(config: &mut MachineConfig, bundle: &AuthBundle) {
     config.user_email = Some(bundle.user.email.clone());
 }
 
+fn persist_auth_credentials_if(
+    config: &MachineConfig,
+    is_current: impl FnOnce() -> bool,
+) -> Result<bool> {
+    update_machine_state_if(is_current, |state| {
+        state.auth_token = config.auth_token.clone();
+        state.refresh_token = config.refresh_token.clone();
+        state.access_token_expires_at = config.access_token_expires_at;
+        state.user_email = config.user_email.clone();
+    })
+}
+
+#[allow(dead_code)]
 fn persist_auth_credentials(config: &MachineConfig) -> Result<()> {
     update_machine_state(|state| {
         state.auth_token = config.auth_token.clone();
@@ -347,6 +491,68 @@ mod tests {
         })
         .context("refresh failed");
         assert!(is_invalid_saved_session(&error));
+    }
+
+    #[tokio::test]
+    async fn stale_refresh_success_and_failure_are_discarded_when_session_changes() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::Arc;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::sync::Notify;
+
+        for response_body in [
+            r#"{"code":0,"msg":"ok","data":{"access_token":"old-new-access","refresh_token":"old-new-refresh","expires_in":3600,"user":{"user_id":1,"username":"old","email":"old@example.com"}}}"#,
+            r#"{"code":1004,"msg":"invalid token","data":null}"#,
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let request_arrived = Arc::new(Notify::new());
+            let release_response = Arc::new(Notify::new());
+            let arrived_server = request_arrived.clone();
+            let release_server = release_response.clone();
+            let body = response_body.to_string();
+
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 2048];
+                let _ = socket.read(&mut buf).await;
+                arrived_server.notify_one();
+                release_server.notified().await;
+                let http_resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(http_resp.as_bytes()).await;
+            });
+
+            let is_current = Arc::new(AtomicBool::new(true));
+            let is_current_check = is_current.clone();
+            let mut config = MachineConfig::default();
+            config.server_url = format!("http://{addr}");
+            config.auth_token = Some("old-access".to_string());
+            config.refresh_token = Some("old-refresh".to_string());
+
+            let refresh_task = tokio::spawn(async move {
+                let res = refresh_with_config_checked(&mut config, || {
+                    is_current_check.load(Ordering::Acquire)
+                })
+                .await;
+                (res, config)
+            });
+
+            request_arrived.notified().await;
+            // 在 HTTP 刷新请求返回前模拟登出/换号导致代次失效
+            is_current.store(false, Ordering::Release);
+            release_response.notify_one();
+
+            let (res, config) = refresh_task.await.unwrap();
+            server.await.unwrap();
+            let err = res.expect_err("stale refresh must be discarded");
+            assert!(is_stale_auth_session(&err), "expected StaleAuthSession, got {err}");
+            assert_eq!(config.auth_token.as_deref(), Some("old-access"));
+            assert_eq!(config.refresh_token.as_deref(), Some("old-refresh"));
+        }
     }
 
     #[test]

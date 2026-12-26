@@ -484,9 +484,14 @@ async fn main() -> Result<()> {
             } else {
                 query_service_status()?.running
             };
+            let mut server_url_changed = false;
             p2premote_core::config::update_machine_settings(|cfg| {
                 match key.as_str() {
-                    "server_url" => cfg.server_url = value,
+                    "server_url" => {
+                        server_url_changed =
+                            p2premote_core::config::server_url_changed(&cfg.server_url, &value);
+                        cfg.server_url = value;
+                    }
                     "log_level" => cfg.log_level = value,
                     "p2p_punch_path" => cfg.p2p_punch_path = value,
                     "web_admin_allowed_ip" => {
@@ -508,15 +513,37 @@ async fn main() -> Result<()> {
                 restart_service()?;
                 println!("config updated; service restarted");
             } else if service_was_running {
-                let response = send_command(Data::ReloadConfig).await.map_err(|err| {
-                    anyhow!("config saved, but running service reload failed: {err}")
-                })?;
-                command_data_value(response).map_err(|err| {
-                    anyhow!("config saved, but running service rejected reload: {err}")
-                })?;
-                println!("config updated; running service reloaded");
+                let response = match send_command(Data::ReloadConfig).await {
+                    Ok(resp) => resp,
+                    Err(err) => {
+                        if server_url_changed {
+                            let _ = p2premote_core::config::clear_persisted_credentials();
+                        }
+                        return Err(anyhow!(
+                            "config saved, but running service reload failed: {err}"
+                        ));
+                    }
+                };
+                if let Err(err) = command_data_value(response) {
+                    if server_url_changed {
+                        let _ = p2premote_core::config::clear_persisted_credentials();
+                    }
+                    return Err(anyhow!(
+                        "config saved, but running service rejected reload: {err}"
+                    ));
+                }
+                if server_url_changed {
+                    println!("config updated; old server session cleared and service reloaded");
+                } else {
+                    println!("config updated; running service reloaded");
+                }
             } else {
-                println!("config updated; reload deferred because service is not running");
+                if server_url_changed {
+                    p2premote_core::config::clear_persisted_credentials()?;
+                    println!("config updated; old server session cleared (reload deferred because service is not running)");
+                } else {
+                    println!("config updated; reload deferred because service is not running");
+                }
             }
         }
         Commands::Logs => {

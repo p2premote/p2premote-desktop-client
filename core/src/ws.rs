@@ -143,6 +143,7 @@ const WS_PING_INTERVAL_SECS: u64 = 20;
 const WS_PONG_TIMEOUT_SECS: u64 = 10;
 const WS_MAX_CONSECUTIVE_FAILURES: u8 = 3;
 const WS_TUNNEL_SIGNAL_RETRY_WAKE_SECS: u64 = 3;
+const WS_DEFAULT_CONNECT_TIMEOUT_SECS: u64 = 15;
 
 #[derive(Debug, Default)]
 struct HeartbeatTracker {
@@ -244,7 +245,38 @@ async fn connect_ws_stream(
             }
         }
     }
-    connect_async_tls_with_config(request, None, false, crate::tls::websocket_connector()?).await
+    connect_default_ws_stream_with_timeout(
+        request,
+        Duration::from_secs(WS_DEFAULT_CONNECT_TIMEOUT_SECS),
+    )
+    .await
+}
+
+async fn connect_default_ws_stream_with_timeout(
+    request: tokio_tungstenite::tungstenite::handshake::client::Request,
+    timeout: Duration,
+) -> Result<
+    (
+        WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>,
+        tokio_tungstenite::tungstenite::handshake::client::Response,
+    ),
+    tokio_tungstenite::tungstenite::Error,
+> {
+    let connector = crate::tls::websocket_connector()?;
+    tokio::time::timeout(
+        timeout,
+        connect_async_tls_with_config(request, None, false, connector),
+    )
+    .await
+    .map_err(|_| {
+        tokio_tungstenite::tungstenite::Error::Io(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            format!(
+                "websocket default route connect timed out after {}ms",
+                timeout.as_millis()
+            ),
+        ))
+    })?
 }
 
 fn extract_non_loopback_host_port(
@@ -836,6 +868,16 @@ impl ServiceWsClient {
         *self.connected.lock().await
     }
 
+    /// 仅当当前连接代次处于已连接状态且已收到该代次的协议 Pong 时返回 true，
+    /// 防止旧连接残留的 `WsEvent::Connected` 在断开/重连后误将状态重新标为已连接。
+    pub async fn is_current_generation_confirmed(&self) -> bool {
+        if !*self.connected.lock().await {
+            return false;
+        }
+        let generation = self.generation();
+        generation > 0 && *self.pong_generation.borrow() == generation
+    }
+
     pub fn generation(&self) -> u64 {
         self.connection_generation.load(Ordering::Acquire)
     }
@@ -1395,6 +1437,33 @@ mod tests {
         assert!(!cleanup.await.unwrap());
         assert!(*connected.lock().await);
         assert_eq!(send_channel.lock().await.as_ref().unwrap().0, 11);
+    }
+
+    #[tokio::test]
+    async fn default_ws_connect_times_out_on_stalled_handshake() {
+        // P1-12: 默认路由握手挂起时必须在明确超时内返回可重试的超时错误。
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _stall_server = tokio::spawn(async move {
+            let (_stream, _) = listener.accept().await.unwrap();
+            // 保持连接打开但不回写 HTTP Upgrade 响应，模拟半开挂起。
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        });
+
+        let request = format!("ws://{addr}/ws?device_id=1&device_uuid=test")
+            .into_client_request()
+            .unwrap();
+        let err = tokio::time::timeout(
+            Duration::from_secs(2),
+            connect_default_ws_stream_with_timeout(request, Duration::from_millis(120)),
+        )
+        .await
+        .expect("connect timeout wrapper should finish promptly")
+        .expect_err("stalled handshake must time out");
+        assert!(
+            matches!(err, tokio_tungstenite::tungstenite::Error::Io(ref io_err) if io_err.kind() == std::io::ErrorKind::TimedOut),
+            "expected Io TimedOut, got {err:?}"
+        );
     }
 
     #[tokio::test]

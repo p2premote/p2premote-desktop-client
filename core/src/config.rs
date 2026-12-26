@@ -125,13 +125,41 @@ pub fn update_machine_settings(
 }
 
 pub(crate) fn update_machine_state(update: impl FnOnce(&mut MachineState)) -> Result<()> {
+    let _ = update_machine_state_if(|| true, update)?;
+    Ok(())
+}
+
+/// 在 CONFIG_UPDATE_LOCK 内核对条件后原子更新 state.json；条件不满足时跳过写入并返回 Ok(false)。
+pub(crate) fn update_machine_state_if(
+    should_apply: impl FnOnce() -> bool,
+    update: impl FnOnce(&mut MachineState),
+) -> Result<bool> {
     let _guard = CONFIG_UPDATE_LOCK.lock();
+    if !should_apply() {
+        return Ok(false);
+    }
     ensure_machine_dirs()?;
     // Also performs the supported config.json -> state.json migration before updating.
     let config = load_machine_config()?;
     let mut state = machine_state_from_config(&config);
     update(&mut state);
-    save_machine_state(&state)
+    save_machine_state(&state)?;
+    Ok(true)
+}
+
+/// 在 CONFIG_UPDATE_LOCK 内原子更新 state.json 并在持久化成功后执行提交回调（例如推进会话代次）。
+pub(crate) fn update_machine_state_and_commit(
+    update: impl FnOnce(&mut MachineState),
+    on_commit: impl FnOnce(),
+) -> Result<()> {
+    let _guard = CONFIG_UPDATE_LOCK.lock();
+    ensure_machine_dirs()?;
+    let config = load_machine_config()?;
+    let mut state = machine_state_from_config(&config);
+    update(&mut state);
+    save_machine_state(&state)?;
+    on_commit();
+    Ok(())
 }
 
 impl Default for MachineConfig {
@@ -870,15 +898,66 @@ fn apply_machine_state(mut config: MachineConfig, state: MachineState) -> Machin
     config
 }
 
-/// Logout clears credentials and the device binding, retaining login preferences.
-pub(crate) fn clear_persisted_credentials() -> Result<()> {
-    update_machine_state(|state| {
-        state.auth_token = None;
-        state.refresh_token = None;
-        state.access_token_expires_at = None;
-        state.user_email = None;
-        state.device_id = None;
-    })
+fn clear_credentials_in_state(state: &mut MachineState) {
+    state.auth_token = None;
+    state.refresh_token = None;
+    state.access_token_expires_at = None;
+    state.user_email = None;
+    state.device_id = None;
+}
+
+/// 规范化服务端地址用于变更比较：去除首尾空白和末尾斜杠，并统一 scheme/host 大小写。
+pub fn normalize_server_url(url: &str) -> String {
+    let trimmed = url.trim().trim_end_matches('/');
+    let Some((scheme, rest)) = trimmed.split_once("://") else {
+        return trimmed.to_string();
+    };
+    let (authority, path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], rest[idx..].trim_end_matches('/')),
+        None => (rest, ""),
+    };
+    format!(
+        "{}://{}{}",
+        scheme.to_ascii_lowercase(),
+        authority.to_ascii_lowercase(),
+        path
+    )
+}
+
+/// 判断规范化后的 server_url 是否发生了切换。
+pub fn server_url_changed(previous: &str, current: &str) -> bool {
+    normalize_server_url(previous) != normalize_server_url(current)
+}
+
+/// Logout clears credentials and the device binding, retaining login preferences and device_uuid.
+pub fn clear_persisted_credentials() -> Result<()> {
+    update_machine_state(clear_credentials_in_state)
+}
+
+/// 在 CONFIG_UPDATE_LOCK 内清理持久化凭据，成功后原子执行回调（供主动登出与切服使用）。
+pub(crate) fn clear_persisted_credentials_and_commit(on_commit: impl FnOnce()) -> Result<()> {
+    update_machine_state_and_commit(clear_credentials_in_state, on_commit)
+}
+
+/// 在 CONFIG_UPDATE_LOCK 内核对会话代次后清理持久化凭据并推进内存态；
+/// 若代次已过期，则跳过清理且不触发回调。
+pub(crate) fn clear_persisted_credentials_guarded(
+    should_apply: impl FnOnce() -> bool,
+    on_commit: impl FnOnce(),
+) -> (bool, Result<()>) {
+    let _guard = CONFIG_UPDATE_LOCK.lock();
+    if !should_apply() {
+        return (false, Ok(()));
+    }
+    let result = (|| {
+        ensure_machine_dirs()?;
+        let config = load_machine_config()?;
+        let mut state = machine_state_from_config(&config);
+        clear_credentials_in_state(&mut state);
+        save_machine_state(&state)
+    })();
+    on_commit();
+    (true, result)
 }
 
 pub fn ensure_machine_config() -> Result<MachineConfig> {
@@ -1424,6 +1503,46 @@ mod wgvpn_tests {
         assert!(path.ends_with("wireguard-go"));
         #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         assert!(path.ends_with("wireguard"));
+    }
+
+    #[test]
+    fn server_url_change_detection_normalizes_scheme_host_and_trailing_slash() {
+        assert!(!server_url_changed(
+            "https://Example.COM/",
+            " https://example.com "
+        ));
+        assert!(!server_url_changed(
+            "https://cli.p2premote.top/api/",
+            "https://cli.p2premote.top/api"
+        ));
+        assert!(server_url_changed(
+            "https://a.example.com",
+            "https://b.example.com"
+        ));
+    }
+
+    #[test]
+    fn clear_credentials_in_state_clears_tokens_and_device_id_but_keeps_device_uuid() {
+        let mut state = MachineState {
+            auth_token: Some("old-access".to_string()),
+            refresh_token: Some("old-refresh".to_string()),
+            access_token_expires_at: Some(123456),
+            user_email: Some("old@example.com".to_string()),
+            device_id: Some(88),
+            device_uuid: Some("local-machine-uuid".to_string()),
+            device_fingerprint: Some("fp-1".to_string()),
+            ..MachineState::default()
+        };
+
+        clear_credentials_in_state(&mut state);
+
+        assert!(state.auth_token.is_none());
+        assert!(state.refresh_token.is_none());
+        assert!(state.access_token_expires_at.is_none());
+        assert!(state.user_email.is_none());
+        assert!(state.device_id.is_none());
+        assert_eq!(state.device_uuid.as_deref(), Some("local-machine-uuid"));
+        assert_eq!(state.device_fingerprint.as_deref(), Some("fp-1"));
     }
 
     #[test]

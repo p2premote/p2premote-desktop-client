@@ -28,15 +28,21 @@ fn cleanup_passive_attempt(
 pub(super) async fn handle_p2p_start(
     shared: &Arc<Mutex<SharedRuntimeState>>,
     ws_client: &ServiceWsClient,
+    expected_generation: u64,
     source_device_id: i64,
     punch_token: String,
     peer_info: PassivePeerInfo,
 ) -> Result<()> {
-    let legacy_same_account = shared
-        .lock()
-        .current_user_id
-        .zip(Some(peer_info.source_user_id))
-        .is_some_and(|(local_user_id, source_user_id)| local_user_id == source_user_id);
+    let legacy_same_account = {
+        let state = shared.lock();
+        if state.auth_session_generation != expected_generation {
+            return Ok(());
+        }
+        state
+            .current_user_id
+            .zip(Some(peer_info.source_user_id))
+            .is_some_and(|(local_user_id, source_user_id)| local_user_id == source_user_id)
+    };
     if !legacy_same_account {
         // The legacy p2p_start envelope has no attempt_id/approval channel. Do
         // not silently create an unguarded cross-account tunnel; upgraded
@@ -62,11 +68,17 @@ pub(super) async fn handle_p2p_start(
         );
         let _ = stop_wgvpn_job(shared, source_device_id).await;
     }
+    if shared.lock().auth_session_generation != expected_generation {
+        return Ok(());
+    }
     let lan_cidrs = crate::service_access::effective_lan_cidrs(&config);
     // 新请求开始前丢弃同设备旧健康连接的代次，避免旧连接让新会话跳过首次连接看门狗。
     cancel_passive_health_grace(shared, source_device_id);
     {
         let mut state = shared.lock();
+        if state.auth_session_generation != expected_generation {
+            return Ok(());
+        }
         state
             .passive_health_connection_generations
             .remove(&source_device_id);
@@ -100,14 +112,20 @@ pub(super) async fn handle_p2p_start(
         .await
         .map(|info| info.ip)
         .unwrap_or_default();
+    if shared.lock().auth_session_generation != expected_generation {
+        let _ = stop_wgvpn_job(shared, source_device_id).await;
+        return Ok(());
+    }
     let public_port = i64::from(get_rdp_port_from_registry());
     ws_client
         .send_p2p_ready(punch_token, public_ip, public_port, source_device_id)
         .await
         .map_err(|err| anyhow!("failed to send p2p_ready: {}", err))?;
-    update_status(shared, |s| {
-        s.last_error = None;
-    });
+    if shared.lock().auth_session_generation == expected_generation {
+        update_status(shared, |s| {
+            s.last_error = None;
+        });
+    }
     Ok(())
 }
 

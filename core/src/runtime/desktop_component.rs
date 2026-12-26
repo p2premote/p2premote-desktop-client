@@ -12,7 +12,7 @@ use crate::config::{atomic_write_json, install_data_dir, load_machine_config};
 #[cfg(windows)]
 use crate::config::install_root_dir;
 use crate::control::DesktopComponentStatus;
-use crate::device::{register_current_device_auto, rustdesk_tiny_executable_path};
+use crate::device::{register_current_device_auto_checked, rustdesk_tiny_executable_path};
 use anyhow::{anyhow, Context, Result};
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
@@ -1231,16 +1231,28 @@ pub fn verify_sha256(actual_hex: &str, expected_hex: &str) -> Result<()> {
 }
 
 async fn refresh_device_capabilities(shared: &Arc<Mutex<SharedRuntimeState>>) {
-    let logged_in = shared.lock().status.logged_in;
-    if !logged_in {
+    let (enabled, session_gen) = {
+        let state = shared.lock();
+        (
+            state.login_session_enabled && state.status.logged_in,
+            state.auth_session_generation,
+        )
+    };
+    if !enabled {
         return;
     }
     let mut config = match load_machine_config() {
         Ok(cfg) => cfg,
         Err(_) => return,
     };
-    if let Err(err) = register_current_device_auto(&mut config).await {
-        warn!(error = %err, "[DesktopComponent] failed to refresh device capabilities after component change");
+    if let Err(err) = register_current_device_auto_checked(&mut config, || {
+        shared.lock().auth_session_generation == session_gen
+    })
+    .await
+    {
+        if !crate::auth::is_stale_auth_session(&err) {
+            warn!(error = %err, "[DesktopComponent] failed to refresh device capabilities after component change");
+        }
     }
 }
 

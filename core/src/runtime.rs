@@ -6,9 +6,9 @@
 //! - 状态变化时通过持久连接推送 StatusChanged
 
 use crate::auth::{
-    fetch_invite_info, fetch_profile, is_invalid_saved_session, login_and_persist,
-    refresh_with_config, register_by_email_code, reset_password_by_email_code,
-    send_verification_code,
+    fetch_invite_info, fetch_profile, is_invalid_saved_session, is_stale_auth_session,
+    persist_login_and_commit, refresh_with_config_checked, register_by_email_code,
+    reset_password_by_email_code, send_verification_code, StaleAuthSession,
 };
 use crate::auto_keep::{AutoKeepSetting, AutoKeepStatus};
 use crate::config::{derive_control_secret, ensure_machine_config, load_machine_config};
@@ -19,9 +19,10 @@ use crate::control::{
 };
 use crate::device::{
     anonymous_connect, collect_device_status_report, delete_device, generate_connect_code,
-    get_device_list, get_public_network_info, get_rdp_port_from_registry, is_rdp_enabled,
-    mark_current_device_offline, register_current_device_auto, send_device_status_report,
-    set_connect_password, set_device_password, update_device_alias, DeviceStatusReport,
+    get_device_list, get_public_network_info, get_rdp_port_from_registry,
+    is_permanent_device_registration_rejection, is_rdp_enabled, mark_current_device_offline,
+    register_current_device_auto_checked, send_device_status_report, set_connect_password,
+    set_device_password, update_device_alias, DeviceStatusReport,
 };
 use crate::device_identity::{detect_clone, ensure_device_uuid, CloneDetectionResult};
 use crate::error::{code_of, coded, retry_attempt, AppError, ErrorCode};
@@ -155,6 +156,11 @@ pub(super) struct SharedRuntimeState {
     /// 当前 service 生命周期是否已获准使用持久化令牌登录。
     /// service 启动时仅由记住会话 + 自动登录 + token 开启；显式登录后保持到进程退出。
     login_session_enabled: bool,
+    /// 单调递增的认证会话代次：每次登录、登出、切换服务器或会话吊销时递增。
+    /// 后台令牌刷新、设备注册、状态上报与会话失效写回前均需核对该代次一致。
+    auth_session_generation: u64,
+    /// 当前或正在建立的 WS 连接所属的认证会话代次。
+    ws_auth_session_generation: Option<u64>,
     reconnect_requested: bool,
     bootstrap_wake: Arc<Notify>,
     shutdown_requested: bool,
@@ -208,6 +214,13 @@ impl SharedRuntimeState {
         self.bypass_virtual_nic = config.bypass_virtual_nic;
         self.config_server_url = config.server_url.clone();
         p2premote_punch::api::set_bypass_virtual_nic(config.bypass_virtual_nic);
+    }
+
+    pub(super) fn bump_auth_session_generation(&mut self) -> u64 {
+        self.auth_session_generation = self.auth_session_generation.wrapping_add(1);
+        self.ws_auth_session_generation = None;
+        crate::auth::bump_auth_session_generation();
+        self.auth_session_generation
     }
 }
 
@@ -485,22 +498,40 @@ fn generate_temporary_password() -> String {
         .collect()
 }
 
-async fn rotate_invite_temporary_password(shared: &Arc<Mutex<SharedRuntimeState>>) -> Result<()> {
+async fn rotate_invite_temporary_password_for_generation(
+    shared: &Arc<Mutex<SharedRuntimeState>>,
+    expected_generation: u64,
+) -> Result<()> {
+    if shared.lock().auth_session_generation != expected_generation {
+        return Ok(());
+    }
     let mut config = load_machine_config()?;
     let password = generate_temporary_password();
     set_connect_password(&mut config, &password).await?;
-    // 密码已在服务器端生效；持久化失败只影响重启后复用，不应视为轮换失败。
-    if let Err(err) = crate::config::update_machine_state(|state| {
-        state.invite_temporary_password = Some(password.clone());
-    }) {
-        warn!(
-            "[ServiceRuntime] persist rotated invite password failed: {}",
-            err
-        );
+    if shared.lock().auth_session_generation != expected_generation {
+        return Ok(());
     }
-    update_status(shared, |status| {
-        status.invite_temporary_password = Some(password);
-    });
+    // 密码已在服务器端生效；持久化失败只影响重启后复用，不应视为轮换失败。
+    match crate::config::update_machine_state_if(
+        || shared.lock().auth_session_generation == expected_generation,
+        |state| {
+            state.invite_temporary_password = Some(password.clone());
+        },
+    ) {
+        Ok(false) => return Ok(()),
+        Ok(true) => {}
+        Err(err) => {
+            warn!(
+                "[ServiceRuntime] persist rotated invite password failed: {}",
+                err
+            );
+        }
+    }
+    if shared.lock().auth_session_generation == expected_generation {
+        update_status(shared, |status| {
+            status.invite_temporary_password = Some(password);
+        });
+    }
     Ok(())
 }
 
@@ -706,9 +737,12 @@ pub async fn run_service_foreground() -> Result<()> {
     let mut bootstrap_tick = interval(Duration::from_secs(60));
 
     if !EXTERNAL_SHUTDOWN_REQUESTED.load(Ordering::SeqCst) {
-        if let Err(err) = bootstrap_service(&shared, &ws_client, event_tx.clone()).await {
+        let initial_session_gen = shared.lock().auth_session_generation;
+        if let Err(err) =
+            bootstrap_service(&shared, &ws_client, event_tx.clone(), initial_session_gen).await
+        {
             info!("[ServiceRuntime] initial bootstrap failed: {}", err);
-            handle_bootstrap_error(&shared, &ws_client, err).await;
+            handle_bootstrap_error(&shared, &ws_client, initial_session_gen, err).await;
         } else {
             info!("[ServiceRuntime] initial bootstrap succeeded");
         }
@@ -741,6 +775,7 @@ pub async fn run_service_foreground() -> Result<()> {
                 let report_lock = maintenance_lock.clone();
                 tokio::spawn(async move {
                     let _maintenance_guard = report_lock.lock().await;
+                    let session_gen = report_shared.lock().auth_session_generation;
                     let mut report_state = report_state.lock().await;
                     let (last_status, last_report_at) = &mut *report_state;
                     if let Err(err) = maybe_report_device_status(
@@ -748,8 +783,12 @@ pub async fn run_service_foreground() -> Result<()> {
                         last_status,
                         last_report_at,
                     ).await {
-                        warn!("[ServiceRuntime] device status report failed: {}", err);
-                        set_last_error(&report_shared, err.to_string());
+                        if !is_stale_auth_session(&err)
+                            && report_shared.lock().auth_session_generation == session_gen
+                        {
+                            warn!("[ServiceRuntime] device status report failed: {}", err);
+                            set_last_error(&report_shared, err.to_string());
+                        }
                     }
                 });
             }
@@ -759,9 +798,14 @@ pub async fn run_service_foreground() -> Result<()> {
                 let refresh_lock = maintenance_lock.clone();
                 tokio::spawn(async move {
                     let _maintenance_guard = refresh_lock.lock().await;
+                    let session_gen = refresh_shared.lock().auth_session_generation;
                     if let Err(err) = maybe_refresh_auth(&refresh_shared, &refresh_wake).await {
-                        warn!("[ServiceRuntime] auth refresh failed: {}", err);
-                        set_last_error(&refresh_shared, err.to_string());
+                        if !is_stale_auth_session(&err)
+                            && refresh_shared.lock().auth_session_generation == session_gen
+                        {
+                            warn!("[ServiceRuntime] auth refresh failed: {}", err);
+                            set_last_error(&refresh_shared, err.to_string());
+                        }
                     }
                 });
             }
@@ -769,16 +813,25 @@ pub async fn run_service_foreground() -> Result<()> {
                 if let Some(event) = maybe_event {
                     match event {
                         WsEvent::Connected => {
-                            info!("[ServiceRuntime] WebSocket connected");
-                            update_status(&shared, |s| {
-                                s.ws_connected = true;
-                                s.last_error = None;
-                            });
+                            if handle_ws_connected(&shared, &ws_client).await {
+                                info!("[ServiceRuntime] WebSocket connected");
+                            }
                         }
                         WsEvent::SessionRevoked => {
-                            ws_client.disconnect().await;
-                            if let Err(err) = invalidate_saved_session(&shared).await {
-                                error!("Failed to clear revoked session: {}", err);
+                            let revoked_gen = {
+                                let state = shared.lock();
+                                (state.ws_auth_session_generation
+                                    == Some(state.auth_session_generation))
+                                .then_some(state.auth_session_generation)
+                            };
+                            if let Some(session_gen) = revoked_gen {
+                                disconnect_ws_and_mark_disconnected(&shared, &ws_client).await;
+                                if let Err(err) =
+                                    invalidate_saved_session_for_generation(&shared, session_gen)
+                                        .await
+                                {
+                                    error!("Failed to clear revoked session: {}", err);
+                                }
                             }
                         }
                         WsEvent::Disconnected => {
@@ -804,25 +857,43 @@ pub async fn run_service_foreground() -> Result<()> {
                                 "[ServiceRuntime] P2P start request: source_device_id={}",
                                 source_device_id
                             );
-                            if let Err(err) = handle_p2p_start(
-                                &shared,
-                                &ws_client,
-                                source_device_id,
-                                punch_token,
-                                PassivePeerInfo {
-                                    source_user_id,
-                                    source_username,
-                                    source_email,
-                                    source_device_name,
-                                    source_device_alias,
-                                    source_public_ip,
-                                },
-                            )
-                            .await
-                            {
-                                info!("[ServiceRuntime] P2P start failed: {}", err);
-                                set_last_error(&shared, err.to_string());
-                            }
+                            let (session_gen, peer_lock) = {
+                                let mut state = shared.lock();
+                                let session_gen = state.auth_session_generation;
+                                let lock = state
+                                    .p2p_notify_locks
+                                    .entry(source_device_id)
+                                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+                                    .clone();
+                                (session_gen, lock)
+                            };
+                            let p2p_shared = shared.clone();
+                            let p2p_ws = ws_client.clone();
+                            tokio::spawn(async move {
+                                let _peer_guard = peer_lock.lock().await;
+                                if let Err(err) = handle_p2p_start(
+                                    &p2p_shared,
+                                    &p2p_ws,
+                                    session_gen,
+                                    source_device_id,
+                                    punch_token,
+                                    PassivePeerInfo {
+                                        source_user_id,
+                                        source_username,
+                                        source_email,
+                                        source_device_name,
+                                        source_device_alias,
+                                        source_public_ip,
+                                    },
+                                )
+                                .await
+                                {
+                                    if p2p_shared.lock().auth_session_generation == session_gen {
+                                        info!("[ServiceRuntime] P2P start failed: {}", err);
+                                        set_last_error(&p2p_shared, err.to_string());
+                                    }
+                                }
+                            });
                         }
                         WsEvent::P2PNotify {
                             connection_id,
@@ -857,11 +928,31 @@ pub async fn run_service_foreground() -> Result<()> {
                             });
                         }
                         WsEvent::TempPasswordConsumed { device_id } => {
-                            info!("[ServiceRuntime] temporary password consumed for device_id={}", device_id);
-                            if let Err(err) = rotate_invite_temporary_password(&shared).await {
-                                info!("[ServiceRuntime] rotate temporary password failed: {}", err);
-                                set_last_error(&shared, err.to_string());
-                            }
+                            info!(
+                                "[ServiceRuntime] temporary password consumed for device_id={}",
+                                device_id
+                            );
+                            let session_gen = shared.lock().auth_session_generation;
+                            let rotate_shared = shared.clone();
+                            tokio::spawn(async move {
+                                if let Err(err) = rotate_invite_temporary_password_for_generation(
+                                    &rotate_shared,
+                                    session_gen,
+                                )
+                                .await
+                                {
+                                    if !is_stale_auth_session(&err)
+                                        && rotate_shared.lock().auth_session_generation
+                                            == session_gen
+                                    {
+                                        info!(
+                                            "[ServiceRuntime] rotate temporary password failed: {}",
+                                            err
+                                        );
+                                        set_last_error(&rotate_shared, err.to_string());
+                                    }
+                                }
+                            });
                         }
                         WsEvent::WOLRequest {
                             request_id,
@@ -930,11 +1021,56 @@ fn spawn_bootstrap_maintenance(
 ) {
     tokio::spawn(async move {
         let _maintenance_guard = maintenance_lock.lock().await;
-        if let Err(err) = bootstrap_service(&shared, &ws_client, event_tx).await {
-            info!("[ServiceRuntime] bootstrap {} failed: {}", reason, err);
-            handle_bootstrap_error(&shared, &ws_client, err).await;
+        let session_gen = shared.lock().auth_session_generation;
+        if let Err(err) = bootstrap_service(&shared, &ws_client, event_tx, session_gen).await {
+            if !is_stale_auth_session(&err) {
+                info!("[ServiceRuntime] bootstrap {} failed: {}", reason, err);
+            }
+            handle_bootstrap_error(&shared, &ws_client, session_gen, err).await;
         }
     });
+}
+
+/// 强制断开 WS 并立即清除 `status.ws_connected`（广播状态变化），
+/// 避免 `ws_client.disconnect()` abort 消息循环且后续重连失败时残留 `ws_connected = true`。
+pub(super) async fn disconnect_ws_and_mark_disconnected(
+    shared: &Arc<Mutex<SharedRuntimeState>>,
+    ws_client: &ServiceWsClient,
+) {
+    ws_client.disconnect().await;
+    let was_connected = {
+        let mut state = shared.lock();
+        state.ws_auth_session_generation = None;
+        state.status.ws_connected
+    };
+    if was_connected {
+        update_status(shared, |status| {
+            status.ws_connected = false;
+        });
+    }
+}
+
+/// 仅当当前 WS 连接代次已通过 Pong 确认且与当前认证会话代次一致时，才将 `ws_connected` 置为 true。
+pub(super) async fn handle_ws_connected(
+    shared: &Arc<Mutex<SharedRuntimeState>>,
+    ws_client: &ServiceWsClient,
+) -> bool {
+    if !ws_client.is_current_generation_confirmed().await {
+        return false;
+    }
+    let is_current_session = {
+        let state = shared.lock();
+        state.login_session_enabled
+            && state.ws_auth_session_generation == Some(state.auth_session_generation)
+    };
+    if !is_current_session {
+        return false;
+    }
+    update_status(shared, |s| {
+        s.ws_connected = true;
+        s.last_error = None;
+    });
+    true
 }
 
 pub fn request_shutdown() {
@@ -955,6 +1091,7 @@ async fn bootstrap_service(
     shared: &Arc<Mutex<SharedRuntimeState>>,
     ws_client: &ServiceWsClient,
     event_tx: mpsc::UnboundedSender<WsEvent>,
+    session_gen: u64,
 ) -> Result<()> {
     let mut config = load_machine_config()?;
     let reconnect_requested = shared.lock().reconnect_requested;
@@ -978,7 +1115,7 @@ async fn bootstrap_service(
     match &clone_result {
         CloneDetectionResult::CloneDetected => {
             info!("[device-identity] desktop clone detected; device identity rebuilt");
-            ws_client.disconnect().await;
+            disconnect_ws_and_mark_disconnected(shared, ws_client).await;
             cancel_all_wgvpn_jobs(shared).await;
             update_status(shared, |status| {
                 status.device_identity_rebuilt = true;
@@ -1001,7 +1138,10 @@ async fn bootstrap_service(
     // Token 始终需要持久化供当前 service 生命周期调用 API，但只有用户明确开启
     // “记住会话 + 自动登录”时，新的 service 进程才可据此恢复登录。
     if !shared.lock().login_session_enabled {
-        ws_client.disconnect().await;
+        disconnect_ws_and_mark_disconnected(shared, ws_client).await;
+        if shared.lock().auth_session_generation != session_gen {
+            return Ok(());
+        }
         update_status(shared, |status| {
             status.logged_in = false;
             status.ws_connected = false;
@@ -1013,7 +1153,10 @@ async fn bootstrap_service(
     }
 
     if config.auth_token.is_none() || config.refresh_token.is_none() {
-        ws_client.disconnect().await;
+        disconnect_ws_and_mark_disconnected(shared, ws_client).await;
+        if shared.lock().auth_session_generation != session_gen {
+            return Ok(());
+        }
         update_status(shared, |s| {
             s.logged_in = false;
             s.ws_connected = false;
@@ -1025,7 +1168,14 @@ async fn bootstrap_service(
     }
 
     if token_expires_soon(config.access_token_expires_at, 300) {
-        let _ = refresh_with_config(&mut config).await?;
+        let _ = refresh_with_config_checked(&mut config, || {
+            shared.lock().auth_session_generation == session_gen
+        })
+        .await?;
+    }
+
+    if shared.lock().auth_session_generation != session_gen {
+        return Ok(());
     }
 
     // Keep the account identity in process memory only. This is needed before
@@ -1033,41 +1183,57 @@ async fn bootstrap_service(
     // passive side can classify same-account versus cross-account requests.
     if shared.lock().current_user_id.is_none() {
         let profile = fetch_profile(&mut config).await?;
-        shared.lock().current_user_id = Some(profile.user_id);
+        let mut state = shared.lock();
+        if state.auth_session_generation != session_gen {
+            return Ok(());
+        }
+        state.current_user_id = Some(profile.user_id);
     }
 
     let mut current_device = None;
     if config.device_id.is_none() || config.device_uuid.is_none() {
         if shared.lock().device_registration_abandoned {
-            // 注册已被服务端拒绝（如设备数超限）：不再周期重试，横幅状态
+            // 注册已被服务端明确业务拒绝（如设备数超限）：不再周期重试，横幅状态
             // 已暴露给 UI。重新登录或 service 重启后才会再试。静默返回，
             // 避免每分钟刷一条 error 日志并重推 status。
             return Ok(());
         }
-        match register_current_device_auto(&mut config).await {
+        match register_current_device_auto_checked(&mut config, || {
+            shared.lock().auth_session_generation == session_gen
+        })
+        .await
+        {
             Ok(device) => {
+                if shared.lock().auth_session_generation != session_gen {
+                    return Ok(());
+                }
                 current_device = Some(device);
                 update_status(shared, |s| {
                     s.device_registration_error = None;
                 });
             }
             Err(err) => {
-                // 注册失败（如设备数达到账号上限）不影响登录态，logged_in 仍为
-                // true；错误必须写入专用字段，否则 UI 只会看到本机从设备列表
-                // 消失而没有任何提示。标记放弃后本轮 service 生命周期内不再
-                // 自动重试。
-                update_status(shared, |s| {
-                    s.device_registration_error = Some(err.to_string());
-                });
-                shared.lock().device_registration_abandoned = true;
+                if is_stale_auth_session(&err)
+                    || shared.lock().auth_session_generation != session_gen
+                {
+                    return Ok(());
+                }
+                let _ = record_device_registration_failure(shared, session_gen, &err);
                 return Err(err);
             }
         }
     }
 
     if reconnect_requested || !ws_client.is_connected().await {
-        ws_client.disconnect().await;
-        ws_client
+        disconnect_ws_and_mark_disconnected(shared, ws_client).await;
+        {
+            let mut state = shared.lock();
+            if state.auth_session_generation != session_gen || !state.login_session_enabled {
+                return Ok(());
+            }
+            state.ws_auth_session_generation = Some(session_gen);
+        }
+        if let Err(err) = ws_client
             .connect(
                 &config.server_url,
                 config.auth_token.as_deref().unwrap_or_default(),
@@ -1076,8 +1242,24 @@ async fn bootstrap_service(
                 event_tx,
             )
             .await
-            .map_err(|err| anyhow!("failed to connect service websocket: {}", err))?;
+        {
+            let mut state = shared.lock();
+            if state.ws_auth_session_generation == Some(session_gen) {
+                state.ws_auth_session_generation = None;
+            }
+            return Err(anyhow!("failed to connect service websocket: {}", err));
+        }
+        if shared.lock().auth_session_generation != session_gen
+            || !shared.lock().login_session_enabled
+        {
+            disconnect_ws_and_mark_disconnected(shared, ws_client).await;
+            return Ok(());
+        }
         shared.lock().reconnect_requested = false;
+    }
+
+    if shared.lock().auth_session_generation != session_gen {
+        return Ok(());
     }
 
     update_status(shared, |s| {
@@ -1102,12 +1284,25 @@ async fn maybe_report_device_status(
     last_status: &mut Option<DeviceStatusReport>,
     last_report_at: &mut Option<Instant>,
 ) -> Result<()> {
+    let (login_enabled, session_gen) = {
+        let state = shared.lock();
+        (state.login_session_enabled, state.auth_session_generation)
+    };
+    if !login_enabled {
+        return Ok(());
+    }
     let _report_guard = crate::device::lock_status_report().await;
     let mut config = load_machine_config()?;
     if config.auth_token.is_none() || config.device_id.is_none() {
         return Ok(());
     }
     let status = collect_device_status_report(&mut config).await?;
+    {
+        let state = shared.lock();
+        if !state.login_session_enabled || state.auth_session_generation != session_gen {
+            return Ok(());
+        }
+    }
     let status_changed = last_status.as_ref() != Some(&status);
     let fallback_due = last_report_at
         .map(|at| at.elapsed() >= Duration::from_secs(DEVICE_STATUS_REPORT_FALLBACK_SECS))
@@ -1116,6 +1311,9 @@ async fn maybe_report_device_status(
         return Ok(());
     }
     send_device_status_report(&mut config, &status).await?;
+    if shared.lock().auth_session_generation != session_gen {
+        return Ok(());
+    }
     *last_status = Some(status);
     *last_report_at = Some(Instant::now());
     update_status(shared, |s| {
@@ -1130,7 +1328,10 @@ async fn refresh_network_info(shared: &Arc<Mutex<SharedRuntimeState>>) -> Result
     let public_ip = (!public_network.ip.is_empty()).then(|| public_network.ip.clone());
     let public_ip_location =
         (!public_network.location.is_empty()).then(|| public_network.location.clone());
-    if config.auth_token.is_some() && config.device_id.is_some() {
+    if shared.lock().login_session_enabled
+        && config.auth_token.is_some()
+        && config.device_id.is_some()
+    {
         // 状态上报是尽力而为，并复用全局串行上报通道重新读取最新配置，
         // 避免公网探测期间目录被修改后旧快照覆盖服务端状态。
         if let Err(err) = crate::device::report_latest_device_status_serialized().await {
@@ -1152,14 +1353,34 @@ async fn maybe_refresh_auth(
     shared: &Arc<Mutex<SharedRuntimeState>>,
     wake: &Arc<Notify>,
 ) -> Result<()> {
+    let (login_enabled, session_gen) = {
+        let state = shared.lock();
+        (state.login_session_enabled, state.auth_session_generation)
+    };
+    if !login_enabled {
+        return Ok(());
+    }
     let mut config = load_machine_config()?;
     if config.refresh_token.is_none() {
         return Ok(());
     }
     if token_expires_soon(config.access_token_expires_at, 600) {
-        let _ = refresh_with_config(&mut config).await?;
-        shared.lock().reconnect_requested = true;
-        wake.notify_one();
+        match refresh_with_config_checked(&mut config, || {
+            shared.lock().auth_session_generation == session_gen
+        })
+        .await
+        {
+            Ok(_) => {
+                let mut state = shared.lock();
+                if state.auth_session_generation == session_gen && state.login_session_enabled {
+                    state.reconnect_requested = true;
+                    drop(state);
+                    wake.notify_one();
+                }
+            }
+            Err(err) if is_stale_auth_session(&err) => return Ok(()),
+            Err(err) => return Err(err),
+        }
     }
     Ok(())
 }
@@ -1171,52 +1392,147 @@ fn set_last_error(shared: &Arc<Mutex<SharedRuntimeState>>, error: String) {
     });
 }
 
+fn contains_standalone_http_code(text: &str, code: &str) -> bool {
+    let bytes = text.as_bytes();
+    let code_bytes = code.as_bytes();
+    if code_bytes.is_empty() || bytes.len() < code_bytes.len() {
+        return false;
+    }
+    for start in 0..=(bytes.len() - code_bytes.len()) {
+        if &bytes[start..start + code_bytes.len()] != code_bytes {
+            continue;
+        }
+        let left_ok = start == 0 || !bytes[start - 1].is_ascii_digit();
+        let right_idx = start + code_bytes.len();
+        let right_ok = right_idx == bytes.len() || !bytes[right_idx].is_ascii_digit();
+        if left_ok && right_ok {
+            return true;
+        }
+    }
+    false
+}
+
 fn is_auth_session_error(error: &anyhow::Error) -> bool {
+    if is_stale_auth_session(error) {
+        return false;
+    }
     if is_invalid_saved_session(error) {
         return true;
     }
     let error = error.to_string().to_ascii_lowercase();
+    if contains_standalone_http_code(&error, "401") {
+        return true;
+    }
     [
-        "401",
-        "403",
         "unauthorized",
-        "forbidden",
         "invalid token",
         "expired token",
         "token expired",
+        "token revoked",
+        "session revoked",
+        "device revoked",
         "invalid credentials",
         "无效或已过期的令牌",
         "令牌已过期",
+        "会话已失效",
+        "会话已被吊销",
+        "设备已被吊销",
         "用户名或密码错误",
     ]
     .iter()
     .any(|needle| error.contains(needle))
 }
 
-/// 主动登出与会话吊销共用的内存会话态与自动保持状态重置；
-/// 重连意图与对外状态提示由调用方按各自路径语义分别处理。
-pub(super) fn reset_session_memory_state(
+pub(super) fn record_device_registration_failure(
     shared: &Arc<Mutex<SharedRuntimeState>>,
-    reconnect_requested: bool,
-) {
-    let mut state = shared.lock();
-    state.current_user_id = None;
-    state.login_session_enabled = false;
-    state.reconnect_requested = reconnect_requested;
-    state.device_registration_abandoned = false;
-    clear_auto_keep_runtime_state(&mut state);
+    expected_generation: u64,
+    err: &anyhow::Error,
+) -> bool {
+    if shared.lock().auth_session_generation != expected_generation {
+        return false;
+    }
+    if is_permanent_device_registration_rejection(err) {
+        update_status(shared, |s| {
+            s.device_registration_error = Some(err.to_string());
+        });
+        let mut state = shared.lock();
+        if state.auth_session_generation == expected_generation {
+            state.device_registration_abandoned = true;
+        }
+        true
+    } else {
+        false
+    }
 }
 
-async fn invalidate_saved_session(shared: &Arc<Mutex<SharedRuntimeState>>) -> Result<()> {
+/// 切换 server_url 时先清理旧服务器的持久化凭据、WS 连接与内存会话态（保留 device_uuid），
+/// 防止将旧服务器令牌与 device_id 发送给新服务器。
+pub(super) async fn clear_session_for_server_url_change(
+    shared: &Arc<Mutex<SharedRuntimeState>>,
+    new_config: &crate::config::MachineConfig,
+) -> Result<()> {
     crate::traversal::cancel_ws_sessions();
     cancel_all_active_tunnel_jobs(shared);
     cancel_all_wgvpn_jobs(shared).await;
-    let cleared = crate::config::clear_persisted_credentials();
-    reset_session_memory_state(shared, false);
+    let ws_client = shared.lock().ws_client.clone();
+    if let Some(ws_client) = ws_client {
+        disconnect_ws_and_mark_disconnected(shared, &ws_client).await;
+    }
+    crate::config::clear_persisted_credentials_and_commit(|| {
+        let mut state = shared.lock();
+        state.bump_auth_session_generation();
+        reset_session_memory_state_locked(&mut state, false);
+        state.apply_connection_config(new_config);
+    })?;
+    update_status(shared, |s| {
+        s.logged_in = false;
+        s.ws_connected = false;
+        s.device_id = None;
+        s.current_device = None;
+        s.last_error = None;
+        s.device_registration_error = None;
+    });
+    Ok(())
+}
+
+pub(super) fn reset_session_memory_state_locked(
+    state: &mut SharedRuntimeState,
+    reconnect_requested: bool,
+) {
+    state.current_user_id = None;
+    state.login_session_enabled = false;
+    state.ws_auth_session_generation = None;
+    state.reconnect_requested = reconnect_requested;
+    state.device_registration_abandoned = false;
+    clear_auto_keep_runtime_state(state);
+}
+
+pub(super) async fn invalidate_saved_session_for_generation(
+    shared: &Arc<Mutex<SharedRuntimeState>>,
+    expected_generation: u64,
+) -> Result<bool> {
+    if shared.lock().auth_session_generation != expected_generation {
+        return Ok(false);
+    }
+    crate::traversal::cancel_ws_sessions();
+    cancel_all_active_tunnel_jobs(shared);
+    cancel_all_wgvpn_jobs(shared).await;
+    let (applied, cleared) = crate::config::clear_persisted_credentials_guarded(
+        || shared.lock().auth_session_generation == expected_generation,
+        || {
+            let mut state = shared.lock();
+            state.bump_auth_session_generation();
+            reset_session_memory_state_locked(&mut state, false);
+        },
+    );
+    if !applied {
+        return Ok(false);
+    }
     update_status(shared, |status| {
         status.logged_in = false;
         status.ws_connected = false;
         status.device_id = None;
+        status.current_device = None;
         status.device_registration_error = None;
         status.last_error = Some(localized_message(
             status.locale.as_deref(),
@@ -1224,23 +1540,34 @@ async fn invalidate_saved_session(shared: &Arc<Mutex<SharedRuntimeState>>) -> Re
             &[],
         ));
     });
-    cleared
+    cleared.map(|()| true)
+}
+
+#[allow(dead_code)]
+async fn invalidate_saved_session(shared: &Arc<Mutex<SharedRuntimeState>>) -> Result<()> {
+    let current_gen = shared.lock().auth_session_generation;
+    let _ = invalidate_saved_session_for_generation(shared, current_gen).await?;
+    Ok(())
 }
 
 async fn handle_bootstrap_error(
     shared: &Arc<Mutex<SharedRuntimeState>>,
     ws_client: &ServiceWsClient,
+    expected_generation: u64,
     err: anyhow::Error,
 ) {
+    if is_stale_auth_session(&err) || shared.lock().auth_session_generation != expected_generation {
+        return;
+    }
     if !is_auth_session_error(&err) {
         set_last_error(shared, err.to_string());
         return;
     }
 
     warn!("[ServiceRuntime] saved session is no longer valid; signing out");
-    ws_client.disconnect().await;
-    match invalidate_saved_session(shared).await {
-        Ok(()) => {}
+    disconnect_ws_and_mark_disconnected(shared, ws_client).await;
+    match invalidate_saved_session_for_generation(shared, expected_generation).await {
+        Ok(_) => {}
         Err(clear_err) => error!(
             "[ServiceRuntime] failed to clear invalid saved credentials: {}",
             clear_err
@@ -1785,18 +2112,262 @@ mod tests {
     }
 
     #[test]
-    fn websocket_auth_failures_are_not_retried_as_network_errors() {
-        assert!(is_auth_session_error(&anyhow::anyhow!(
+    fn websocket_auth_failures_are_narrowed_and_ignore_http_403() {
+        // P2-08: 网关/代理/WAF 返回的 HTTP 403 / forbidden 不应触发强制登出清凭据
+        assert!(!is_auth_session_error(&anyhow::anyhow!(
             "failed to connect service websocket: HTTP error: 403 Forbidden"
+        )));
+        assert!(!is_auth_session_error(&anyhow::anyhow!("403 Forbidden")));
+        assert!(!is_auth_session_error(&anyhow::anyhow!(
+            "cloudflare waf forbidden"
+        )));
+        assert!(!is_auth_session_error(&anyhow::anyhow!(
+            "port 4010 connection refused"
+        )));
+        // 明确认证失效错误（401 / InvalidSavedSession / token 失效 / 会话吊销）仍触发清理
+        assert!(is_auth_session_error(&anyhow::anyhow!(
+            "failed to connect service websocket: HTTP error: 401 Unauthorized"
         )));
         assert!(is_auth_session_error(&anyhow::anyhow!("401 Unauthorized")));
         assert!(is_auth_session_error(&anyhow::anyhow!("expired token")));
+        assert!(is_auth_session_error(&anyhow::anyhow!("session revoked")));
+        assert!(is_auth_session_error(&anyhow::anyhow!(
+            crate::auth::InvalidSavedSession {
+                code: 1004,
+                message: "invalid token".to_string(),
+            }
+        )));
+        assert!(!is_auth_session_error(&anyhow::anyhow!(StaleAuthSession)));
         assert!(!is_auth_session_error(&anyhow::anyhow!(
             "connection reset by peer"
         )));
         assert!(!is_auth_session_error(&anyhow::anyhow!(
             "operation timed out"
         )));
+    }
+
+    #[tokio::test]
+    async fn stale_invalidation_and_bootstrap_error_do_not_clear_newer_login_session() {
+        // P1-09: 旧代次的会话失效或刷新失败在换号/重新登录后返回，不得清掉新会话。
+        let shared = Arc::new(Mutex::new(SharedRuntimeState::default()));
+        let ws_client = ServiceWsClient::new();
+        let old_gen = {
+            let mut state = shared.lock();
+            state.current_user_id = Some(100);
+            state.login_session_enabled = true;
+            state.status.logged_in = true;
+            state.status.device_id = Some(10);
+            state.auth_session_generation
+        };
+
+        // 模拟登出并重新登录为新用户（代次递增）
+        {
+            let mut state = shared.lock();
+            state.bump_auth_session_generation();
+            state.current_user_id = Some(200);
+            state.login_session_enabled = true;
+            state.status.logged_in = true;
+            state.status.device_id = Some(20);
+            state.status.last_error = None;
+        }
+
+        let applied = invalidate_saved_session_for_generation(&shared, old_gen)
+            .await
+            .unwrap();
+        assert!(!applied);
+
+        handle_bootstrap_error(
+            &shared,
+            &ws_client,
+            old_gen,
+            anyhow::anyhow!(crate::auth::InvalidSavedSession {
+                code: 401,
+                message: "old token expired".to_string(),
+            }),
+        )
+        .await;
+
+        let state = shared.lock();
+        assert_eq!(state.current_user_id, Some(200));
+        assert!(state.login_session_enabled);
+        assert!(state.status.logged_in);
+        assert_eq!(state.status.device_id, Some(20));
+        assert!(state.status.last_error.is_none());
+    }
+
+    #[tokio::test]
+    async fn background_report_and_refresh_skip_when_login_session_disabled() {
+        // P1-10: 关闭自动登录（login_session_enabled = false）时，后台周期上报与续期必须直接跳过。
+        let shared = Arc::new(Mutex::new(SharedRuntimeState::default()));
+        assert!(!shared.lock().login_session_enabled);
+
+        let mut last_status = None;
+        let mut last_report_at = None;
+        maybe_report_device_status(&shared, &mut last_status, &mut last_report_at)
+            .await
+            .unwrap();
+        assert!(last_status.is_none());
+        assert!(last_report_at.is_none());
+        assert!(shared.lock().status.last_heartbeat_at.is_none());
+
+        let wake = Arc::new(Notify::new());
+        maybe_refresh_auth(&shared, &wake).await.unwrap();
+        assert!(!shared.lock().reconnect_requested);
+    }
+
+    #[test]
+    fn transient_device_registration_failure_preserves_periodic_retry() {
+        // P1-11: 临时故障（超时、5xx、连接失败）不得设置 device_registration_abandoned；
+        // 仅明确业务拒绝（DeviceRegistrationRejected）置放弃标志。
+        let shared = Arc::new(Mutex::new(SharedRuntimeState::default()));
+        let session_gen = shared.lock().auth_session_generation;
+
+        let transient = anyhow::anyhow!("register device transient http error: 503 Service Unavailable");
+        assert!(!record_device_registration_failure(&shared, session_gen, &transient));
+        assert!(!shared.lock().device_registration_abandoned);
+        assert!(shared.lock().status.device_registration_error.is_none());
+
+        let permanent = anyhow::anyhow!(crate::device::DeviceRegistrationRejected {
+            http_status: 400,
+            api_code: 2051,
+            message: "device limit reached".to_string(),
+        });
+        assert!(record_device_registration_failure(&shared, session_gen, &permanent));
+        assert!(shared.lock().device_registration_abandoned);
+        assert_eq!(
+            shared.lock().status.device_registration_error.as_deref(),
+            Some("device limit reached")
+        );
+    }
+
+    #[tokio::test]
+    async fn server_url_change_clears_session_and_device_id_while_preserving_device_uuid() {
+        // P1-14: 切换 server_url 清空旧会话与 device_id，递增代次并保留本机 device_uuid。
+        let shared = Arc::new(Mutex::new(SharedRuntimeState::default()));
+        let initial_gen = {
+            let mut state = shared.lock();
+            state.config_server_url = "https://old.example.com".to_string();
+            state.current_user_id = Some(42);
+            state.login_session_enabled = true;
+            state.reconnect_requested = true;
+            state.status.logged_in = true;
+            state.status.ws_connected = true;
+            state.status.device_id = Some(77);
+            state.status.device_uuid = Some("keep-device-uuid-001".to_string());
+            state.auth_session_generation
+        };
+
+        let mut new_config = crate::config::MachineConfig::default();
+        new_config.server_url = "https://new.example.com".to_string();
+
+        clear_session_for_server_url_change(&shared, &new_config)
+            .await
+            .unwrap();
+
+        let state = shared.lock();
+        assert_eq!(state.auth_session_generation, initial_gen + 1);
+        assert_eq!(state.config_server_url, "https://new.example.com");
+        assert!(state.current_user_id.is_none());
+        assert!(!state.login_session_enabled);
+        assert!(!state.reconnect_requested);
+        assert!(!state.status.logged_in);
+        assert!(!state.status.ws_connected);
+        assert!(state.status.device_id.is_none());
+        assert_eq!(
+            state.status.device_uuid.as_deref(),
+            Some("keep-device-uuid-001")
+        );
+    }
+
+    #[tokio::test]
+    async fn forced_reconnect_disconnect_clears_ws_connected_and_rejects_stale_connected_event() {
+        // P2-12: disconnect 立即清除 ws_connected 并广播状态变更；
+        // 断开期间或重连失败时过时 WsEvent::Connected 不得误将 ws_connected 置回 true。
+        use futures_util::{SinkExt, StreamExt};
+
+        let shared = Arc::new(Mutex::new(SharedRuntimeState::default()));
+        let (status_tx, mut status_rx) = tokio::sync::broadcast::channel(16);
+        let ws_client = ServiceWsClient::new();
+        {
+            let mut state = shared.lock();
+            state.status_tx = Some(status_tx);
+            state.login_session_enabled = true;
+            state.ws_auth_session_generation = Some(state.auth_session_generation);
+            state.status.ws_connected = true;
+        }
+
+        disconnect_ws_and_mark_disconnected(&shared, &ws_client).await;
+        assert!(!shared.lock().status.ws_connected);
+        let broadcasted = status_rx.try_recv().expect("status change should broadcast");
+        assert!(!broadcasted.ws_connected);
+
+        // 重连失败或尚未连接时，过时 Connected 事件不得恢复 ws_connected
+        assert!(!handle_ws_connected(&shared, &ws_client).await);
+        assert!(!shared.lock().status.ws_connected);
+
+        // 真正重新连接并在当前代次收到 Pong 后，handle_ws_connected 才置 true
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (event_tx, mut event_rx) = mpsc::unbounded_channel();
+        {
+            let mut state = shared.lock();
+            state.ws_auth_session_generation = Some(state.auth_session_generation);
+        }
+        let (connect_res, mut server_ws) = tokio::join!(
+            ws_client.connect(&url, "tok", 1, "dev-uuid", event_tx),
+            async {
+                let (stream, _) = listener.accept().await.unwrap();
+                tokio_tungstenite::accept_async(stream).await.unwrap()
+            }
+        );
+        connect_res.unwrap();
+        // 尚未收到 Pong 前不应置 true
+        assert!(!handle_ws_connected(&shared, &ws_client).await);
+        assert!(!shared.lock().status.ws_connected);
+
+        // 服务端读取客户端 Ping 并冲刷自动 Pong，等待 WsEvent::Connected
+        assert!(matches!(
+            server_ws.next().await,
+            Some(Ok(tokio_tungstenite::tungstenite::Message::Ping(_)))
+        ));
+        server_ws.flush().await.unwrap();
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(5), event_rx.recv())
+                .await
+                .unwrap(),
+            Some(WsEvent::Connected)
+        ));
+        assert!(handle_ws_connected(&shared, &ws_client).await);
+        assert!(shared.lock().status.ws_connected);
+
+        disconnect_ws_and_mark_disconnected(&shared, &ws_client).await;
+        assert!(!shared.lock().status.ws_connected);
+    }
+
+    #[tokio::test]
+    async fn background_ws_slow_handlers_skip_when_session_generation_changes() {
+        // P2-14: 后台慢任务（P2PStart 与 TempPasswordConsumed）在会话代次过期后直接跳过写回。
+        let shared = Arc::new(Mutex::new(SharedRuntimeState::default()));
+        let ws_client = ServiceWsClient::new();
+        let old_gen = shared.lock().auth_session_generation;
+        shared.lock().bump_auth_session_generation();
+
+        rotate_invite_temporary_password_for_generation(&shared, old_gen)
+            .await
+            .unwrap();
+        assert!(shared.lock().status.invite_temporary_password.is_none());
+
+        handle_p2p_start(
+            &shared,
+            &ws_client,
+            old_gen,
+            99,
+            "stale-token".to_string(),
+            PassivePeerInfo::default(),
+        )
+        .await
+        .unwrap();
+        assert!(shared.lock().passive_peer_infos.is_empty());
     }
 
     #[test]

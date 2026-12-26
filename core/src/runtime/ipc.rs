@@ -375,22 +375,43 @@ pub(super) fn response_from_result<T>(
 async fn resume_saved_token_session(
     shared: &Arc<Mutex<SharedRuntimeState>>,
     auto_login: bool,
+    expected_generation: u64,
 ) -> Result<serde_json::Value> {
     let mut config = load_machine_config()?;
     if !config.remember_me || config.refresh_token.is_none() {
         return Err(anyhow!("no saved session"));
     }
 
-    let bundle = refresh_with_config(&mut config).await?;
+    let bundle = refresh_with_config_checked(&mut config, || {
+        shared.lock().auth_session_generation == expected_generation
+    })
+    .await?;
     // A saved token does not exempt an existing device from login admission.
     // Register before publishing a logged-in state so the refusal reaches UI.
-    let device = register_current_device_auto(&mut config).await?;
+    let device = register_current_device_auto_checked(&mut config, || {
+        shared.lock().auth_session_generation == expected_generation
+    })
+    .await?;
+    if shared.lock().auth_session_generation != expected_generation {
+        return Err(anyhow!(StaleAuthSession));
+    }
     crate::config::update_machine_settings(|config| {
         config.auto_login = auto_login;
         Ok(())
     })?;
 
     let user_json = serde_json::to_value(&bundle.user).unwrap_or(serde_json::Value::Null);
+    {
+        let mut state = shared.lock();
+        if state.auth_session_generation != expected_generation {
+            return Err(anyhow!(StaleAuthSession));
+        }
+        state.bump_auth_session_generation();
+        state.current_user_id = Some(bundle.user.user_id);
+        state.login_session_enabled = true;
+        state.reconnect_requested = true;
+        state.device_registration_abandoned = false;
+    }
     update_status(shared, |s| {
         s.logged_in = true;
         s.device_id = Some(device.device_id);
@@ -398,12 +419,6 @@ async fn resume_saved_token_session(
         s.current_device = Some(device);
         s.device_registration_error = None;
     });
-    {
-        let mut state = shared.lock();
-        state.current_user_id = Some(bundle.user.user_id);
-        state.login_session_enabled = true;
-        state.reconnect_requested = true;
-    }
     Ok(serde_json::json!({ "logged_in": true, "user": user_json }))
 }
 
@@ -482,6 +497,7 @@ pub(super) async fn handle_data(
         Data::Ping => Some(cmd_response(true, "pong", None)),
         Data::Status => Some(cmd_response(true, "ok", Some(shared.lock().status.clone()))),
         Data::RegisterDevice => {
+            let session_gen = shared.lock().auth_session_generation;
             let mut config = match load_machine_config() {
                 Ok(config) => config,
                 Err(err) => {
@@ -492,12 +508,30 @@ pub(super) async fn handle_data(
                     ));
                 }
             };
-            match register_current_device_auto(&mut config).await {
+            match register_current_device_auto_checked(&mut config, || {
+                shared.lock().auth_session_generation == session_gen
+            })
+            .await
+            {
                 Ok(device) => {
+                    if shared.lock().auth_session_generation != session_gen {
+                        return Some(cmd_response(
+                            false,
+                            "auth session changed during device registration",
+                            Some(shared.lock().status.clone()),
+                        ));
+                    }
                     let heartbeat_result =
                         crate::device::report_latest_device_status_serialized()
                             .await
                             .map(|_| ());
+                    if shared.lock().auth_session_generation != session_gen {
+                        return Some(cmd_response(
+                            false,
+                            "auth session changed during device registration",
+                            Some(shared.lock().status.clone()),
+                        ));
+                    }
                     let device_json =
                         serde_json::to_value(&device).unwrap_or(serde_json::Value::Null);
                     update_status(shared, |s| {
@@ -533,11 +567,18 @@ pub(super) async fn handle_data(
                     }
                 }
                 Err(err) => {
-                    update_status(shared, |s| {
-                        s.device_registration_error = Some(err.to_string());
-                    });
-                    // 手动注册同样被拒绝：停止后续自动重试，避免周期性失败请求。
-                    shared.lock().device_registration_abandoned = true;
+                    if is_stale_auth_session(&err)
+                        || shared.lock().auth_session_generation != session_gen
+                    {
+                        return Some(cmd_response(
+                            false,
+                            "auth session changed during device registration",
+                            Some(shared.lock().status.clone()),
+                        ));
+                    }
+                    if !record_device_registration_failure(shared, session_gen, &err) {
+                        set_last_error(shared, err.to_string());
+                    }
                     Some(cmd_response(
                         false,
                         &err.to_string(),
@@ -777,34 +818,42 @@ pub(super) async fn handle_data(
         Data::Login {
             identifier,
             password,
-        } => match login_and_persist(&identifier, &password).await {
-            Ok(bundle) => {
-                let user_json =
-                    serde_json::to_value(&bundle.user).unwrap_or(serde_json::Value::Null);
-                update_status(shared, |s| {
-                    s.logged_in = true;
-                });
-                {
-                    let mut state = shared.lock();
-                    state.current_user_id = Some(bundle.user.user_id);
-                    state.login_session_enabled = true;
-                    state.reconnect_requested = true;
-                    // 重新登录视为用户已处理过注册失败（如已删除旧设备释放
-                    // 名额），重置放弃标记让 bootstrap 再试一次。
-                    state.device_registration_abandoned = false;
+        } => {
+            let mut config = match load_config_or_err() {
+                Ok(c) => c,
+                Err(resp) => return Some(resp),
+            };
+            match crate::auth::login(&config.server_url, &identifier, &password).await {
+                Ok(bundle) => {
+                    crate::auth::apply_auth_bundle(&mut config, &bundle);
+                    if let Err(err) = persist_login_and_commit(&config, || {
+                        let mut state = shared.lock();
+                        state.bump_auth_session_generation();
+                        state.current_user_id = Some(bundle.user.user_id);
+                        state.login_session_enabled = true;
+                        state.reconnect_requested = true;
+                        // 重新登录视为用户已处理过注册失败（如已删除旧设备释放
+                        // 名额），重置放弃标记让 bootstrap 再试一次。
+                        state.device_registration_abandoned = false;
+                    }) {
+                        return Some(cmd_response(false, &err.to_string(), None));
+                    }
+                    let user_json =
+                        serde_json::to_value(&bundle.user).unwrap_or(serde_json::Value::Null);
+                    update_status(shared, |s| {
+                        s.logged_in = true;
+                        s.device_registration_error = None;
+                    });
+                    Some(cmd_response_with_data(
+                        true,
+                        "login ok",
+                        Some(shared.lock().status.clone()),
+                        user_json,
+                    ))
                 }
-                update_status(shared, |s| {
-                    s.device_registration_error = None;
-                });
-                Some(cmd_response_with_data(
-                    true,
-                    "login ok",
-                    Some(shared.lock().status.clone()),
-                    user_json,
-                ))
+                Err(err) => Some(cmd_response(false, &err.to_string(), None)),
             }
-            Err(err) => Some(cmd_response(false, &err.to_string(), None)),
-        },
+        }
         Data::RegisterByEmailCode {
             username,
             email,
@@ -946,12 +995,13 @@ pub(super) async fn handle_data(
                     serde_json::json!({ "logged_in": false }),
                 ));
             }
-            match resume_saved_token_session(shared, true).await {
+            let session_gen = shared.lock().auth_session_generation;
+            match resume_saved_token_session(shared, true, session_gen).await {
                 Ok(data) => Some(cmd_response_with_data(true, "ok", None, data)),
                 Err(err) if is_invalid_saved_session(&err) => {
                     warn!("[ServiceRuntime] saved auto-login session expired");
-                    match invalidate_saved_session(shared).await {
-                        Ok(()) => Some(cmd_response_with_data(
+                    match invalidate_saved_session_for_generation(shared, session_gen).await {
+                        Ok(_) => Some(cmd_response_with_data(
                             true,
                             "session expired",
                             None,
@@ -971,12 +1021,13 @@ pub(super) async fn handle_data(
             }
         }
         Data::ResumeSavedSession { auto_login } => {
-            match resume_saved_token_session(shared, auto_login).await {
+            let session_gen = shared.lock().auth_session_generation;
+            match resume_saved_token_session(shared, auto_login, session_gen).await {
                 Ok(data) => Some(cmd_response_with_data(true, "ok", None, data)),
                 Err(err) if is_invalid_saved_session(&err) => {
                     warn!("[ServiceRuntime] manually resumed saved session expired");
-                    match invalidate_saved_session(shared).await {
-                        Ok(()) => Some(cmd_response(false, "saved_session_expired", None)),
+                    match invalidate_saved_session_for_generation(shared, session_gen).await {
+                        Ok(_) => Some(cmd_response(false, "saved_session_expired", None)),
                         Err(clear_err) => Some(cmd_response(
                             false,
                             &format!("failed to clear invalid saved session: {clear_err}"),
@@ -1317,16 +1368,18 @@ pub(super) async fn handle_data(
                 Ok(Ok(value)) => {
                     // 保存成功后通过全局串行上报通道读取最新配置快照并同步到服务端，
                     // 避免连续保存或与周期心跳并发导致旧快照晚到覆盖新状态。
-                    tokio::spawn(async {
-                        if let Err(err) =
-                            crate::device::report_latest_device_status_serialized().await
-                        {
-                            tracing::warn!(
-                                "[published-services] sync status report failed: {}",
-                                err
-                            );
-                        }
-                    });
+                    if shared.lock().login_session_enabled {
+                        tokio::spawn(async {
+                            if let Err(err) =
+                                crate::device::report_latest_device_status_serialized().await
+                            {
+                                tracing::warn!(
+                                    "[published-services] sync status report failed: {}",
+                                    err
+                                );
+                            }
+                        });
+                    }
                     cmd_response_with_data(true, "ok", None, value)
                 }
                 Ok(Err(error)) => {
@@ -1426,7 +1479,22 @@ pub(super) async fn handle_data(
                     ));
                 }
             }
-            {
+            let previous_server_url = shared.lock().config_server_url.clone();
+            let server_changed = !previous_server_url.is_empty()
+                && crate::config::server_url_changed(&previous_server_url, &config.server_url);
+            if server_changed {
+                info!(
+                    "[ServiceRuntime] server_url changed ({} -> {}); clearing old server session",
+                    previous_server_url, config.server_url
+                );
+                if let Err(err) = clear_session_for_server_url_change(shared, &config).await {
+                    return Some(cmd_response(
+                        false,
+                        &format!("failed to clear old server session: {}", err),
+                        Some(shared.lock().status.clone()),
+                    ));
+                }
+            } else {
                 let mut state = shared.lock();
                 state.apply_connection_config(&config);
                 state.reconnect_requested = true;
@@ -1547,15 +1615,25 @@ pub(super) async fn handle_data(
                     warn!("Could not confirm server logout");
                 }
             }
+            let ws_client = shared.lock().ws_client.clone();
+            if let Some(ws_client) = ws_client {
+                disconnect_ws_and_mark_disconnected(shared, &ws_client).await;
+            }
             // 登出：清除凭据（token/登录标识/设备绑定），下次启动不会自动登录。
             // "记住密码/自动登录"是登录偏好，保留——静默清除会让用户的
             // 无人值守配置在登出后失效。
-            if let Err(error) = crate::config::clear_persisted_credentials() {
+            if let Err(error) = crate::config::clear_persisted_credentials_and_commit(|| {
+                let mut state = shared.lock();
+                state.bump_auth_session_generation();
+                reset_session_memory_state_locked(&mut state, true);
+            }) {
                 return Some(cmd_response(false, &error.to_string(), None));
             }
-            reset_session_memory_state(shared, true);
             update_status(shared, |s| {
                 s.logged_in = false;
+                s.ws_connected = false;
+                s.device_id = None;
+                s.current_device = None;
                 s.last_error = None;
                 s.device_registration_error = None;
             });

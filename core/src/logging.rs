@@ -321,6 +321,7 @@ impl DailyLogFile {
 
     fn new_for_date(log_dir: &Path, stem: &str, date: String) -> io::Result<Self> {
         fs::create_dir_all(log_dir)?;
+        Self::rotate_stale_existing_log(log_dir, stem, &date)?;
         let file = Self::open_current_file(log_dir, stem)?;
         Ok(Self {
             file: Some(file),
@@ -328,6 +329,27 @@ impl DailyLogFile {
             stem: stem.to_string(),
             parent: log_dir.to_path_buf(),
         })
+    }
+
+    /// 启动打开非空现有日志文件前检查其最后修改日期（本地日期）；
+    /// 若早于当前日期，先按修改日期归档并执行保留清理，再创建当天新文件。
+    fn rotate_stale_existing_log(log_dir: &Path, stem: &str, current_date: &str) -> io::Result<()> {
+        let current_path = log_dir.join(format!("{stem}.log"));
+        let Ok(metadata) = fs::metadata(&current_path) else {
+            return Ok(());
+        };
+        if !metadata.is_file() || metadata.len() == 0 {
+            return Ok(());
+        }
+        let Ok(modified) = metadata.modified() else {
+            return Ok(());
+        };
+        let modified_date = local_date_for_system_time(modified);
+        if modified_date.as_str() < current_date {
+            Self::archive_log_for_date(log_dir, stem, &modified_date)?;
+            Self::cleanup_rolled_logs_in(log_dir, stem);
+        }
+        Ok(())
     }
 
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
@@ -378,11 +400,15 @@ impl DailyLogFile {
     }
 
     fn archive_current_log(&self) -> io::Result<()> {
-        let current_path = self.parent.join(format!("{}.log", self.stem));
+        Self::archive_log_for_date(&self.parent, &self.stem, &self.date)
+    }
+
+    fn archive_log_for_date(log_dir: &Path, stem: &str, date: &str) -> io::Result<()> {
+        let current_path = log_dir.join(format!("{stem}.log"));
         if !current_path.exists() {
             return Ok(());
         }
-        let archived_path = self.parent.join(format!("{}-{}.log", self.stem, self.date));
+        let archived_path = log_dir.join(format!("{stem}-{date}.log"));
         if archived_path.exists() {
             fs::remove_file(&archived_path)?;
         }
@@ -403,8 +429,12 @@ impl DailyLogFile {
     }
 
     fn cleanup_rolled_logs(&self) {
-        let prefix = format!("{}-", self.stem);
-        let Ok(entries) = fs::read_dir(&self.parent) else {
+        Self::cleanup_rolled_logs_in(&self.parent, &self.stem);
+    }
+
+    fn cleanup_rolled_logs_in(log_dir: &Path, stem: &str) {
+        let prefix = format!("{stem}-");
+        let Ok(entries) = fs::read_dir(log_dir) else {
             return;
         };
         let mut logs = entries
@@ -459,14 +489,22 @@ impl<'a> MakeWriter<'a> for DailyLogWriter {
     }
 }
 
+fn format_date(dt: time::OffsetDateTime) -> String {
+    format!("{:04}-{:02}-{:02}", dt.year(), u8::from(dt.month()), dt.day())
+}
+
+fn local_date_for_system_time(st: std::time::SystemTime) -> String {
+    let utc = time::OffsetDateTime::from(st);
+    let dt = time::UtcOffset::local_offset_at(utc)
+        .or_else(|_| time::UtcOffset::current_local_offset())
+        .map(|offset| utc.to_offset(offset))
+        .unwrap_or(utc);
+    format_date(dt)
+}
+
 fn today() -> String {
     let now = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
-    format!(
-        "{:04}-{:02}-{:02}",
-        now.year(),
-        u8::from(now.month()),
-        now.day()
-    )
+    format_date(now)
 }
 
 #[cfg(test)]
@@ -482,6 +520,83 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ))
+    }
+
+    #[test]
+    fn startup_rotates_non_empty_log_from_previous_day_and_cleans_up_old_archives() {
+        // P2-16: 启动时若现有非空日志文件的最后修改日期早于今天，先按修改日期归档并执行保留清理。
+        let dir = test_dir("startup-rotate");
+        fs::create_dir_all(&dir).unwrap();
+        for old_day in 1..=3 {
+            fs::write(
+                dir.join(format!("service-2020-01-0{old_day}.log")),
+                format!("old-{old_day}\n"),
+            )
+            .unwrap();
+        }
+        let current_path = dir.join("service.log");
+        {
+            let mut file = File::create(&current_path).unwrap();
+            file.write_all(b"yesterday log line\n").unwrap();
+            file.flush().unwrap();
+            let yesterday = std::time::SystemTime::now() - std::time::Duration::from_secs(24 * 60 * 60);
+            file.set_modified(yesterday).unwrap();
+        }
+        let expected_date = local_date_for_system_time(
+            fs::metadata(&current_path).unwrap().modified().unwrap(),
+        );
+        assert!(expected_date < today());
+
+        let mut log = DailyLogFile::new(&dir, "service").unwrap();
+        let archived_path = dir.join(format!("service-{expected_date}.log"));
+        assert_eq!(
+            fs::read_to_string(&archived_path).unwrap(),
+            "yesterday log line\n"
+        );
+        assert_eq!(fs::read_to_string(&current_path).unwrap(), "");
+        // 保留最新的 3 份归档：yesterday + 2020-01-03 + 2020-01-02，最旧的 2020-01-01 被清理。
+        assert!(!dir.join("service-2020-01-01.log").exists());
+        assert!(dir.join("service-2020-01-02.log").exists());
+        assert!(dir.join("service-2020-01-03.log").exists());
+
+        log.write(b"today log line\n").unwrap();
+        log.file_mut().unwrap().flush().unwrap();
+        assert_eq!(
+            fs::read_to_string(&current_path).unwrap(),
+            "today log line\n"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn startup_does_not_rotate_empty_or_same_day_log() {
+        let dir = test_dir("startup-no-rotate");
+        fs::create_dir_all(&dir).unwrap();
+
+        // 空文件（即使修改日期为昨天）不归档
+        let empty_path = dir.join("empty.log");
+        {
+            let file = File::create(&empty_path).unwrap();
+            let yesterday = std::time::SystemTime::now() - std::time::Duration::from_secs(24 * 60 * 60);
+            file.set_modified(yesterday).unwrap();
+        }
+        let _empty_log = DailyLogFile::new(&dir, "empty").unwrap();
+        let empty_archives = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().starts_with("empty-"))
+            .count();
+        assert_eq!(empty_archives, 0);
+
+        // 当天已有非空日志直接追加不归档
+        let same_day_path = dir.join("same.log");
+        fs::write(&same_day_path, b"first\n").unwrap();
+        let mut same_log = DailyLogFile::new(&dir, "same").unwrap();
+        same_log.write(b"second\n").unwrap();
+        same_log.file_mut().unwrap().flush().unwrap();
+        assert_eq!(fs::read_to_string(&same_day_path).unwrap(), "first\nsecond\n");
+
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
