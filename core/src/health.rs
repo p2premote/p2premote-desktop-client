@@ -75,18 +75,6 @@ impl HealthServerHandle {
     /// 方案 A 核心：主动关闭指定 peer 的 health TCP 连接。
     ///
     /// 发送 stop 信号后，等待连接 task 对 TCP 执行 graceful shutdown。调用方只有
-    /// 在本方法返回后才能拆除承载该连接的隧道，避免 FIN 尚未提交就先删数据面。
-    ///
-    /// 返回是否真的关闭了一条活跃连接；peer 不存在时静默返回 false
-    /// （幂等，重复调用无害）。
-    pub async fn close_peer_connection(&self, peer_device_id: i64) -> bool {
-        self.close_peer_connection_with_reason(
-            peer_device_id,
-            PeerHealthCloseReason::ConnectionClosed,
-        )
-        .await
-    }
-
     /// 手动断开先发送 Stop，让主动端暂停自动恢复，再关闭健康连接。
     pub async fn stop_peer_tunnel(&self, peer_device_id: i64) -> bool {
         self.close_peer_connection_with_reason(
@@ -1181,7 +1169,14 @@ mod tests {
             );
             assert!(!handle.stop_peer_tunnel(222).await);
         } else {
-            assert!(handle.close_peer_connection(222).await);
+            assert!(
+                handle
+                    .close_peer_connection_with_reason(
+                        222,
+                        PeerHealthCloseReason::ConnectionClosed,
+                    )
+                    .await
+            );
         }
 
         let result = tokio::time::timeout(std::time::Duration::from_secs(2), conn.next())

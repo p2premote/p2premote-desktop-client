@@ -798,34 +798,6 @@ async fn notify_p2p_end(config: &MachineConfig, request: NotifyP2PEndRequest) ->
 }
 
 #[allow(clippy::too_many_arguments)]
-pub async fn close_active_p2p_job(
-    config: &MachineConfig,
-    opened: &ActiveP2POpenResult,
-    target_device_id: i64,
-    attempt_id: &str,
-    selected_network: String,
-    duration_secs: u64,
-    success: bool,
-    error_code: String,
-    error_message: String,
-) -> Result<()> {
-    close_active_p2p_job_with_nat(
-        config,
-        opened,
-        target_device_id,
-        attempt_id,
-        success,
-        String::new(),
-        String::new(),
-        selected_network,
-        duration_secs,
-        error_code,
-        error_message,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
 pub async fn close_active_p2p_job_with_nat(
     config: &MachineConfig,
     opened: &ActiveP2POpenResult,

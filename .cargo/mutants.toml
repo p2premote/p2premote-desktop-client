@@ -17,7 +17,6 @@ exclude_globs = [
     "core/src/i18n/**",
     "core/src/logging.rs",
     "core/src/gonc_ffi.rs",
-    "core/src/macos_service_management.rs",
     "core/src/device/device_*.rs",
     "service/**",
     "notifier/**",

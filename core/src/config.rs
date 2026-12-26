@@ -181,18 +181,6 @@ pub fn clear_cached_public_network_info() -> Result<()> {
     })
 }
 
-pub fn platform_executable_name(base: &str) -> String {
-    #[cfg(windows)]
-    {
-        format!("{}.exe", base)
-    }
-
-    #[cfg(not(windows))]
-    {
-        base.to_string()
-    }
-}
-
 fn default_prefer_ipv6() -> bool {
     true
 }

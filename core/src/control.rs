@@ -143,83 +143,6 @@ impl CommandError {
         }
         Self::from_legacy_message(&error.to_string())
     }
-
-    pub fn from_network_message(message: &str) -> Self {
-        Self::from_legacy_message(message).unwrap_or_else(|| Self::new("SERVER_UNAVAILABLE", true))
-    }
-
-    pub fn service_not_ready() -> Self {
-        Self::new("SERVICE_NOT_READY", true)
-    }
-    pub fn service_connection_failed() -> Self {
-        Self::new("SERVICE_CONNECTION_FAILED", true)
-    }
-    pub fn from_service_status_error(message: &str) -> Self {
-        if Self::from_legacy_message(message)
-            .is_some_and(|error| error.code == "SERVICE_PERMISSION_DENIED")
-        {
-            Self::new("SERVICE_PERMISSION_DENIED", false)
-        } else {
-            Self::service_not_ready()
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(untagged)]
-pub enum CommandFailure {
-    Structured(CommandError),
-    Legacy(String),
-}
-
-impl From<String> for CommandFailure {
-    fn from(message: String) -> Self {
-        match CommandError::from_legacy_message(&message) {
-            Some(error) => {
-                tracing::debug!(%message, code = %error.code, "service command failed");
-                Self::Structured(error)
-            }
-            None => Self::Legacy(message),
-        }
-    }
-}
-
-impl std::fmt::Display for CommandFailure {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Structured(error) => formatter.write_str(&error.code),
-            Self::Legacy(message) => formatter.write_str(message),
-        }
-    }
-}
-
-impl std::error::Error for CommandFailure {}
-
-pub fn decode_command_data<T: serde::de::DeserializeOwned>(
-    response: Data,
-) -> Result<T, CommandFailure> {
-    match response {
-        Data::CommandResponse { ok: true, data, .. } => {
-            serde_json::from_value(data.unwrap_or(serde_json::Value::Null))
-                .map_err(|error| format!("invalid service response data: {error}").into())
-        }
-        Data::CommandResponse { message, error, .. } => Err(error
-            .map(CommandFailure::Structured)
-            .unwrap_or_else(|| message.into())),
-        other => Err(format!("unexpected service response: {other:?}").into()),
-    }
-}
-
-pub fn decode_command_message(response: Data) -> Result<String, CommandFailure> {
-    match response {
-        Data::CommandResponse {
-            ok: true, message, ..
-        } => Ok(message),
-        Data::CommandResponse { message, error, .. } => Err(error
-            .map(CommandFailure::Structured)
-            .unwrap_or_else(|| message.into())),
-        other => Err(format!("unexpected service response: {other:?}").into()),
-    }
 }
 
 /// IPC 消息（tagged enum 序列化，双向统一）
@@ -435,18 +358,6 @@ pub enum Data {
 
     // --- 服务端 → 客户端：主动推送 ---
     StatusChanged(RuntimeStatus),
-}
-
-/// 本机隧道连接偏好（供设置页面、桌面 IPC 与 Web 管理接口读写）。
-///
-/// 注意：`bypass_virtual_nic` 仅作用于本机网卡与出站路由选择，不参与两端协议协商，
-/// 因此与 `traversal_policy::Preferences` 分离，保证与旧版本和移动端完全兼容。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ConnectionPreferences {
-    pub prefer_ipv6: bool,
-    pub prefer_tcp: bool,
-    pub bypass_virtual_nic: bool,
 }
 
 /// 运行时状态
@@ -1302,28 +1213,6 @@ mod tests {
             }),
             data: None,
         });
-    }
-
-    #[test]
-    fn legacy_responses_remain_readable_and_structured_errors_survive_decoding() {
-        let legacy: Data = serde_json::from_str(
-            r#"{"t":"CommandResponse","c":{"ok":true,"message":"ok","data":{"value":42}}}"#,
-        )
-        .unwrap();
-        let value: serde_json::Value = decode_command_data(legacy).unwrap();
-        assert_eq!(value["value"], 42);
-        let response = Data::CommandResponse {
-            ok: false,
-            message: "diagnostic changed".into(),
-            status: None,
-            data: None,
-            error: Some(CommandError::new("NETWORK_DNS_FAILED", true)),
-        };
-        let error = decode_command_message(response).unwrap_err();
-        assert_eq!(
-            serde_json::to_value(error).unwrap(),
-            serde_json::json!({"code":"NETWORK_DNS_FAILED","retryable":true})
-        );
     }
 
     /// RuntimeStatus.locale 默认为 None（向后兼容：旧 config 文件无此字段时反序列化得到 None）

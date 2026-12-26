@@ -1,7 +1,7 @@
 //! 被动端快捷服务目录（仅对同账号设备可见）配置校验与防火墙 / LAN 联动模块。
 
 use crate::service_access::{
-    AccessMode, AccessProtocol, AccessRule, PortRange, ServiceAccessPolicy,
+    AccessProtocol, AccessRule, PortRange, ServiceAccessPolicy,
 };
 use crate::wgvpn_exchange::{ipv4_mask_from_prefix, ipv4_to_u32, parse_ipv4_cidr};
 use anyhow::{anyhow, Result};
@@ -46,22 +46,7 @@ pub struct PublishedService {
 pub enum RuleAdjustment {
     #[default]
     None,
-    /// 放行指定传输层协议和端口：
-    /// - 当前为 allowlist 时，仅追加该协议的端口；
-    /// - 当前为 deny 且 from_deny=true 时，切换为 allowlist 并清空旧白名单，仅放行该协议的端口。
-    AllowInboundPort {
-        transport: String,
-        port: u16,
-        #[serde(default)]
-        from_deny: bool,
-    },
-    /// 开启 LAN 网段访问，若现有网段未覆盖该主机则追加 `<lan_ip>/32`。
-    ExposeLanHost {
-        lan_ip: String,
-        #[serde(default)]
-        expected_any_rules: Vec<AccessRule>,
-    },
-    /// 统一最小权限放行：本机或转发目标按精确协议和端口并入统一访问控制规则。
+    /// 统一最小权限联动：本机或转发目标按精确协议和端口并入统一访问控制规则。
     AllowService {
         target_type: String,
         #[serde(default)]
@@ -217,98 +202,6 @@ pub fn ip_in_cidrs(ip: &str, cidrs: &[String]) -> bool {
 }
 
 /// 按显式联动指令计算目标入站访问策略（纯函数，便于单元测试）。
-///
-/// 关键约束：从 `deny` 切换为 `allowlist` 时必须清空此前未启用的旧白名单，
-/// 仅放行本次确认的传输层协议和端口，避免意外恢复旧端口。
-pub fn compute_adjusted_inbound_policy(
-    current: &ServiceAccessPolicy,
-    transport: &str,
-    port: u16,
-    from_deny: bool,
-) -> Result<Option<ServiceAccessPolicy>> {
-    if port == 0 {
-        return Err(anyhow!("端口必须在 1–65535 之间"));
-    }
-    let transport = transport.trim().to_ascii_lowercase();
-    if transport != "tcp" && transport != "udp" {
-        return Err(anyhow!("传输层协议必须为 tcp 或 udp"));
-    }
-
-    let proto = if transport == "tcp" {
-        AccessProtocol::Tcp
-    } else {
-        AccessProtocol::Udp
-    };
-    if let Some(ref existing_rules) = current.rules {
-        if current.mode == AccessMode::Deny && !from_deny {
-            return Err(anyhow!(
-                "当前入站策略为阻止对端访问本机，请明确确认切换为白名单模式"
-            ));
-        }
-        let mut next_rules = existing_rules.clone();
-        next_rules.push(AccessRule {
-            target: "local".to_string(),
-            protocol: proto,
-            port_any: false,
-            ports: vec![PortRange {
-                start: port,
-                end: port,
-            }],
-        });
-        return Ok(Some(
-            ServiceAccessPolicy {
-                rules: Some(next_rules),
-                ..Default::default()
-            }
-            .normalized()?,
-        ));
-    }
-
-    match current.mode {
-        AccessMode::All => Ok(None),
-        AccessMode::Allowlist => {
-            let mut next = current.clone();
-            let range = PortRange {
-                start: port,
-                end: port,
-            };
-            if transport == "tcp" {
-                next.tcp.push(range);
-            } else {
-                next.udp.push(range);
-            }
-            Ok(Some(next.normalized()?))
-        }
-        AccessMode::Deny => {
-            if !from_deny {
-                return Err(anyhow!(
-                    "当前入站策略为阻止对端访问本机，请明确确认切换为白名单模式"
-                ));
-            }
-            let range = PortRange {
-                start: port,
-                end: port,
-            };
-            let next = ServiceAccessPolicy {
-                mode: AccessMode::Allowlist,
-                tcp: if transport == "tcp" {
-                    vec![range.clone()]
-                } else {
-                    Vec::new()
-                },
-                udp: if transport == "udp" {
-                    vec![range]
-                } else {
-                    Vec::new()
-                },
-                allow_ping: current.allow_ping,
-                rules: None,
-            };
-            Ok(Some(next.normalized()?))
-        }
-    }
-}
-
 /// 统一最小权限联动：将本机或局域网转发服务的精确目标 + 协议 + 端口并入统一规则集。
 /// 若新增转发 `/32` 会因转发 `any` 规则扩大有效权限且超出 `expected_any_rules` 确认快照，返回 `SCOPE_EXPANDED_BY_ANY`。
 pub fn compute_adjusted_service_policy(
@@ -355,46 +248,6 @@ pub fn compute_adjusted_service_policy(
                 start: port,
                 end: port,
             }],
-        },
-    )
-}
-
-/// 按显式 `ExposeLanHost` 指令计算目标统一策略（复用共享 Any 范围校验，已全开放覆盖时跳过重复 `/32`）。
-pub fn compute_expose_lan_host_policy(
-    current: &ServiceAccessPolicy,
-    lan_ip: &str,
-    expected_any_rules: &[AccessRule],
-) -> Result<Option<ServiceAccessPolicy>> {
-    let parsed = lan_ip
-        .trim()
-        .parse::<Ipv4Addr>()
-        .map_err(|_| anyhow!("请输入合法的局域网 IPv4 地址"))?;
-    let ip_str = parsed.to_string();
-    crate::service_access::validate_forwarding_any_scope_expansion(
-        current,
-        &ip_str,
-        expected_any_rules,
-    )?;
-
-    let rules = current.rules.as_deref().unwrap_or(&[]);
-    let already_broadly_exposed = ip_in_cidrs(&ip_str, &current.derived_lan_cidrs())
-        && rules.iter().any(|r| {
-            r.protocol == AccessProtocol::Any
-                && r.port_any
-                && (r.target == "any"
-                    || (r.target != "local" && ip_in_cidrs(&ip_str, std::slice::from_ref(&r.target))))
-        });
-    if already_broadly_exposed {
-        return Ok(None);
-    }
-
-    crate::service_access::append_rule_if_changed(
-        current,
-        AccessRule {
-            target: format!("{ip_str}/32"),
-            protocol: AccessProtocol::Any,
-            port_any: true,
-            ports: Vec::new(),
         },
     )
 }
@@ -481,15 +334,6 @@ fn compute_adjustment_policy(
 ) -> Result<Option<ServiceAccessPolicy>> {
     match adjustment {
         RuleAdjustment::None => Ok(None),
-        RuleAdjustment::AllowInboundPort {
-            transport,
-            port,
-            from_deny,
-        } => compute_adjusted_inbound_policy(current, transport, *port, *from_deny),
-        RuleAdjustment::ExposeLanHost {
-            lan_ip,
-            expected_any_rules,
-        } => compute_expose_lan_host_policy(current, lan_ip, expected_any_rules),
         RuleAdjustment::AllowService {
             target_type,
             lan_ip,
@@ -598,95 +442,6 @@ mod tests {
     }
 
     #[test]
-    fn deny_to_allowlist_clears_stale_ports_and_separates_tcp_udp() {
-        let current = ServiceAccessPolicy {
-            mode: AccessMode::Deny,
-            tcp: vec![
-                PortRange {
-                    start: 3389,
-                    end: 3389,
-                },
-                PortRange {
-                    start: 9443,
-                    end: 9443,
-                },
-            ],
-            udp: vec![PortRange {
-                start: 514,
-                end: 514,
-            }],
-            allow_ping: true,
-            rules: None,
-        };
-
-        // 未显式确认 from_deny 时必须拒绝
-        assert!(compute_adjusted_inbound_policy(&current, "tcp", 22, false).is_err());
-
-        // 确认从 deny 切换为白名单：旧的 3389/9443/514 必须清空，仅放行 TCP 22
-        let next = compute_adjusted_inbound_policy(&current, "tcp", 22, true)
-            .unwrap()
-            .unwrap();
-        assert_eq!(next.mode, AccessMode::Allowlist);
-        assert_eq!(
-            next.tcp,
-            vec![PortRange {
-                start: 22,
-                end: 22
-            }]
-        );
-        assert!(next.udp.is_empty());
-        assert!(next.allow_ping);
-
-        // allowlist 模式下放行 UDP 514 不应污染 TCP，也不应被 TCP 514 误判
-        let next_udp = compute_adjusted_inbound_policy(&next, "udp", 514, false)
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            next_udp.tcp,
-            vec![PortRange {
-                start: 22,
-                end: 22
-            }]
-        );
-        assert_eq!(
-            next_udp.udp,
-            vec![PortRange {
-                start: 514,
-                end: 514
-            }]
-        );
-    }
-
-    #[test]
-    fn expose_lan_host_skips_duplicate_when_already_covered() {
-        let current = ServiceAccessPolicy {
-            rules: Some(vec![AccessRule {
-                target: "192.168.1.0/24".to_string(),
-                protocol: AccessProtocol::Any,
-                port_any: true,
-                ports: Vec::new(),
-            }]),
-            ..Default::default()
-        }
-        .normalized()
-        .unwrap();
-
-        // 已在 192.168.1.0/24 全开放网段内时，不应重复追加 /32。
-        assert!(compute_expose_lan_host_policy(&current, "192.168.1.10", &[])
-            .unwrap()
-            .is_none());
-
-        // 网段外主机应追加精确 /32。
-        let next = compute_expose_lan_host_policy(&current, "192.168.2.50", &[])
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            next.derived_lan_cidrs(),
-            vec!["192.168.1.0/24".to_string(), "192.168.2.50/32".to_string()]
-        );
-    }
-
-    #[test]
     fn linkage_preview_reports_structured_inherited_any_rules_without_localized_text() {
         let policy = ServiceAccessPolicy {
             rules: Some(vec![
@@ -763,7 +518,7 @@ mod tests {
     }
 
     #[test]
-    fn adjusted_inbound_and_service_policy_preserve_rules_field() {
+    fn adjusted_service_policy_preserves_rules_field() {
         let current = ServiceAccessPolicy {
             rules: Some(vec![AccessRule {
                 target: "local".into(),
@@ -778,19 +533,6 @@ mod tests {
         }
         .normalized()
         .unwrap();
-
-        let next_inbound = compute_adjusted_inbound_policy(&current, "tcp", 443, false)
-            .unwrap()
-            .expect("should append local tcp 443 rule");
-        let inbound_rules = next_inbound.rules.as_ref().expect("rules must be preserved");
-        assert!(inbound_rules.iter().any(|r| {
-            r.target == "local"
-                && r.protocol == AccessProtocol::Tcp
-                && r.ports.contains(&PortRange {
-                    start: 443,
-                    end: 443,
-                })
-        }));
 
         let next_service =
             compute_adjusted_service_policy(&current, "virtual_ip", "", "tcp", 8080, &[])

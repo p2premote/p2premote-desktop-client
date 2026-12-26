@@ -239,13 +239,6 @@ pub struct WindowsWgPeerResult {
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
-pub struct StopUdpTunnelResult {
-    pub ok: bool,
-    #[serde(default)]
-    pub error: String,
-}
-
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct SubnetRouterResult {
     pub ok: bool,
     #[serde(default)]
@@ -899,16 +892,6 @@ impl ExchangeMode {
 /// Native Rust Punch exchange used by all platforms; the punch crate is
 /// linked in-process on Linux/Windows/macOS.
 #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
-pub async fn exchange_payload_native(
-    token: &str,
-    mode: ExchangeMode,
-    send_data: &str,
-    timeout: Duration,
-) -> Result<String> {
-    exchange_payload_native_with_signal(token, mode, send_data, timeout, None).await
-}
-
-#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 pub async fn exchange_payload_native_with_signal(
     token: &str,
     mode: ExchangeMode,
@@ -984,11 +967,12 @@ mod tests {
             ErrorCode::SignalReceiveContextMismatch
         );
 
-        let exchange_err = exchange_payload_native(
+        let exchange_err = exchange_payload_native_with_signal(
             "tok",
             ExchangeMode::Mutual,
             "payload",
             Duration::from_secs(5),
+            None,
         )
         .await
         .unwrap_err();

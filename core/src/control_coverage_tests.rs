@@ -120,19 +120,5 @@ fn structured_errors_survive_wrapping_and_unknown_diagnostics_use_explicit_fallb
     let command = CommandError::from_error(&error).unwrap();
     assert_eq!(command.code, "signal.send.timeout");
     assert!(command.retryable);
-    assert_eq!(
-        CommandError::from_network_message("new diagnostic").code,
-        "SERVER_UNAVAILABLE"
-    );
-    assert!(CommandError::from_network_message("new diagnostic").retryable);
-    assert_eq!(
-        CommandError::from_service_status_error("access denied").code,
-        "SERVICE_PERMISSION_DENIED"
-    );
-    assert!(!CommandError::from_service_status_error("access denied").retryable);
-    assert_eq!(
-        CommandError::from_service_status_error("new diagnostic").code,
-        "SERVICE_NOT_READY"
-    );
     assert!(CommandError::from_error(&anyhow::anyhow!("new diagnostic")).is_none());
 }

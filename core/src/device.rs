@@ -749,13 +749,6 @@ pub async fn mark_current_device_offline(config: &mut MachineConfig) -> Result<(
     Ok(())
 }
 
-pub fn get_current_device_uuid(config: &MachineConfig) -> String {
-    if let Some(uuid) = &config.device_uuid {
-        return uuid.clone();
-    }
-    crate::device_identity::new_device_uuid()
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PublicNetworkInfo {
     pub ip: String,

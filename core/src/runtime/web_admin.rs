@@ -119,27 +119,6 @@ struct SetAutoKeepArgs {
     enabled: bool,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ServiceAccessArgs {
-    policy: crate::service_access::ServiceAccessPolicy,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PublishedServicesArgs {
-    services: Vec<crate::published_services::PublishedService>,
-    #[serde(default)]
-    adjustment: crate::published_services::RuleAdjustment,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LanAccessArgs {
-    enabled: bool,
-    cidrs: Vec<String>,
-}
-
 /// Web Admin 统一结构化错误载荷：始终同时提供 `code` 与可读 `message`。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1380,14 +1359,7 @@ async fn handle_web_command(
             let response = dispatch_web_data(data, state).await?;
             serde_json::to_value(response).map_err(|error| error.to_string().into())
         }
-        "check_required_client_files" => Ok(serde_json::json!([])),
-        "ensure_background_service_session" | "get_service_status" => Ok(web_status_value(state)),
-        "listen_service_events" => Ok(serde_json::json!(true)),
-        "sync_service_runtime_config" => {
-            let _ = dispatch_web_data(Data::UpdateAuth, state).await?;
-            let _ = dispatch_web_data(Data::ReloadConfig, state).await?;
-            Ok(web_status_value(state))
-        }
+        "get_service_status" => Ok(web_status_value(state)),
         "refresh_service_network_info" => {
             let _ = dispatch_web_data(Data::RefreshNetworkInfo, state).await?;
             Ok(web_status_value(state))
@@ -1563,81 +1535,6 @@ async fn handle_web_command(
                 )
                 .await?,
             )
-        }
-        "get_wgvpn_lan_access_config" => {
-            let resp = dispatch_web_data(Data::GetWgvpnLanAccessConfig, state).await?;
-            command_data(resp)
-        }
-        "get_service_access_policy" => {
-            command_data(dispatch_web_data(Data::GetServiceAccessPolicy, state).await?)
-        }
-        "get_firewall_blocks" => {
-            command_data(dispatch_web_data(Data::GetFirewallBlocks, state).await?)
-        }
-        "clear_firewall_blocks" => {
-            command_data(dispatch_web_data(Data::ClearFirewallBlocks, state).await?)
-        }
-        "allow_firewall_block" => {
-            #[derive(Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct AllowBlockArgs {
-                scope: String,
-                #[serde(default)]
-                dst_ip: String,
-                protocol: String,
-                #[serde(default)]
-                port: u16,
-                #[serde(default)]
-                expected_any_rules: Vec<crate::service_access::AccessRule>,
-            }
-            let args: AllowBlockArgs = command_args(args)?;
-            command_data(
-                dispatch_web_data(
-                    Data::AllowFirewallBlock {
-                        scope: args.scope,
-                        dst_ip: args.dst_ip,
-                        protocol: args.protocol,
-                        port: args.port,
-                        expected_any_rules: args.expected_any_rules,
-                    },
-                    state,
-                )
-                .await?,
-            )
-        }
-        "save_service_access_policy" => {
-            let args: ServiceAccessArgs = command_args(args)?;
-            command_data(
-                dispatch_web_data(
-                    Data::SaveServiceAccessPolicy {
-                        policy: args.policy,
-                    },
-                    state,
-                )
-                .await?,
-            )
-        }
-        "get_published_services" => {
-            command_data(dispatch_web_data(Data::GetPublishedServices, state).await?)
-        }
-        "save_published_services" => {
-            let args: PublishedServicesArgs = command_args(args)?;
-            command_data(
-                dispatch_web_data(
-                    Data::SavePublishedServices {
-                        services: args.services,
-                        adjustment: args.adjustment,
-                    },
-                    state,
-                )
-                .await?,
-            )
-        }
-        "save_wgvpn_lan_access_config" => {
-            let LanAccessArgs { enabled, cidrs } = command_args(args)?;
-            let resp =
-                dispatch_web_data(Data::SaveWgvpnLanAccessConfig { enabled, cidrs }, state).await?;
-            command_data(resp)
         }
         "get_device_list" => {
             let resp = dispatch_web_data(Data::GetDeviceList, state).await?;
@@ -2184,10 +2081,6 @@ mod tests {
             command_args(serde_json::json!({"target_device_id": 42, "enabled": false})).unwrap();
         assert!(!args.enabled);
         assert_eq!(args.target_device_id, 42);
-        assert!(command_args::<LanAccessArgs>(
-            serde_json::json!({"enabled": false, "cidrs": [42]})
-        )
-        .is_err());
     }
 
     #[test]

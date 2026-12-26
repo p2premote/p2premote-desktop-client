@@ -172,8 +172,6 @@ async fn command_validation_rejects_incomplete_payloads_before_dispatch() {
     }
     for command in [
         "save_connection_preferences",
-        "save_service_access_policy",
-        "save_wgvpn_lan_access_config",
         "set_auto_keep",
     ] {
         let error = handle_web_command(command, serde_json::json!({"unexpected": true}), &state)
@@ -181,22 +179,6 @@ async fn command_validation_rejects_incomplete_payloads_before_dispatch() {
             .unwrap_err();
         assert_eq!(error.to_string(), "INVALID_ARGUMENT");
     }
-    assert_eq!(
-        handle_web_command(
-            "check_required_client_files",
-            serde_json::Value::Null,
-            &state
-        )
-        .await
-        .unwrap(),
-        serde_json::json!([])
-    );
-    assert_eq!(
-        handle_web_command("listen_service_events", serde_json::Value::Null, &state)
-            .await
-            .unwrap(),
-        serde_json::json!(true)
-    );
     assert_eq!(
         handle_web_command("is_logged_in", serde_json::Value::Null, &state)
             .await
@@ -458,11 +440,11 @@ async fn auth_status_logout_and_invoke_enforce_origin_and_session_without_system
     for (h, command, expected) in [
         (
             HeaderMap::new(),
-            "listen_service_events",
+            "get_service_status",
             StatusCode::FORBIDDEN,
         ),
-        (origin(), "listen_service_events", StatusCode::UNAUTHORIZED),
-        (headers.clone(), "listen_service_events", StatusCode::OK),
+        (origin(), "get_service_status", StatusCode::UNAUTHORIZED),
+        (headers.clone(), "get_service_status", StatusCode::OK),
         (
             headers.clone(),
             "unknown-command",
