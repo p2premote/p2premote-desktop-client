@@ -4,7 +4,8 @@ use p2premote_core::config::{
     default_service_binary_name, default_service_path, load_machine_config, machine_config_path,
     machine_log_dir,
 };
-use p2premote_core::control::{send_command, Data, RuntimeStatus};
+use p2premote_core::control::{send_command, Data, RuntimeStatus, WgvpnSessionStatus};
+use p2premote_core::device::rustdesk_tiny_executable_path;
 use p2premote_core::invite::parse_invite_info;
 use p2premote_core::service_control::{
     disable_service, enable_service, install_service, query_service_status, restart_service,
@@ -14,6 +15,7 @@ use p2premote_core::tunnel_view::tunnel_status_view;
 use rpassword::prompt_password;
 use serde_json::Value;
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 mod automation;
@@ -376,13 +378,14 @@ async fn main() -> Result<()> {
         Commands::Desktop {
             command: DesktopCommands::Start { peer_device_id },
         } => {
-            print_command_response(
-                send_service_command(Data::StartDesktopSession {
-                    peer_device_id,
-                    rustdesk_tiny_port: None,
-                })
-                .await?,
-            )?;
+            let launched = start_desktop_session_locally(peer_device_id, None).await?;
+            print_command_response(Data::CommandResponse {
+                ok: true,
+                message: "ok".to_string(),
+                error: None,
+                status: None,
+                data: Some(launched),
+            })?;
         }
         Commands::Job {
             command: JobCommands::List,
@@ -706,6 +709,75 @@ fn other_to_json(data: Data) -> Result<Value> {
     serde_json::to_value(data).context("failed to serialize service response")
 }
 
+const DEFAULT_RUSTDESK_TINY_PORT: u16 = 21118;
+
+/// 从后台服务返回的 WGVPN 会话快照中解析远程桌面连接目标。
+fn resolve_desktop_session_target(
+    sessions: &[WgvpnSessionStatus],
+    peer_device_id: i64,
+    rustdesk_tiny_port: Option<u16>,
+) -> Result<(String, u16)> {
+    let session = sessions
+        .iter()
+        .find(|session| session.peer_device_id == peer_device_id)
+        .ok_or_else(|| anyhow!("desktop_wgvpn_session_not_found"))?;
+    if !session.is_active || session.approval_pending {
+        return Err(anyhow!("desktop_controller_requires_active_tunnel"));
+    }
+    let port = rustdesk_tiny_port.unwrap_or(DEFAULT_RUSTDESK_TINY_PORT);
+    if port == 0 {
+        return Err(anyhow!("desktop_port_invalid"));
+    }
+    Ok((format!("{}:{}", session.peer_virtual_ip, port), port))
+}
+
+fn resolve_local_desktop_executable() -> Result<PathBuf> {
+    if let Some(path) = std::env::var_os("RUSTDESK_TINY_PATH") {
+        let candidate = PathBuf::from(path);
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
+        return Err(anyhow!(
+            "desktop_executable_not_found: {}",
+            candidate.display()
+        ));
+    }
+    rustdesk_tiny_executable_path().ok_or_else(|| {
+        anyhow!("desktop_executable_not_found: RustDeskTiny component is not installed")
+    })
+}
+
+/// 先经 IPC 查询后台会话状态，再在 CLI 当前交互用户会话中本地拉起 RustDeskTiny，
+/// 避免由 Windows Session 0 SCM 服务直接 spawn GUI 导致窗口不可见。
+async fn start_desktop_session_locally(
+    peer_device_id: i64,
+    rustdesk_tiny_port: Option<u16>,
+) -> Result<Value> {
+    let status = command_runtime_status(Data::Status).await?;
+    let (address, port) =
+        resolve_desktop_session_target(&status.wgvpn_sessions, peer_device_id, rustdesk_tiny_port)?;
+    let executable = resolve_local_desktop_executable()?;
+    Command::new(&executable)
+        .args(["--connect", &address])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .with_context(|| {
+            format!(
+                "failed to launch RustDeskTiny ({}) for {}",
+                executable.display(),
+                address
+            )
+        })?;
+    Ok(serde_json::json!({
+        "state": "launched",
+        "window": "native",
+        "address": address,
+        "port": port,
+    }))
+}
+
 fn sanitize_cli_value(value: &mut Value) {
     match value {
         Value::Object(object) => {
@@ -722,5 +794,89 @@ fn sanitize_cli_value(value: &mut Value) {
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use p2premote_core::control::WgvpnHealthState;
+    use p2premote_core::subnet_router::LanMode;
+
+    fn sample_session(
+        peer_device_id: i64,
+        is_active: bool,
+        approval_pending: bool,
+        peer_virtual_ip: &str,
+    ) -> WgvpnSessionStatus {
+        WgvpnSessionStatus {
+            network: "100.99.0.0/16".to_string(),
+            peer_device_id,
+            is_active,
+            virtual_ip: "100.99.0.1".to_string(),
+            peer_virtual_ip: peer_virtual_ip.to_string(),
+            approval_pending,
+            peer_pubkey: "pubkey".to_string(),
+            tunnel_name: "p2p0".to_string(),
+            health_state: WgvpnHealthState::Connected,
+            consecutive_failures: 0,
+            health_grace_deadline: None,
+            latency_ms: None,
+            rx_packet_loss_percent: None,
+            tx_retransmit_percent: None,
+            received_bytes: 0,
+            transmitted_bytes: 0,
+            local_forward_port: 0,
+            exposed_lan_cidrs: Vec::new(),
+            advertised_lan_routes: Vec::new(),
+            lan_mode: LanMode::default(),
+            subnet_router_handle_id: String::new(),
+            userspace_wg_peer_handle: String::new(),
+            userspace_wg: false,
+            subnet_router_started: false,
+            subnet_tcp_sessions: 0,
+            subnet_udp_sessions: 0,
+            subnet_wg_rx_packets: 0,
+            subnet_wg_tx_packets: 0,
+            userspace_wg_tx_batches: 0,
+            subnet_icmp_success: 0,
+            subnet_icmp_failed: 0,
+            subnet_rejected_flows: 0,
+            subnet_last_error: String::new(),
+        }
+    }
+
+    #[test]
+    fn desktop_session_target_requires_active_approved_wgvpn_session() {
+        let sessions = vec![
+            sample_session(10, true, false, "100.99.1.10"),
+            sample_session(11, false, false, "100.99.1.11"),
+            sample_session(12, true, true, "100.99.1.12"),
+        ];
+
+        assert_eq!(
+            resolve_desktop_session_target(&sessions, 10, None).unwrap(),
+            ("100.99.1.10:21118".to_string(), 21118)
+        );
+        assert_eq!(
+            resolve_desktop_session_target(&sessions, 10, Some(22222)).unwrap(),
+            ("100.99.1.10:22222".to_string(), 22222)
+        );
+        assert!(resolve_desktop_session_target(&sessions, 10, Some(0))
+            .unwrap_err()
+            .to_string()
+            .contains("desktop_port_invalid"));
+        assert!(resolve_desktop_session_target(&sessions, 11, None)
+            .unwrap_err()
+            .to_string()
+            .contains("desktop_controller_requires_active_tunnel"));
+        assert!(resolve_desktop_session_target(&sessions, 12, None)
+            .unwrap_err()
+            .to_string()
+            .contains("desktop_controller_requires_active_tunnel"));
+        assert!(resolve_desktop_session_target(&sessions, 99, None)
+            .unwrap_err()
+            .to_string()
+            .contains("desktop_wgvpn_session_not_found"));
     }
 }

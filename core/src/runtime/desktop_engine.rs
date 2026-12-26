@@ -14,21 +14,18 @@ pub(super) async fn start_active_desktop_session(
     peer_device_id: i64,
     rustdesk_tiny_port: Option<u16>,
 ) -> Result<serde_json::Value> {
-    let session = require_wgvpn_session(peer_device_id)?;
-    if !session.is_active {
-        return Err(anyhow!("desktop_controller_requires_active_tunnel"));
-    }
+    let (address, port) = resolve_session_target(peer_device_id, rustdesk_tiny_port)?;
     if !cfg!(windows) {
         return Err(anyhow!(
             "desktop_platform_unsupported: open RustDeskTiny manually and connect to the peer virtual IP"
         ));
     }
-
-    let port = rustdesk_tiny_port.unwrap_or(DEFAULT_RUSTDESK_TINY_PORT);
-    if port == 0 {
-        return Err(anyhow!("desktop_port_invalid"));
+    if is_windows_session_zero() {
+        return Err(anyhow!(
+            "desktop_session_requires_interactive_caller: launch RustDeskTiny from the interactive user session (GUI or CLI) instead of Windows Session 0 service"
+        ));
     }
-    let address = format!("{}:{}", session.peer_virtual_ip, port);
+
     let executable = resolve_desktop_executable()?;
     let address_for_process = address.clone();
     tokio::task::spawn_blocking(move || launch_controller(&executable, &address_for_process))
@@ -41,6 +38,41 @@ pub(super) async fn start_active_desktop_session(
         "address": address,
         "port": port,
     }))
+}
+
+/// 校验目标设备是否具备已生效的主动 WGVPN 隧道并返回远程桌面连接地址与端口。
+fn resolve_session_target(
+    peer_device_id: i64,
+    rustdesk_tiny_port: Option<u16>,
+) -> Result<(String, u16)> {
+    let session = require_wgvpn_session(peer_device_id)?;
+    if !session.is_active || session.approval_pending {
+        return Err(anyhow!("desktop_controller_requires_active_tunnel"));
+    }
+    let port = rustdesk_tiny_port.unwrap_or(DEFAULT_RUSTDESK_TINY_PORT);
+    if port == 0 {
+        return Err(anyhow!("desktop_port_invalid"));
+    }
+    let address = format!("{}:{}", session.peer_virtual_ip, port);
+    Ok((address, port))
+}
+
+/// 判断当前进程是否运行在 Windows Session 0（非交互式 SCM 服务会话）。
+#[cfg(windows)]
+fn is_windows_session_zero() -> bool {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcessId() -> u32;
+        fn ProcessIdToSessionId(dw_process_id: u32, p_session_id: *mut u32) -> i32;
+    }
+    let mut session_id: u32 = u32::MAX;
+    let ok = unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session_id) };
+    ok != 0 && session_id == 0
+}
+
+#[cfg(not(windows))]
+fn is_windows_session_zero() -> bool {
+    false
 }
 
 fn launch_controller(executable: &Path, address: &str) -> Result<()> {

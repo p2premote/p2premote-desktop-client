@@ -415,6 +415,57 @@ mod win_impl {
         runas_scm_elevated("start", None)
     }
 
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum StartWaitDecision {
+        Ready,
+        Continue,
+        Failed,
+    }
+
+    fn evaluate_start_wait_state(state: ServiceState) -> StartWaitDecision {
+        match state {
+            ServiceState::Running => StartWaitDecision::Ready,
+            ServiceState::StartPending | ServiceState::ContinuePending => {
+                StartWaitDecision::Continue
+            }
+            ServiceState::Stopped
+            | ServiceState::StopPending
+            | ServiceState::Paused
+            | ServiceState::PausePending => StartWaitDecision::Failed,
+        }
+    }
+
+    fn wait_for_service_running_or_failed(
+        service: &windows_service::service::Service,
+        timeout: Duration,
+    ) -> Result<()> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let status = service
+                .query_status()
+                .context("failed to query service status after start")?;
+            match evaluate_start_wait_state(status.current_state) {
+                StartWaitDecision::Ready => return Ok(()),
+                StartWaitDecision::Failed => {
+                    return Err(anyhow!(
+                        "service entered {:?} before reaching Running state (exit_code: {:?})",
+                        status.current_state,
+                        status.exit_code
+                    ));
+                }
+                StartWaitDecision::Continue => {
+                    if Instant::now() >= deadline {
+                        return Err(anyhow!(
+                            "timed out waiting for service to reach Running state; current state is {:?}",
+                            status.current_state
+                        ));
+                    }
+                    thread::sleep(SERVICE_STATE_POLL_INTERVAL);
+                }
+            }
+        }
+    }
+
     pub fn try_connect_and_start() -> Result<()> {
         let manager = connect_manager(MGR_ACCESS)?;
         let _ = repair_service_config_if_needed();
@@ -431,19 +482,23 @@ mod win_impl {
             info!("[service-control] service already running, skip start");
             return Ok(());
         }
-        info!(
-            current_state = ?status.current_state,
-            "[service-control] calling StartServiceW..."
-        );
+        if status.current_state != ServiceState::StartPending {
+            info!(
+                current_state = ?status.current_state,
+                "[service-control] calling StartServiceW..."
+            );
 
-        service
-            .start(&[] as &[OsString])
-            .map_err(|e| {
-                warn!(error = ?e, "[service-control] StartServiceW failed");
-                e
-            })
-            .context("failed to start service")?;
-        info!("[service-control] StartServiceW returned Ok");
+            service
+                .start(&[] as &[OsString])
+                .map_err(|e| {
+                    warn!(error = ?e, "[service-control] StartServiceW failed");
+                    e
+                })
+                .context("failed to start service")?;
+            info!("[service-control] StartServiceW returned Ok, waiting for Running state");
+        }
+        wait_for_service_running_or_failed(&service, SERVICE_STATE_TIMEOUT)?;
+        info!("[service-control] service reached Running state");
         Ok(())
     }
 
@@ -631,6 +686,34 @@ mod win_impl {
             assert!(service_requires_stop(ServiceState::Running));
             assert!(service_requires_stop(ServiceState::Paused));
             assert!(service_requires_stop(ServiceState::PausePending));
+        }
+
+        #[test]
+        fn start_wait_decision_distinguishes_running_pending_and_failed_states() {
+            assert_eq!(
+                evaluate_start_wait_state(ServiceState::Running),
+                StartWaitDecision::Ready
+            );
+            assert_eq!(
+                evaluate_start_wait_state(ServiceState::StartPending),
+                StartWaitDecision::Continue
+            );
+            assert_eq!(
+                evaluate_start_wait_state(ServiceState::ContinuePending),
+                StartWaitDecision::Continue
+            );
+            assert_eq!(
+                evaluate_start_wait_state(ServiceState::Stopped),
+                StartWaitDecision::Failed
+            );
+            assert_eq!(
+                evaluate_start_wait_state(ServiceState::StopPending),
+                StartWaitDecision::Failed
+            );
+            assert_eq!(
+                evaluate_start_wait_state(ServiceState::Paused),
+                StartWaitDecision::Failed
+            );
         }
     }
 }

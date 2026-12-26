@@ -502,16 +502,279 @@ fn check_linux_glibc_floor() -> Option<String> {
     None
 }
 
+#[cfg(windows)]
+const MANAGED_TINY_SERVICE_NAMES: &[&str] = &["RustDesk", "RustDeskTiny", "RustDeskTinyLegacy"];
+
+#[cfg(windows)]
+fn managed_tiny_dir() -> PathBuf {
+    install_root_dir().join("resources").join("RustDeskTiny")
+}
+
+/// 规范化 Windows 路径以便做大小写无关、带路径边界且抵抗 `..` 穿越的前缀校验。
+#[cfg(any(windows, test))]
+fn normalize_windows_path_for_prefix(raw: &str) -> String {
+    let trimmed = raw.trim().trim_matches('"').trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let stripped = if let Some(rest) = trimmed.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = trimmed.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        trimmed.to_string()
+    };
+    let unified = stripped.replace('/', "\\");
+    let is_unc = unified.starts_with(r"\\");
+    let body = if is_unc {
+        unified.trim_start_matches('\\')
+    } else {
+        unified.as_str()
+    };
+
+    let mut segments: Vec<String> = Vec::new();
+    for part in body.split('\\') {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if part == ".." {
+            // 不允许越过盘符根（如 c:）或 UNC 共享根（\\server\share）
+            let min_len = if is_unc {
+                2
+            } else if segments
+                .first()
+                .is_some_and(|first| first.len() == 2 && first.ends_with(':'))
+            {
+                1
+            } else {
+                0
+            };
+            if segments.len() > min_len {
+                segments.pop();
+            }
+            continue;
+        }
+        segments.push(part.to_ascii_lowercase());
+    }
+
+    if segments.is_empty() {
+        return String::new();
+    }
+    if is_unc {
+        format!(r"\\{}", segments.join("\\"))
+    } else {
+        segments.join("\\")
+    }
+}
+
+/// 从 Windows 服务 `binPath` 或进程命令行中提取主可执行文件路径。
+#[cfg(any(windows, test))]
+fn extract_executable_from_command_line(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix('"') {
+        let exe = rest.split('"').next().unwrap_or(rest).trim();
+        return (!exe.is_empty()).then(|| exe.to_string());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let mut search_from = 0;
+    while let Some(rel) = lower[search_from..].find(".exe") {
+        let end = search_from + rel + 4;
+        let boundary = trimmed[end..]
+            .chars()
+            .next()
+            .map_or(true, |ch| ch.is_ascii_whitespace());
+        if boundary {
+            let exe = trimmed[..end].trim();
+            return (!exe.is_empty()).then(|| exe.to_string());
+        }
+        search_from = end;
+    }
+    trimmed
+        .split_whitespace()
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+}
+
+/// 严格校验可执行路径是否位于托管的 `resources\RustDeskTiny` 目录内，
+/// 绝不把独立官方安装（如 `C:\Program Files\RustDesk\rustdesk.exe`）或同名目录前缀误判为托管组件。
+#[cfg(any(windows, test))]
+pub(crate) fn path_is_within_managed_dir(executable_or_cmd: &str, managed_dir: &Path) -> bool {
+    let Some(exe) = extract_executable_from_command_line(executable_or_cmd) else {
+        return false;
+    };
+    let norm_exe = normalize_windows_path_for_prefix(&exe);
+    let norm_dir = normalize_windows_path_for_prefix(&managed_dir.to_string_lossy());
+    if norm_exe.is_empty() || norm_dir.is_empty() {
+        return false;
+    }
+    norm_exe.starts_with(&format!("{norm_dir}\\"))
+}
+
+/// 读取 Windows 可执行文件内嵌的 PE `VS_FIXEDFILEINFO` 版本号（非 PE 或版本为 0.0.0.0 返回 None）。
+#[cfg(windows)]
+fn read_executable_file_version(path: &Path) -> Option<String> {
+    use std::os::windows::ffi::OsStrExt;
+
+    #[repr(C)]
+    struct VsFixedFileInfo {
+        dw_signature: u32,
+        dw_struc_version: u32,
+        dw_file_version_ms: u32,
+        dw_file_version_ls: u32,
+        dw_product_version_ms: u32,
+        dw_product_version_ls: u32,
+        dw_file_flags_mask: u32,
+        dw_file_flags: u32,
+        dw_file_os: u32,
+        dw_file_type: u32,
+        dw_file_subtype: u32,
+        dw_file_date_ms: u32,
+        dw_file_date_ls: u32,
+    }
+
+    #[link(name = "version")]
+    extern "system" {
+        fn GetFileVersionInfoSizeW(lptstr_filename: *const u16, lpdw_handle: *mut u32) -> u32;
+        fn GetFileVersionInfoW(
+            lptstr_filename: *const u16,
+            dw_handle: u32,
+            dw_len: u32,
+            lp_data: *mut std::ffi::c_void,
+        ) -> i32;
+        fn VerQueryValueW(
+            p_block: *const std::ffi::c_void,
+            lp_sub_block: *const u16,
+            lplp_buffer: *mut *const std::ffi::c_void,
+            pu_len: *mut u32,
+        ) -> i32;
+    }
+
+    let wide_path: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut handle: u32 = 0;
+    let size = unsafe { GetFileVersionInfoSizeW(wide_path.as_ptr(), &mut handle) };
+    if size == 0 {
+        return None;
+    }
+    let mut buffer = vec![0u8; size as usize];
+    let ok = unsafe {
+        GetFileVersionInfoW(
+            wide_path.as_ptr(),
+            0,
+            size,
+            buffer.as_mut_ptr().cast(),
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    let sub_block: [u16; 2] = [b'\\' as u16, 0];
+    let mut info_ptr: *const std::ffi::c_void = std::ptr::null();
+    let mut info_len: u32 = 0;
+    let queried = unsafe {
+        VerQueryValueW(
+            buffer.as_ptr().cast(),
+            sub_block.as_ptr(),
+            &mut info_ptr,
+            &mut info_len,
+        )
+    };
+    if queried == 0
+        || info_ptr.is_null()
+        || (info_len as usize) < std::mem::size_of::<VsFixedFileInfo>()
+    {
+        return None;
+    }
+    let info = unsafe { &*(info_ptr as *const VsFixedFileInfo) };
+    if info.dw_signature != 0xFEEF_04BD {
+        return None;
+    }
+    let major = (info.dw_file_version_ms >> 16) & 0xFFFF;
+    let minor = info.dw_file_version_ms & 0xFFFF;
+    let patch = (info.dw_file_version_ls >> 16) & 0xFFFF;
+    let build = info.dw_file_version_ls & 0xFFFF;
+    if major == 0 && minor == 0 && patch == 0 && build == 0 {
+        return None;
+    }
+    if build == 0 {
+        Some(format!("{major}.{minor}.{patch}"))
+    } else {
+        Some(format!("{major}.{minor}.{patch}.{build}"))
+    }
+}
+
+#[cfg(not(windows))]
+fn read_executable_file_version(_path: &Path) -> Option<String> {
+    None
+}
+
+/// 根据安装记录与真实文件版本计算已装版本和更新标记。
+/// 无记录且无法读取文件版本时绝不用 `target_version` 冒充已装版本，并返回 `update_available = true` 允许用户更新。
+fn resolve_installed_version_and_update(
+    installed: bool,
+    recorded_version: Option<String>,
+    detected_file_version: Option<String>,
+    target_version: Option<&str>,
+) -> (Option<String>, bool) {
+    if !installed {
+        return (None, false);
+    }
+    let installed_version = recorded_version
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .or_else(|| {
+            detected_file_version
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        });
+    let update_available = match (installed_version.as_deref(), target_version) {
+        (Some(cur), Some(tgt)) => cur != tgt,
+        (None, Some(_)) => true,
+        _ => false,
+    };
+    (installed_version, update_available)
+}
+
 /// 探测本机 RustDeskTiny 后台服务运行状态。
 fn probe_service_running() -> bool {
     #[cfg(windows)]
     {
-        for name in ["RustDesk", "RustDeskTiny", "RustDeskTinyLegacy"] {
-            if let Ok(output) = Command::new("sc").args(["query", name]).output() {
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                if stdout.contains("RUNNING") {
-                    return true;
-                }
+        use windows_service::service::{ServiceAccess, ServiceState};
+        use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
+
+        let managed_dir = managed_tiny_dir();
+        let Ok(manager) =
+            ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+        else {
+            return false;
+        };
+        for name in MANAGED_TINY_SERVICE_NAMES {
+            let Ok(service) = manager.open_service(
+                name,
+                ServiceAccess::QUERY_CONFIG | ServiceAccess::QUERY_STATUS,
+            ) else {
+                continue;
+            };
+            let Ok(config) = service.query_config() else {
+                continue;
+            };
+            let bin_path = config.executable_path.to_string_lossy();
+            if !path_is_within_managed_dir(&bin_path, &managed_dir) {
+                continue;
+            }
+            if service
+                .query_status()
+                .is_ok_and(|status| status.current_state == ServiceState::Running)
+            {
+                return true;
             }
         }
         false
@@ -572,11 +835,8 @@ pub fn probe_status() -> DesktopComponentStatus {
         false
     };
     let record = read_installed_record();
-    let installed_version = if installed {
-        record
-            .as_ref()
-            .map(|r| r.installed_version.clone())
-            .or_else(|| artifact.as_ref().map(|a| a.version.clone()))
+    let detected_file_version = if record.is_none() {
+        executable.as_deref().and_then(read_executable_file_version)
     } else {
         None
     };
@@ -601,10 +861,12 @@ pub fn probe_status() -> DesktopComponentStatus {
     };
 
     let target_version = artifact.as_ref().map(|a| a.version.clone());
-    let update_available = match (&installed_version, &target_version) {
-        (Some(cur), Some(tgt)) => cur != tgt,
-        _ => false,
-    };
+    let (installed_version, update_available) = resolve_installed_version_and_update(
+        installed,
+        record.map(|r| r.installed_version),
+        detected_file_version,
+        target_version.as_deref(),
+    );
 
     DesktopComponentStatus {
         supported,
@@ -1006,18 +1268,240 @@ fn install_platform_package(_target: &str, installer_path: &Path) -> Result<()> 
 }
 
 #[cfg(windows)]
+fn terminate_processes_in_managed_dir(managed_dir: &Path) -> Result<()> {
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const PROCESS_TERMINATE: u32 = 0x0001;
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const INVALID_HANDLE_VALUE: isize = -1;
+
+    #[repr(C)]
+    struct ProcessEntry32W {
+        dw_size: u32,
+        cnt_usage: u32,
+        th32_process_id: u32,
+        th32_default_heap_id: usize,
+        th32_module_id: u32,
+        cnt_threads: u32,
+        th32_parent_process_id: u32,
+        pc_pri_class_base: i32,
+        dw_flags: u32,
+        sz_exe_file: [u16; 260],
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> isize;
+        fn Process32FirstW(h_snapshot: isize, lppe: *mut ProcessEntry32W) -> i32;
+        fn Process32NextW(h_snapshot: isize, lppe: *mut ProcessEntry32W) -> i32;
+        fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> isize;
+        fn QueryFullProcessImageNameW(
+            h_process: isize,
+            dw_flags: u32,
+            lp_exe_name: *mut u16,
+            lpdw_size: *mut u32,
+        ) -> i32;
+        fn TerminateProcess(h_process: isize, u_exit_code: u32) -> i32;
+        fn WaitForSingleObject(h_handle: isize, dw_milliseconds: u32) -> u32;
+        fn CloseHandle(h_object: isize) -> i32;
+    }
+
+    struct HandleGuard(isize);
+    impl Drop for HandleGuard {
+        fn drop(&mut self) {
+            if self.0 != 0 && self.0 != INVALID_HANDLE_VALUE {
+                unsafe {
+                    CloseHandle(self.0);
+                }
+            }
+        }
+    }
+
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot == INVALID_HANDLE_VALUE || snapshot == 0 {
+        return Err(std::io::Error::last_os_error()).context("枚举系统进程快照失败");
+    }
+    let _snapshot_guard = HandleGuard(snapshot);
+
+    let self_pid = std::process::id();
+    let mut entry = ProcessEntry32W {
+        dw_size: std::mem::size_of::<ProcessEntry32W>() as u32,
+        cnt_usage: 0,
+        th32_process_id: 0,
+        th32_default_heap_id: 0,
+        th32_module_id: 0,
+        cnt_threads: 0,
+        th32_parent_process_id: 0,
+        pc_pri_class_base: 0,
+        dw_flags: 0,
+        sz_exe_file: [0; 260],
+    };
+
+    let mut matched_pids: Vec<(u32, String)> = Vec::new();
+    let mut has_entry = unsafe { Process32FirstW(snapshot, &mut entry) } != 0;
+    while has_entry {
+        let pid = entry.th32_process_id;
+        if pid != 0 && pid != self_pid {
+            let query_handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+            if query_handle != 0 && query_handle != INVALID_HANDLE_VALUE {
+                let _query_guard = HandleGuard(query_handle);
+                let mut buf = vec![0u16; 1024];
+                let mut len = buf.len() as u32;
+                if unsafe {
+                    QueryFullProcessImageNameW(query_handle, 0, buf.as_mut_ptr(), &mut len)
+                } != 0
+                {
+                    let exe_path = String::from_utf16_lossy(&buf[..len as usize]);
+                    if path_is_within_managed_dir(&exe_path, managed_dir) {
+                        matched_pids.push((pid, exe_path));
+                    }
+                }
+            }
+        }
+        has_entry = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
+    }
+
+    for (pid, exe_path) in matched_pids {
+        let term_handle = unsafe { OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, 0, pid) };
+        if term_handle == 0 || term_handle == INVALID_HANDLE_VALUE {
+            let err = std::io::Error::last_os_error();
+            // 进程可能在快照后已自行退出（ERROR_INVALID_PARAMETER = 87）
+            if err.raw_os_error() == Some(87) {
+                continue;
+            }
+            return Err(err).with_context(|| {
+                format!("打开托管 RustDeskTiny 进程失败 (pid={pid}, path={exe_path})")
+            });
+        }
+        let _term_guard = HandleGuard(term_handle);
+        if unsafe { TerminateProcess(term_handle, 1) } == 0 {
+            let err = std::io::Error::last_os_error();
+            // ERROR_ACCESS_DENIED 在进程正退出时可能出现，先等待确认是否已退出
+            if unsafe { WaitForSingleObject(term_handle, 2000) } != 0 {
+                return Err(err).with_context(|| {
+                    format!("结束托管 RustDeskTiny 进程失败 (pid={pid}, path={exe_path})")
+                });
+            }
+        } else {
+            let _ = unsafe { WaitForSingleObject(term_handle, 5000) };
+        }
+        info!(pid, path = %exe_path, "[DesktopComponent] terminated managed RustDeskTiny process");
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
 fn uninstall_platform_component() -> Result<()> {
-    for service in ["RustDesk", "RustDeskTiny", "RustDeskTinyLegacy"] {
-        let _ = Command::new("sc").args(["stop", service]).output();
-        let _ = Command::new("sc").args(["delete", service]).output();
+    use windows_service::service::{ServiceAccess, ServiceState};
+    use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
+
+    const ERROR_SERVICE_DOES_NOT_EXIST: i32 = 1060;
+    const ERROR_SERVICE_NOT_ACTIVE: i32 = 1062;
+    const ERROR_SERVICE_MARKED_FOR_DELETE: i32 = 1072;
+
+    let managed_dir = managed_tiny_dir();
+    let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+        .context("连接 Windows 服务管理器失败")?;
+
+    for name in MANAGED_TINY_SERVICE_NAMES {
+        let service = match manager.open_service(
+            name,
+            ServiceAccess::QUERY_CONFIG
+                | ServiceAccess::QUERY_STATUS
+                | ServiceAccess::STOP
+                | ServiceAccess::DELETE,
+        ) {
+            Ok(service) => service,
+            Err(windows_service::Error::Winapi(ref io))
+                if io.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST) =>
+            {
+                continue;
+            }
+            Err(err) => {
+                return Err(err).with_context(|| format!("打开服务 {name} 失败"));
+            }
+        };
+
+        let config = service
+            .query_config()
+            .with_context(|| format!("查询服务 {name} 配置失败"))?;
+        let bin_path = config.executable_path.to_string_lossy().into_owned();
+        if !path_is_within_managed_dir(&bin_path, &managed_dir) {
+            info!(
+                service = name,
+                bin_path = %bin_path,
+                managed_dir = %managed_dir.display(),
+                "[DesktopComponent] skipping unmanaged RustDesk service outside managed directory"
+            );
+            continue;
+        }
+
+        let status = service
+            .query_status()
+            .with_context(|| format!("查询托管服务 {name} 状态失败"))?;
+        if !matches!(
+            status.current_state,
+            ServiceState::Stopped | ServiceState::StopPending
+        ) {
+            if let Err(err) = service.stop() {
+                let not_active = matches!(
+                    err,
+                    windows_service::Error::Winapi(ref io)
+                        if io.raw_os_error() == Some(ERROR_SERVICE_NOT_ACTIVE)
+                );
+                if !not_active {
+                    return Err(err).with_context(|| format!("停止托管服务 {name} 失败"));
+                }
+            }
+        }
+
+        let stop_deadline = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < stop_deadline {
+            let stopped = service
+                .query_status()
+                .map(|s| s.current_state == ServiceState::Stopped)
+                .unwrap_or(true);
+            if stopped {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+
+        if let Err(err) = service.delete() {
+            let marked = matches!(
+                err,
+                windows_service::Error::Winapi(ref io)
+                    if io.raw_os_error() == Some(ERROR_SERVICE_MARKED_FOR_DELETE)
+            );
+            if !marked {
+                return Err(err).with_context(|| format!("删除托管服务 {name} 失败"));
+            }
+        }
+        info!(service = name, bin_path = %bin_path, "[DesktopComponent] removed managed RustDeskTiny service");
     }
-    for exe in ["rustdesk.exe", "RustDeskTiny.exe", "RustDeskTinyLegacy.exe"] {
-        let _ = Command::new("taskkill").args(["/F", "/IM", exe, "/T"]).output();
-    }
-    let install_dir = install_root_dir().join("resources").join("RustDeskTiny");
-    if install_dir.exists() {
-        std::fs::remove_dir_all(&install_dir)
-            .with_context(|| format!("删除组件目录失败: {}", install_dir.display()))?;
+
+    terminate_processes_in_managed_dir(&managed_dir)?;
+
+    if managed_dir.exists() {
+        let mut last_err = None;
+        for attempt in 0..3 {
+            match std::fs::remove_dir_all(&managed_dir) {
+                Ok(()) => {
+                    last_err = None;
+                    break;
+                }
+                Err(err) => {
+                    last_err = Some(err);
+                    if attempt < 2 {
+                        std::thread::sleep(Duration::from_millis(300));
+                    }
+                }
+            }
+        }
+        if let Some(err) = last_err {
+            return Err(err)
+                .with_context(|| format!("删除组件目录失败: {}", managed_dir.display()));
+        }
     }
     Ok(())
 }
@@ -1936,6 +2420,102 @@ mod tests {
         assert!(stage_existed_during_detach.load(Ordering::SeqCst));
         assert!(!stage.exists());
         assert!(!staged_new.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn managed_windows_path_matching_isolates_managed_tiny_from_standalone_rustdesk() {
+        let managed_dir = Path::new(r"C:\Program Files\p2pRemote\resources\RustDeskTiny");
+
+        // 托管目录下的各种路径格式应匹配
+        assert!(path_is_within_managed_dir(
+            r"C:\Program Files\p2pRemote\resources\RustDeskTiny\rustdesk.exe",
+            managed_dir
+        ));
+        assert!(path_is_within_managed_dir(
+            r#""C:\Program Files\p2pRemote\resources\RustDeskTiny\rustdesk.exe" --service"#,
+            managed_dir
+        ));
+        assert!(path_is_within_managed_dir(
+            r"C:\Program Files\p2pRemote\resources\RustDeskTiny\RustDeskTinyLegacy.exe --service",
+            managed_dir
+        ));
+        assert!(path_is_within_managed_dir(
+            r"\\?\c:\program files\p2premote\resources\rustdesktiny\RustDeskTiny.exe",
+            managed_dir
+        ));
+        assert!(path_is_within_managed_dir(
+            r"C:/Program Files/p2pRemote/resources/RustDeskTiny/sub/helper.exe",
+            managed_dir
+        ));
+
+        // 独立安装的官方 RustDesk 及其他目录绝不能匹配
+        assert!(!path_is_within_managed_dir(
+            r"C:\Program Files\RustDesk\rustdesk.exe",
+            managed_dir
+        ));
+        assert!(!path_is_within_managed_dir(
+            r#""C:\Program Files\RustDesk\rustdesk.exe" --service"#,
+            managed_dir
+        ));
+        assert!(!path_is_within_managed_dir(
+            r"C:\Program Files\p2pRemote\resources\RustDeskTiny2\rustdesk.exe",
+            managed_dir
+        ));
+        assert!(!path_is_within_managed_dir(
+            r"C:\Program Files\p2pRemote\resources\RustDeskTiny\..\..\RustDesk\rustdesk.exe",
+            managed_dir
+        ));
+        assert!(!path_is_within_managed_dir("", managed_dir));
+    }
+
+    #[test]
+    fn installed_binary_without_record_does_not_spoof_target_version_and_allows_update() {
+        let root = std::env::temp_dir().join(format!(
+            "p2p-tiny-no-record-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let dummy_binary = root.join("rustdesk.exe");
+        std::fs::write(&dummy_binary, b"not-a-pe-with-version-info").unwrap();
+
+        // 无版本记录且二进制无法提取文件版本时：installed_version 必须是 None，
+        // 绝不回退为 target_version，且 update_available 为 true 允许更新。
+        let detected = read_executable_file_version(&dummy_binary);
+        assert_eq!(detected, None);
+        let target_version = Some("1.5.1");
+        let (installed_version, update_available) =
+            resolve_installed_version_and_update(true, None, detected, target_version);
+        assert_eq!(installed_version, None);
+        assert_ne!(installed_version.as_deref(), target_version);
+        assert!(update_available);
+
+        // 读取到旧文件版本时：如实上报旧版本并标记可更新
+        let (older_ver, older_update) = resolve_installed_version_and_update(
+            true,
+            None,
+            Some("1.4.0".to_string()),
+            target_version,
+        );
+        assert_eq!(older_ver.as_deref(), Some("1.4.0"));
+        assert!(older_update);
+
+        // 记录版本与目标版本一致时：不需要更新
+        let (same_ver, same_update) = resolve_installed_version_and_update(
+            true,
+            Some("1.5.1".to_string()),
+            None,
+            target_version,
+        );
+        assert_eq!(same_ver.as_deref(), Some("1.5.1"));
+        assert!(!same_update);
+
+        // 未安装时：无版本且不提示更新
+        let (none_ver, none_update) =
+            resolve_installed_version_and_update(false, None, None, target_version);
+        assert_eq!(none_ver, None);
+        assert!(!none_update);
+
         let _ = std::fs::remove_dir_all(&root);
     }
 }

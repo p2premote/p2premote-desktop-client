@@ -58,6 +58,10 @@ RequestExecutionLevel highest
 !define MUI_ABORTWARNING
 
 Var PassiveMode
+Var ExistingInstallDir
+Var ServiceWasRunning
+Var UpgradeBackupDir
+Var UpgradeInProgress
 
 ; ---- p2pRemote service hooks ----
 ; perMachine install mode runs as admin, no UAC needed.
@@ -67,12 +71,30 @@ Var PassiveMode
 
 !macro NSIS_HOOK_PREINSTALL
   nsExec::ExecToLog 'cmd /c echo PREINSTALL >> C:\Windows\Temp\p2premote-installer-trace.log'
-  ; Stop existing processes before overwriting installed files.
+  StrCpy $ServiceWasRunning "0"
+  StrCpy $UpgradeBackupDir ""
+  StrCpy $UpgradeInProgress "0"
+
+  ; Record whether the existing service is running before stopping it so a
+  ; failed in-place upgrade can restore its previous running state.
+  nsExec::ExecToStack '"$SYSDIR\sc.exe" query p2premote-service'
+  Pop $0
+  Pop $1
+  ${If} $0 = 0
+    ${StrStr} $2 $1 "RUNNING"
+    ${If} $2 != ""
+      StrCpy $ServiceWasRunning "1"
+    ${EndIf}
+  ${EndIf}
+  DetailPrint "Pre-install p2premote-service running state: $ServiceWasRunning"
+
+  ; Stop existing processes before backing up and overwriting installed files.
   DetailPrint "Stopping existing p2pRemote processes..."
 
-  IfFileExists "$INSTDIR\resources\p2premote-service.exe" 0 +3
+  ${If} ${FileExists} "$INSTDIR\resources\p2premote-service.exe"
     ExecWait '"$INSTDIR\resources\p2premote-service.exe" --scm stop' $0
     DetailPrint "p2premote-service stop exit code: $0"
+  ${EndIf}
 
   ; Fallback cleanup. Missing processes are expected during first install.
   ; The image name also matches p2pRemote.exe, the WebView-based GUI released
@@ -80,6 +102,28 @@ Var PassiveMode
   nsExec::ExecToLog 'taskkill /F /IM ${MAINBINARYNAME}.exe'
   nsExec::ExecToLog 'taskkill /F /IM p2premote-service.exe'
   nsExec::ExecToLog 'taskkill /F /IM p2premote-notifier.exe /T'
+
+  ; Back up existing binaries and web assets in the same directory so copy or
+  ; service setup failures can restore the previous installation cleanly.
+  ${If} ${FileExists} "$INSTDIR\resources\p2premote-service.exe"
+  ${OrIf} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+    StrCpy $UpgradeBackupDir "$INSTDIR\.upgrade-backup"
+    RMDir /r "$UpgradeBackupDir"
+    CreateDirectory "$UpgradeBackupDir"
+    CreateDirectory "$UpgradeBackupDir\resources"
+    CopyFiles /SILENT /FILESONLY "$INSTDIR\*.*" "$UpgradeBackupDir"
+    CopyFiles /SILENT /FILESONLY "$INSTDIR\resources\*.*" "$UpgradeBackupDir\resources"
+    ${If} ${FileExists} "$INSTDIR\resources\web\*.*"
+      ClearErrors
+      Rename "$INSTDIR\resources\web" "$UpgradeBackupDir\resources\web"
+      ${If} ${Errors}
+        CreateDirectory "$UpgradeBackupDir\resources\web"
+        CopyFiles /SILENT "$INSTDIR\resources\web\*.*" "$UpgradeBackupDir\resources\web"
+        RMDir /r "$INSTDIR\resources\web"
+      ${EndIf}
+    ${EndIf}
+    StrCpy $UpgradeInProgress "1"
+  ${EndIf}
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
@@ -107,25 +151,16 @@ Var PassiveMode
   ${EndIf}
   autorun_probed:
 
-  ; Restore the HKCU Run autostart entries removed by the uninstall phase
-  ; (the uninstaller deletes the app entry, PREUNINSTALL the notifier's).
-  ${If} $1 == "on"
-    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "p2premote" '"$INSTDIR\${MAINBINARYNAME}.exe"'
-    DetailPrint "Restored autostart registry entries (auto_start enabled)"
+  ; Install + enable(AutoStart) + start + IPC Ping readiness check.
+  ; Retry to survive the SCM marked-for-delete window that an uninstall phase
+  ; can leave behind; pass --was-running so setup rollback restores prior state.
+  StrCpy $5 ""
+  ${If} $ServiceWasRunning == "1"
+    StrCpy $5 " --was-running"
   ${EndIf}
-
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "p2premote-notifier" '"$INSTDIR\resources\p2premote-notifier.exe" --agent'
-  StrCpy $RunAsUserExe "$INSTDIR\resources\p2premote-notifier.exe"
-  StrCpy $RunAsUserArgs "--agent"
-  StrCpy $RunAsUserDir "$INSTDIR\resources"
-  Call RunAsUser
-
-  ; Install + enable(AutoStart) + start the service. Retry to survive the SCM
-  ; marked-for-delete window that the uninstall phase can leave behind; a failed
-  ; setup would otherwise leave the machine without the service after a reboot.
   StrCpy $2 0
   scm_setup_retry:
-  ExecWait '"$INSTDIR\resources\p2premote-service.exe" --scm setup "$INSTDIR\resources\p2premote-service.exe"' $0
+  ExecWait '"$INSTDIR\resources\p2premote-service.exe" --scm setup "$INSTDIR\resources\p2premote-service.exe"$5' $0
     nsExec::ExecToLog 'cmd /c echo SETUP_RC_$0 >> C:\Windows\Temp\p2premote-installer-trace.log'
     ${If} $0 = 0
       Goto scm_setup_done
@@ -138,17 +173,51 @@ Var PassiveMode
   scm_setup_done:
   DetailPrint "p2premote-service setup exit code: $0 (attempts: $2)"
   ${If} $0 != 0
+    Call RestoreUpgradeBackup
     Abort "p2pRemote services could not be installed"
   ${EndIf}
 
-  ; A service can still be left stopped when Windows 7 reports a transient SCM
-  ; state during an in-place upgrade, even though the setup helper returned 0.
-  ; Make the post-install invariant explicit: a successful installation leaves
-  ; the service running.  Starting an already-running service only returns the
-  ; normal SCM "already running" error and is intentionally ignored here.
+  ; Confirm the service is running and answers IPC Ping before committing the
+  ; installation. Non-zero exit code aborts and restores the previous install.
   ExecWait '"$INSTDIR\resources\p2premote-service.exe" --scm start' $4
   nsExec::ExecToLog 'cmd /c echo FINAL_START_RC_$4 >> C:\Windows\Temp\p2premote-installer-trace.log'
   DetailPrint "p2premote-service final start exit code: $4"
+  ${If} $4 != 0
+    Call RestoreUpgradeBackup
+    Abort "p2pRemote service failed to start (exit code: $4)"
+  ${EndIf}
+
+  ; Service setup and readiness succeeded: commit version metadata and discard
+  ; the upgrade backup so failed upgrades never leave a mismatched DisplayVersion.
+  WriteUninstaller "$INSTDIR\uninstall.exe"
+  WriteRegStr SHCTX "${MANUPRODUCTKEY}" "" $INSTDIR
+  WriteRegStr SHCTX "${UNINSTKEY}" "DisplayName" "${PRODUCTNAME}"
+  WriteRegStr SHCTX "${UNINSTKEY}" "DisplayIcon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\""
+  WriteRegStr SHCTX "${UNINSTKEY}" "DisplayVersion" "${VERSION}"
+  WriteRegStr SHCTX "${UNINSTKEY}" "Publisher" "${MANUFACTURER}"
+  WriteRegStr SHCTX "${UNINSTKEY}" "InstallLocation" "$\"$INSTDIR$\""
+  WriteRegStr SHCTX "${UNINSTKEY}" "UninstallString" "$\"$INSTDIR\uninstall.exe$\""
+  WriteRegDWORD SHCTX "${UNINSTKEY}" "NoModify" "1"
+  WriteRegDWORD SHCTX "${UNINSTKEY}" "NoRepair" "1"
+  WriteRegDWORD SHCTX "${UNINSTKEY}" "EstimatedSize" "${ESTIMATEDSIZE}"
+
+  ${If} $UpgradeBackupDir != ""
+    RMDir /r "$UpgradeBackupDir"
+  ${EndIf}
+  StrCpy $UpgradeInProgress "0"
+
+  ; Restore the HKCU Run autostart entries removed by the uninstall phase
+  ; (the uninstaller deletes the app entry, PREUNINSTALL the notifier's).
+  ${If} $1 == "on"
+    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "p2premote" '"$INSTDIR\${MAINBINARYNAME}.exe"'
+    DetailPrint "Restored autostart registry entries (auto_start enabled)"
+  ${EndIf}
+
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "p2premote-notifier" '"$INSTDIR\resources\p2premote-notifier.exe" --agent'
+  StrCpy $RunAsUserExe "$INSTDIR\resources\p2premote-notifier.exe"
+  StrCpy $RunAsUserArgs "--agent"
+  StrCpy $RunAsUserDir "$INSTDIR\resources"
+  Call RunAsUser
 
   ; Respect a persisted auto_start=off: setup force-enables AutoStart, so drop
   ; the boot autostart again - a reinstall must not silently revert the choice.
@@ -171,6 +240,20 @@ Var PassiveMode
       ; compatibility code; keep the primary p2pRemote service running.
       DetailPrint "Warning: RustDeskTiny installation failed; p2pRemote remains available"
       nsExec::ExecToLog 'cmd /c echo RUSTDESKTINY_RC_$3 >> C:\Windows\Temp\p2premote-installer-trace.log'
+    ${Else}
+      !ifdef RUSTDESK_TINY_VERSION
+        CreateDirectory "$INSTDIR\data"
+        ClearErrors
+        FileOpen $R9 "$INSTDIR\data\desktop-component.json" w
+        ${IfNot} ${Errors}
+          !ifdef RUSTDESK_TINY_TARGET
+            FileWrite $R9 '{"installed_version":"${RUSTDESK_TINY_VERSION}","target":"${RUSTDESK_TINY_TARGET}"}'
+          !else
+            FileWrite $R9 '{"installed_version":"${RUSTDESK_TINY_VERSION}","target":"windows-x64"}'
+          !endif
+          FileClose $R9
+        ${EndIf}
+      !endif
     ${EndIf}
   ${Else}
     DetailPrint "RustDeskTiny is not bundled; skipping optional desktop engine install."
@@ -202,6 +285,7 @@ Var PassiveMode
   ; Intentionally non-recursive: RustDeskTiny owns its service and installed files.
   ; Keeping resources\RustDeskTiny prevents leaving a service with a missing binary.
   RMDir "$INSTDIR\resources"
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "p2premote"
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "p2premote-notifier"
 !macroend
 
@@ -355,7 +439,7 @@ Function PageLeaveReinstall
 FunctionEnd
 
 ; 3. Choose install directory page
-!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+!define MUI_PAGE_CUSTOMFUNCTION_PRE DirectoryPagePre
 !insertmacro MUI_PAGE_DIRECTORY
 
 ; 4. Start menu shortcut page
@@ -448,8 +532,15 @@ Function .onInit
 
   !insertmacro SetContext
 
-  ${If} $INSTDIR == ""
-    ; Set default install location
+  Call DetectExistingInstall
+
+  ${If} $ExistingInstallDir != ""
+    ; Existing installation detected: enforce in-place upgrade into the
+    ; original directory (overriding any /D=... argument) so the single service
+    ; and existing data\ directory never detach.
+    StrCpy $INSTDIR $ExistingInstallDir
+  ${ElseIf} $INSTDIR == ""
+    ; Set default install location for fresh installation
     ${If} ${RunningX64}
       StrCpy $INSTDIR "$PROGRAMFILES64\${PRODUCTNAME}"
     ${Else}
@@ -511,25 +602,12 @@ Section Install
   ; sure the parts the product cannot run without were written.
   ${IfNot} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
   ${OrIfNot} ${FileExists} "$INSTDIR\resources\web\index.html"
+  ${OrIfNot} ${FileExists} "$INSTDIR\resources\p2premote-service.exe"
+    Call RestoreUpgradeBackup
     Abort "${PRODUCTNAME}: installed files are incomplete"
   ${EndIf}
 
-  ; Create uninstaller
-  WriteUninstaller "$INSTDIR\uninstall.exe"
-
-  ; Save $INSTDIR in registry for future installations
-  WriteRegStr SHCTX "${MANUPRODUCTKEY}" "" $INSTDIR
-
-  ; Registry information for add/remove programs
-  WriteRegStr SHCTX "${UNINSTKEY}" "DisplayName" "${PRODUCTNAME}"
-  WriteRegStr SHCTX "${UNINSTKEY}" "DisplayIcon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\""
-  WriteRegStr SHCTX "${UNINSTKEY}" "DisplayVersion" "${VERSION}"
-  WriteRegStr SHCTX "${UNINSTKEY}" "Publisher" "${MANUFACTURER}"
-  WriteRegStr SHCTX "${UNINSTKEY}" "InstallLocation" "$\"$INSTDIR$\""
-  WriteRegStr SHCTX "${UNINSTKEY}" "UninstallString" "$\"$INSTDIR\uninstall.exe$\""
-  WriteRegDWORD SHCTX "${UNINSTKEY}" "NoModify" "1"
-  WriteRegDWORD SHCTX "${UNINSTKEY}" "NoRepair" "1"
-  WriteRegDWORD SHCTX "${UNINSTKEY}" "EstimatedSize" "${ESTIMATEDSIZE}"
+  !insertmacro NSIS_HOOK_POSTINSTALL
 
   ; Create start menu shortcut (GUI)
   !insertmacro MUI_STARTMENU_WRITE_BEGIN Application
@@ -551,21 +629,24 @@ Section Install
 
   ; Auto close this page for passive mode
   ${IfThen} $PassiveMode == 1 ${|} SetAutoClose true ${|}
-  !insertmacro NSIS_HOOK_POSTINSTALL
 SectionEnd
+
+Function .onInstFailed
+  Call RestoreUpgradeBackup
+FunctionEnd
 
 Function .onInstSuccess
   ; Check for `/R` flag only in silent and passive installers because
   ; GUI installer has a toggle for the user to (re)start the app
-  ; A silent in-place update can report success while SCM still has the
-  ; service stopped.  Issue one final native SCM start after all NSIS sections
-  ; have completed; ERROR_SERVICE_ALREADY_RUNNING is harmless and ignored.
   IfSilent ensure_service_running 0
   ${IfThen} $PassiveMode == 1 ${|} Goto check_r_flag ${|}
   Goto run_done
   ensure_service_running:
-    ExecWait 'sc.exe start p2premote-service' $R8
+    ExecWait '"$INSTDIR\resources\p2premote-service.exe" --scm start' $R8
     DetailPrint "p2premote-service success-hook start exit code: $R8"
+    ${If} $R8 != 0
+      SetErrorLevel 1
+    ${EndIf}
   check_r_flag:
     ${GetOptions} $CMDLINE "/R" $R0
     IfErrors run_done 0
@@ -655,6 +736,93 @@ Section Uninstall
     SetAutoClose true
   !insertmacro NSIS_HOOK_POSTUNINSTALL
 SectionEnd
+
+Function DetectExistingInstall
+  Push $0
+  Push $1
+  Push $4
+  StrCpy $ExistingInstallDir ""
+  ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
+  ${If} $4 == ""
+    ReadRegStr $4 SHCTX "${UNINSTKEY}" "InstallLocation"
+    ${If} $4 != ""
+      StrCpy $0 $4 1
+      ${If} $0 == '"'
+        StrCpy $4 $4 -1 1
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ${If} $4 != ""
+    ReadRegStr $1 SHCTX "${UNINSTKEY}" "UninstallString"
+    ${If} $1 != ""
+    ${OrIf} ${FileExists} "$4\resources\p2premote-service.exe"
+    ${OrIf} ${FileExists} "$4\${MAINBINARYNAME}.exe"
+      StrCpy $ExistingInstallDir $4
+    ${EndIf}
+  ${EndIf}
+  Pop $4
+  Pop $1
+  Pop $0
+FunctionEnd
+
+Function DirectoryPagePre
+  Call SkipIfPassive
+  ${If} $ExistingInstallDir != ""
+    StrCpy $INSTDIR $ExistingInstallDir
+    Abort
+  ${EndIf}
+FunctionEnd
+
+Function RestoreUpgradeBackup
+  ${If} $UpgradeInProgress != "1"
+    Return
+  ${EndIf}
+  StrCpy $UpgradeInProgress "0"
+  Push $0
+  Push $1
+  DetailPrint "Upgrade failed; restoring previous p2pRemote installation..."
+
+  ${If} ${FileExists} "$INSTDIR\resources\p2premote-service.exe"
+    ExecWait '"$INSTDIR\resources\p2premote-service.exe" --scm stop' $0
+  ${EndIf}
+  nsExec::ExecToLog 'taskkill /F /IM ${MAINBINARYNAME}.exe'
+  nsExec::ExecToLog 'taskkill /F /IM p2premote-service.exe'
+  nsExec::ExecToLog 'taskkill /F /IM p2premote-notifier.exe /T'
+
+  ${If} $UpgradeBackupDir != ""
+  ${AndIf} ${FileExists} "$UpgradeBackupDir\*.*"
+    CopyFiles /SILENT /FILESONLY "$UpgradeBackupDir\*.*" "$INSTDIR"
+    ${If} ${FileExists} "$UpgradeBackupDir\resources\*.*"
+      CreateDirectory "$INSTDIR\resources"
+      CopyFiles /SILENT /FILESONLY "$UpgradeBackupDir\resources\*.*" "$INSTDIR\resources"
+    ${EndIf}
+    ${If} ${FileExists} "$UpgradeBackupDir\resources\web\*.*"
+      RMDir /r "$INSTDIR\resources\web"
+      ClearErrors
+      Rename "$UpgradeBackupDir\resources\web" "$INSTDIR\resources\web"
+      ${If} ${Errors}
+        CreateDirectory "$INSTDIR\resources\web"
+        CopyFiles /SILENT "$UpgradeBackupDir\resources\web\*.*" "$INSTDIR\resources\web"
+      ${EndIf}
+    ${EndIf}
+    RMDir /r "$UpgradeBackupDir"
+  ${EndIf}
+
+  ${If} $ServiceWasRunning == "1"
+  ${AndIf} ${FileExists} "$INSTDIR\resources\p2premote-service.exe"
+    DetailPrint "Restoring previously running p2pRemote service..."
+    nsExec::ExecToStack '"$SYSDIR\sc.exe" query p2premote-service'
+    Pop $0
+    Pop $1
+    ${If} $0 != 0
+      ExecWait '"$INSTDIR\resources\p2premote-service.exe" --scm install "$INSTDIR\resources\p2premote-service.exe"' $0
+    ${EndIf}
+    ExecWait '"$INSTDIR\resources\p2premote-service.exe" --scm start' $0
+    DetailPrint "Restored service start exit code: $0"
+  ${EndIf}
+  Pop $1
+  Pop $0
+FunctionEnd
 
 Function RestorePreviousInstallLocation
   ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""

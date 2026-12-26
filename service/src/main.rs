@@ -105,8 +105,106 @@ fn apply_runtime_args() {
     apply_web_listen_arg();
 }
 
+/// 解析覆盖升级传入的升级前运行态标记（`--was-running [true|false]` 或环境变量 `P2PREMOTE_SCM_WAS_RUNNING`）。
+/// 覆盖升级在执行 `--scm setup` 前通常已停服，导致 SCM 当前状态为 Stopped；
+/// 回滚时需遵循调用方传入的原运行态以恢复服务。
+#[cfg(any(windows, test))]
+fn parse_was_running_hint(args: &[String], env_value: Option<&str>) -> Option<bool> {
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--was-running" {
+            if let Some(next) = args.get(i + 1) {
+                match next.trim().to_ascii_lowercase().as_str() {
+                    "1" | "true" | "yes" => return Some(true),
+                    "0" | "false" | "no" => return Some(false),
+                    _ => return Some(true),
+                }
+            }
+            return Some(true);
+        }
+        if let Some(raw) = args[i].strip_prefix("--was-running=") {
+            return match raw.trim().to_ascii_lowercase().as_str() {
+                "1" | "true" | "yes" => Some(true),
+                "0" | "false" | "no" => Some(false),
+                _ => None,
+            };
+        }
+        i += 1;
+    }
+    env_value.and_then(|raw| match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" => Some(true),
+        "0" | "false" | "no" => Some(false),
+        _ => None,
+    })
+}
+
+/// 轮询本地 IPC `Ping` 确认服务已完成初始化并可正常响应；若提供 `abort_if_stopped`，
+/// 服务已退出为 Stopped 时立即失败，避免无意义等待超时。
+#[cfg(windows)]
+async fn wait_for_ipc_ping_ready(
+    timeout: std::time::Duration,
+    check_service_stopped: bool,
+) -> anyhow::Result<()> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut last_err: Option<String> = None;
+    loop {
+        if check_service_stopped {
+            if let Ok(status) = p2premote_core::service_control::direct::query_service_status() {
+                if !status.installed || status.raw_state == "Stopped" {
+                    return Err(anyhow::anyhow!(
+                        "service stopped before IPC Ping became ready (installed={}, state={})",
+                        status.installed,
+                        status.raw_state
+                    ));
+                }
+            }
+        }
+
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(anyhow::anyhow!(
+                "service IPC Ping did not become ready within {}s{}",
+                timeout.as_secs(),
+                last_err
+                    .map(|err| format!(": {err}"))
+                    .unwrap_or_default()
+            ));
+        }
+
+        let attempt_timeout = remaining.min(std::time::Duration::from_secs(3));
+        match tokio::time::timeout(
+            attempt_timeout,
+            p2premote_core::control::send_command(p2premote_core::control::Data::Ping),
+        )
+        .await
+        {
+            Ok(Ok(p2premote_core::control::Data::CommandResponse { ok: true, .. })) => {
+                return Ok(());
+            }
+            Ok(Ok(other)) => {
+                last_err = Some(format!("unexpected Ping response: {:?}", other));
+            }
+            Ok(Err(err)) => {
+                last_err = Some(err.to_string());
+            }
+            Err(_) => {
+                last_err = Some("IPC Ping attempt timed out".to_string());
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+}
+
+#[cfg(windows)]
+fn wait_for_service_ipc_ready(timeout: std::time::Duration) -> anyhow::Result<()> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(wait_for_ipc_ping_ready(timeout, true))
+}
+
 /// SCM 命令行操作（需管理员权限，由 UI 通过 runas 调用）
-/// 用法: p2premote-service.exe --scm <install|uninstall|start|stop|enable|disable> [exe_path] [--exit-code-file <path>]
+/// 用法: p2premote-service.exe --scm <install|uninstall|start|stop|enable|disable|setup> [exe_path] [--was-running] [--exit-code-file <path>]
 /// 使用 direct-only 函数，避免在已提权进程内再次触发 UAC
 /// 如果指定 --exit-code-file，操作完成后将退出码写入该文件
 #[cfg(windows)]
@@ -125,6 +223,11 @@ fn handle_scm_command() -> anyhow::Result<()> {
     let action = args
         .get(2)
         .ok_or_else(|| anyhow::anyhow!("usage: p2premote-service.exe --scm <action> [exe_path]"))?;
+
+    let pre_running_override = parse_was_running_hint(
+        &args[3..],
+        std::env::var("P2PREMOTE_SCM_WAS_RUNNING").ok().as_deref(),
+    );
 
     // 查找 --exit-code-file 参数
     let exit_code_file = {
@@ -173,7 +276,10 @@ fn handle_scm_command() -> anyhow::Result<()> {
             }
             result
         }),
-        "start" => run_scm_step(|| p2premote_core::service_control::direct::start_service()),
+        "start" => run_scm_step(|| {
+            p2premote_core::service_control::direct::start_service()?;
+            wait_for_service_ipc_ready(std::time::Duration::from_secs(15))
+        }),
         "stop" => run_scm_step(|| {
             p2premote_core::service_control::direct::stop_service()?;
             // SCM acknowledges the stop request before the process has exited.
@@ -184,7 +290,7 @@ fn handle_scm_command() -> anyhow::Result<()> {
         }),
         "enable" => run_scm_step(|| p2premote_core::service_control::direct::enable_service()),
         "disable" => run_scm_step(|| p2premote_core::service_control::direct::disable_service()),
-        // 复合操作：install + enable + start，一次 UAC 完成
+        // 复合操作：install + enable + start + IPC Ping 就绪确认，一次 UAC 完成
         "setup" => install_exe
             .ok_or_else(|| anyhow::anyhow!("setup requires exe_path argument"))
             .and_then(|exe_path| {
@@ -214,6 +320,7 @@ fn handle_scm_command() -> anyhow::Result<()> {
                 if let Some(e) = start_err {
                     return Err(e);
                 }
+                wait_for_service_ipc_ready(std::time::Duration::from_secs(15))?;
                 Ok(())
             }),
         other => Err(anyhow::anyhow!("unknown scm action: {}", other)),
@@ -222,6 +329,7 @@ fn handle_scm_command() -> anyhow::Result<()> {
     if result.is_err() && matches!(action.as_str(), "setup" | "enable" | "disable") {
         let mut rollback_errors = Vec::new();
         if let Some(before) = main_service_before {
+            let should_restore_running = pre_running_override.unwrap_or(before.running);
             let rollback = (|| -> anyhow::Result<()> {
                 if !before.installed {
                     if let Ok(current) = p2premote_core::service_control::query_service_status() {
@@ -239,7 +347,7 @@ fn handle_scm_command() -> anyhow::Result<()> {
                 } else {
                     p2premote_core::service_control::direct::disable_service()?;
                 }
-                if before.running {
+                if should_restore_running {
                     p2premote_core::service_control::direct::start_service()?;
                 } else {
                     let _ = p2premote_core::service_control::direct::stop_service();
@@ -400,6 +508,70 @@ fn run_foreground() -> anyhow::Result<()> {
 }
 
 #[cfg(windows)]
+fn run_foreground_with_readiness(
+    ready_tx: std::sync::mpsc::Sender<Result<(), String>>,
+) -> anyhow::Result<()> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async move {
+        let mut service_task = tokio::spawn(run_service_foreground());
+        let readiness = tokio::select! {
+            res = &mut service_task => {
+                let err_msg = match res {
+                    Ok(Ok(())) => "service exited unexpectedly before IPC became ready".to_string(),
+                    Ok(Err(err)) => format!("{err:#}"),
+                    Err(join_err) => format!("service task panicked during startup: {join_err}"),
+                };
+                let _ = ready_tx.send(Err(err_msg.clone()));
+                return Err(anyhow::anyhow!(err_msg));
+            }
+            probe = wait_for_ipc_ping_ready(std::time::Duration::from_secs(30), false) => probe,
+        };
+        match readiness {
+            Ok(()) => {
+                let _ = ready_tx.send(Ok(()));
+            }
+            Err(err) => {
+                let err_msg = format!("service initialization failed readiness check: {err:#}");
+                let _ = ready_tx.send(Err(err_msg.clone()));
+                request_shutdown();
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(5), &mut service_task)
+                    .await;
+                return Err(anyhow::anyhow!(err_msg));
+            }
+        }
+        match service_task.await {
+            Ok(res) => res,
+            Err(join_err) => Err(anyhow::anyhow!("service task panicked: {join_err}")),
+        }
+    })
+}
+
+#[cfg(windows)]
+fn resolve_scm_exit_code(
+    stop_requested: bool,
+    join_outcome: Result<anyhow::Result<()>, ()>,
+) -> windows_service::service::ServiceExitCode {
+    use windows_service::service::ServiceExitCode;
+    match join_outcome {
+        Ok(Ok(())) if stop_requested => ServiceExitCode::Win32(0),
+        Ok(Ok(())) => {
+            error!("service runtime exited unexpectedly without stop signal");
+            ServiceExitCode::ServiceSpecific(1)
+        }
+        Ok(Err(err)) => {
+            error!("service runtime failed: {:#}", err);
+            ServiceExitCode::ServiceSpecific(1)
+        }
+        Err(()) => {
+            error!("service runtime panicked");
+            ServiceExitCode::ServiceSpecific(1)
+        }
+    }
+}
+
+#[cfg(windows)]
 fn service_entry(_arguments: Vec<OsString>) {
     if let Err(err) = service_main() {
         error!("service main failed: {:#?}", err);
@@ -428,29 +600,95 @@ fn service_main() -> anyhow::Result<()> {
         })
         .context("register service control handler")?;
 
-    // 报告 StartPending
+    // 报告 StartPending，直到配置/策略加载与 IPC 监听真正就绪后才切换为 Running
+    let mut checkpoint: u32 = 1;
     status_handle
         .set_service_status(ServiceStatus {
             service_type: SERVICE_TYPE,
             current_state: ServiceState::StartPending,
             controls_accepted: ServiceControlAccept::empty(),
             exit_code: ServiceExitCode::Win32(0),
-            checkpoint: 1,
-            wait_hint: std::time::Duration::from_secs(5),
+            checkpoint,
+            wait_hint: std::time::Duration::from_secs(15),
             process_id: None,
         })
         .context("report StartPending")?;
 
+    let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
+
     // 在独立线程运行 service 逻辑
     let service_result = std::thread::spawn(move || {
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run_foreground));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            run_foreground_with_readiness(ready_tx)
+        }));
         match result {
             Ok(value) => value,
             Err(_) => Err(anyhow::anyhow!("runtime thread panicked")),
         }
     });
 
-    // 报告 Running
+    // 等待关键初始化完成（配置/访问策略加载 + IPC Ping 就绪）
+    let mut stop_requested = false;
+    let mut startup_ready = false;
+    let mut last_checkpoint_at = std::time::Instant::now();
+    loop {
+        match ready_rx.try_recv() {
+            Ok(Ok(())) => {
+                startup_ready = true;
+                break;
+            }
+            Ok(Err(err)) => {
+                error!("service startup initialization failed: {}", err);
+                break;
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                error!("service startup readiness channel closed unexpectedly");
+                break;
+            }
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+        match shutdown_rx.try_recv() {
+            Ok(_) | Err(mpsc::TryRecvError::Disconnected) => {
+                stop_requested = true;
+                break;
+            }
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+        if service_result.is_finished() {
+            break;
+        }
+        if last_checkpoint_at.elapsed() >= std::time::Duration::from_secs(1) {
+            checkpoint = checkpoint.saturating_add(1);
+            last_checkpoint_at = std::time::Instant::now();
+            let _ = status_handle.set_service_status(ServiceStatus {
+                service_type: SERVICE_TYPE,
+                current_state: ServiceState::StartPending,
+                controls_accepted: ServiceControlAccept::empty(),
+                exit_code: ServiceExitCode::Win32(0),
+                checkpoint,
+                wait_hint: std::time::Duration::from_secs(15),
+                process_id: None,
+            });
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+
+    if !startup_ready {
+        request_shutdown();
+        let exit_code = resolve_scm_exit_code(stop_requested, service_result.join().map_err(|_| ()));
+        status_handle.set_service_status(ServiceStatus {
+            service_type: SERVICE_TYPE,
+            current_state: ServiceState::Stopped,
+            controls_accepted: ServiceControlAccept::empty(),
+            exit_code,
+            checkpoint: 0,
+            wait_hint: std::time::Duration::from_secs(0),
+            process_id: None,
+        })?;
+        return Ok(());
+    }
+
+    // 关键初始化已就绪，报告 Running
     status_handle
         .set_service_status(ServiceStatus {
             service_type: SERVICE_TYPE,
@@ -465,8 +703,10 @@ fn service_main() -> anyhow::Result<()> {
 
     loop {
         match shutdown_rx.try_recv() {
-            Ok(_) => break,
-            Err(mpsc::TryRecvError::Disconnected) => break,
+            Ok(_) | Err(mpsc::TryRecvError::Disconnected) => {
+                stop_requested = true;
+                break;
+            }
             Err(mpsc::TryRecvError::Empty) => {}
         }
         if service_result.is_finished() {
@@ -489,27 +729,64 @@ fn service_main() -> anyhow::Result<()> {
     // 通知 runtime 停止
     request_shutdown();
 
-    // 等待 service 线程结束，并把 runtime 失败写入 service 日志。
-    match service_result.join() {
-        Ok(Ok(())) => {}
-        Ok(Err(err)) => {
-            error!("service runtime failed: {:#}", err)
-        }
-        Err(_) => {
-            error!("service runtime panicked")
-        }
-    }
+    // 等待 service 线程结束，按是否异常退出向 SCM 上报正确退出码
+    let exit_code = resolve_scm_exit_code(stop_requested, service_result.join().map_err(|_| ()));
 
     // 报告 Stopped
     status_handle.set_service_status(ServiceStatus {
         service_type: SERVICE_TYPE,
         current_state: ServiceState::Stopped,
         controls_accepted: ServiceControlAccept::empty(),
-        exit_code: ServiceExitCode::Win32(0),
+        exit_code,
         checkpoint: 0,
         wait_hint: std::time::Duration::from_secs(0),
         process_id: None,
     })?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_was_running_hint_handles_cli_flag_and_env() {
+        let flag = vec!["--was-running".to_string()];
+        assert_eq!(parse_was_running_hint(&flag, None), Some(true));
+
+        let explicit_false = vec!["--was-running".to_string(), "false".to_string()];
+        assert_eq!(parse_was_running_hint(&explicit_false, Some("1")), Some(false));
+
+        let kv = vec!["--was-running=1".to_string()];
+        assert_eq!(parse_was_running_hint(&kv, None), Some(true));
+
+        let empty: Vec<String> = Vec::new();
+        assert_eq!(parse_was_running_hint(&empty, Some("true")), Some(true));
+        assert_eq!(parse_was_running_hint(&empty, Some("0")), Some(false));
+        assert_eq!(parse_was_running_hint(&empty, None), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn scm_exit_code_reports_nonzero_on_runtime_failure_or_unexpected_exit() {
+        use windows_service::service::ServiceExitCode;
+
+        assert_eq!(
+            resolve_scm_exit_code(true, Ok(Ok(()))),
+            ServiceExitCode::Win32(0)
+        );
+        assert_eq!(
+            resolve_scm_exit_code(false, Ok(Ok(()))),
+            ServiceExitCode::ServiceSpecific(1)
+        );
+        assert_eq!(
+            resolve_scm_exit_code(true, Ok(Err(anyhow::anyhow!("boom")))),
+            ServiceExitCode::ServiceSpecific(1)
+        );
+        assert_eq!(
+            resolve_scm_exit_code(false, Err(())),
+            ServiceExitCode::ServiceSpecific(1)
+        );
+    }
 }
