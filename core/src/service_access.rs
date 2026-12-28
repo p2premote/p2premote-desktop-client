@@ -1379,6 +1379,7 @@ mod tests {
                 end: 2000,
             }],
             allow_ping: true,
+            rules: None,
         };
         linux::apply(&policy).unwrap();
         // Displace and duplicate the existing hooks before updating the policy.
