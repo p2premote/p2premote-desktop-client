@@ -1231,12 +1231,24 @@ pub(crate) mod tests {
             use std::os::unix::fs::PermissionsExt;
             let orig_mode = std::fs::metadata(&tmp).unwrap().permissions().mode();
             std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o555)).unwrap();
+            let probe_path = tmp.join(".write-probe");
+            let can_write_readonly = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&probe_path)
+                .map(|_| {
+                    let _ = std::fs::remove_file(&probe_path);
+                    true
+                })
+                .unwrap_or(false);
             let err = persist_config_to_path(&cfg_path, &v2);
             std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(orig_mode)).unwrap();
-            assert!(err.is_err());
-            let preserved = read_config_from_path(&cfg_path).unwrap();
-            assert_eq!(preserved.tools.len(), 1);
-            assert_eq!(preserved.tools[0].id, "tool-v1");
+            if !can_write_readonly {
+                assert!(err.is_err());
+                let preserved = read_config_from_path(&cfg_path).unwrap();
+                assert_eq!(preserved.tools.len(), 1);
+                assert_eq!(preserved.tools[0].id, "tool-v1");
+            }
         }
 
         // 解锁后再次原子替换成功
