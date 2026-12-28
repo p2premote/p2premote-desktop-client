@@ -2,11 +2,10 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'client_bridge.dart';
 import 'client_style.dart';
-import 'fluent_palette.dart';
 import 'localization.dart';
 
-class _RuleDraft {
-  _RuleDraft({
+class ServiceAccessRuleDraft {
+  ServiceAccessRuleDraft({
     this.target = '',
     this.targetAny = false,
     this.protocol = 'tcp',
@@ -50,8 +49,8 @@ class ServiceAccessForm extends StatefulWidget {
 class ServiceAccessFormState extends State<ServiceAccessForm> {
   // 本机快速模式：'all'（允许全部）| 'custom'（自定义规则，空列表即仅放行保留端口）
   String localMode = 'all';
-  final List<_RuleDraft> localRules = [];
-  final List<_RuleDraft> forwardRules = [];
+  final List<ServiceAccessRuleDraft> localRules = [];
+  final List<ServiceAccessRuleDraft> forwardRules = [];
 
   bool busy = true, loaded = false, applied = false;
   String? error;
@@ -154,7 +153,7 @@ class ServiceAccessFormState extends State<ServiceAccessForm> {
         for (final r in localList) {
           final proto = (r['protocol']?.toString() ?? 'tcp').toLowerCase();
           final pAny = proto == 'icmp' || r['port_any'] == true;
-          localRules.add(_RuleDraft(
+          localRules.add(ServiceAccessRuleDraft(
             target: 'local',
             protocol: proto,
             portAny: pAny,
@@ -169,7 +168,7 @@ class ServiceAccessFormState extends State<ServiceAccessForm> {
         if (!isAny && target.isNotEmpty) cidrs.add(target);
         final proto = (r['protocol']?.toString() ?? 'tcp').toLowerCase();
         final pAny = proto == 'icmp' || r['port_any'] == true;
-        forwardRules.add(_RuleDraft(
+        forwardRules.add(ServiceAccessRuleDraft(
           target: isAny ? '' : target,
           targetAny: isAny,
           protocol: proto,
@@ -189,19 +188,19 @@ class ServiceAccessFormState extends State<ServiceAccessForm> {
           final tcpList = (policy['tcp'] as List? ?? const []);
           final udpList = (policy['udp'] as List? ?? const []);
           if (tcpList.isNotEmpty) {
-            localRules.add(_RuleDraft(
+            localRules.add(ServiceAccessRuleDraft(
                 target: 'local',
                 protocol: 'tcp',
                 ports: _formatRanges(tcpList)));
           }
           if (udpList.isNotEmpty) {
-            localRules.add(_RuleDraft(
+            localRules.add(ServiceAccessRuleDraft(
                 target: 'local',
                 protocol: 'udp',
                 ports: _formatRanges(udpList)));
           }
           if (policy['allow_ping'] == true) {
-            localRules.add(_RuleDraft(
+            localRules.add(ServiceAccessRuleDraft(
                 target: 'local', protocol: 'icmp', portAny: true));
           }
         }
@@ -424,7 +423,7 @@ class ServiceAccessFormState extends State<ServiceAccessForm> {
             style: TextStyle(fontSize: 11, color: color)),
       );
 
-  Widget _protocolDropdown(_RuleDraft rule) => SizedBox(
+  Widget _protocolDropdown(ServiceAccessRuleDraft rule) => SizedBox(
         width: 112,
         child: DropdownButtonFormField<String>(
           value: rule.protocol,
@@ -454,7 +453,7 @@ class ServiceAccessFormState extends State<ServiceAccessForm> {
         ),
       );
 
-  Widget _portControls(_RuleDraft rule) {
+  Widget _portControls(ServiceAccessRuleDraft rule) {
     final isIcmp = rule.protocol == 'icmp';
     return Expanded(
       child: Row(
@@ -595,7 +594,7 @@ class ServiceAccessFormState extends State<ServiceAccessForm> {
                 onPressed: busy
                     ? null
                     : () => setState(() {
-                          localRules.add(_RuleDraft(target: 'local'));
+                          localRules.add(ServiceAccessRuleDraft(target: 'local'));
                           saveNotice = null;
                         }),
                 icon: const Icon(Icons.add, size: 16),
@@ -756,7 +755,7 @@ class ServiceAccessFormState extends State<ServiceAccessForm> {
               onPressed: busy
                   ? null
                   : () => setState(() {
-                        forwardRules.add(_RuleDraft());
+                        forwardRules.add(ServiceAccessRuleDraft());
                         saveNotice = null;
                       }),
               icon: const Icon(Icons.add, size: 16),
