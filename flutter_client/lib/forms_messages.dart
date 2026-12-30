@@ -185,7 +185,7 @@ const formsEnglish = <String, String>{
       'Access control has unsaved changes. Save or discard them before opening a page that updates access rules so later saves do not overwrite newly allowed rules.',
   '先保存': 'Save first',
   // 防火墙放行与登录会话吊销分离状态提示。
-  '已保存，记录刷新失败': 'Saved, but failed to refresh block records',
+  '已保存，记录刷新失败': 'Saved. Refresh failed.',
   '重试刷新': 'Retry refresh',
   '已退出登录，但设备列表刷新失败': 'Signed out, but failed to refresh the session list',
   '刷新登录设备列表失败，请重试': 'Failed to refresh the session list. Please retry.',

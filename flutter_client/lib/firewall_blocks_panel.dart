@@ -38,7 +38,7 @@ class _FirewallBlocksPanelState extends State<FirewallBlocksPanel> {
   List<Map<String, dynamic>> items = const [];
 
   String scopeFilter = 'all'; // 'all' | 'local' | 'forward'
-  String protoFilter = 'all'; // 'all' | 'tcp' | 'udp' | 'icmp'
+  String protoFilter = 'all';
   final TextEditingController searchCtrl = TextEditingController();
   String? pendingConfirmKey;
   int _loadGeneration = 0;
@@ -60,7 +60,7 @@ class _FirewallBlocksPanelState extends State<FirewallBlocksPanel> {
 
   String _friendlyError(Object e) {
     if (ClientException.matchesCode(e, 'SCOPE_EXPANDED_BY_ANY')) {
-      return context.tr('访问控制策略已变更，新增主机将同时受转发 Any 规则覆盖，请核对后重新确认放行。');
+      return context.tr('规则已变更，转发 Any 规则也将适用于此主机。请重新确认。');
     }
     return context.tr('操作失败，请稍后重试');
   }
@@ -147,7 +147,8 @@ class _FirewallBlocksPanelState extends State<FirewallBlocksPanel> {
 
     if (proto == 'icmp') {
       final rules = policy['rules'];
-      if (rules is! List) return policy['allow_ping'] == true && scope == 'local';
+      if (rules is! List)
+        return policy['allow_ping'] == true && scope == 'local';
       final cidrs = extractForwardingCidrs(policy);
       for (final r in rules) {
         if (r is! Map) continue;
@@ -158,7 +159,8 @@ class _FirewallBlocksPanelState extends State<FirewallBlocksPanel> {
         if (!protoHit) continue;
         if (scope == 'local' && target == 'local') return true;
         if (scope == 'forward' && ipInCidrs(dstIp, cidrs)) {
-          if (target == 'any' || (target != 'local' && ipInCidrs(dstIp, [target]))) {
+          if (target == 'any' ||
+              (target != 'local' && ipInCidrs(dstIp, [target]))) {
             return true;
           }
         }
@@ -219,7 +221,7 @@ class _FirewallBlocksPanelState extends State<FirewallBlocksPanel> {
       await widget.bridge.value('ClearFirewallBlocks');
       if (!mounted) return;
       pendingConfirmKey = null;
-      notice = context.tr('已清空拦截记录（未修改放行规则）');
+      notice = context.tr('记录已清空，规则不变');
       await load();
     } catch (e) {
       if (!mounted) return;
@@ -282,10 +284,10 @@ class _FirewallBlocksPanelState extends State<FirewallBlocksPanel> {
             (updatedItem != null &&
                 ipInCidrs(dstIp, _peerRoutesForItem(updatedItem)));
         notice = !policyApplied
-            ? context.tr('规则已保存，但防火墙尚未生效，请重试')
+            ? context.tr('规则已保存，尚未生效，请重试')
             : hasRoute
-                ? context.tr('已加入放行规则并立即生效')
-                : context.tr('已加入放行规则，重连对应隧道后生效');
+                ? context.tr('放行规则已生效')
+                : context.tr('规则已保存，重连隧道后生效');
       } else {
         // 放行写入已提交但拦截快照刷新失败：保留现有列表，先同步新策略并提示只读重试刷新。
         policyApplied = responseMap['policy_applied'] != false;
@@ -324,11 +326,12 @@ class _FirewallBlocksPanelState extends State<FirewallBlocksPanel> {
       formatAccessRuleSummary(context, Map<String, dynamic>.from(rule));
 
   void _showRulesDialog() {
-    final rawRules = (policy['rules'] as List? ?? const []).whereType<Map>().toList();
+    final rawRules =
+        (policy['rules'] as List? ?? const []).whereType<Map>().toList();
     showClientDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text(context.tr('当前生效的访问控制规则')),
+        title: Text(context.tr('放行规则')),
         content: SizedBox(
           width: 440,
           child: SingleChildScrollView(
@@ -337,7 +340,7 @@ class _FirewallBlocksPanelState extends State<FirewallBlocksPanel> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 if (rawRules.isEmpty)
-                  Text(context.tr('当前无自定义放行规则'),
+                  Text(context.tr('暂无自定义规则'),
                       style: Theme.of(ctx).textTheme.bodySmall)
                 else
                   for (final r in rawRules)
@@ -349,7 +352,8 @@ class _FirewallBlocksPanelState extends State<FirewallBlocksPanel> {
                         decoration: BoxDecoration(
                           color: FluentPalette.of(ctx).surface,
                           borderRadius: BorderRadius.circular(6),
-                          border: Border.all(color: FluentPalette.of(ctx).stroke),
+                          border:
+                              Border.all(color: FluentPalette.of(ctx).stroke),
                         ),
                         child: Text(_formatRuleSummary(r),
                             style: const TextStyle(fontSize: 12.5)),
@@ -379,13 +383,41 @@ class _FirewallBlocksPanelState extends State<FirewallBlocksPanel> {
     );
   }
 
+  Widget _recordRow({
+    required Widget source,
+    required Widget destination,
+    required Widget protocol,
+    required Widget count,
+    required Widget lastSeen,
+    required Widget action,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      child: Row(children: [
+        Expanded(flex: 3, child: source),
+        Expanded(flex: 3, child: destination),
+        Expanded(flex: 2, child: protocol),
+        SizedBox(width: 72, child: count),
+        SizedBox(width: 76, child: lastSeen),
+        SizedBox(
+          width: 108,
+          child: Align(alignment: Alignment.centerRight, child: action),
+        ),
+      ]),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = FluentPalette.of(context);
+    final filterStyle = Theme.of(context).textTheme.bodyMedium;
     final isCountOnly = mode == 'count_only';
     final totalDrops = localDropped + forwardDropped;
-    final uniquePeers =
-        items.map((e) => e['src_ip']?.toString() ?? '').where((e) => e.isNotEmpty).toSet().length;
+    final uniquePeers = items
+        .map((e) => e['src_ip']?.toString() ?? '')
+        .where((e) => e.isNotEmpty)
+        .toSet()
+        .length;
     final ruleCount = (policy['rules'] as List? ?? const []).length;
     final hasFilter = scopeFilter != 'all' ||
         protoFilter != 'all' ||
@@ -467,7 +499,7 @@ class _FirewallBlocksPanelState extends State<FirewallBlocksPanel> {
                   ]),
                 ],
                 Text(
-                  context.tr('总数自启动/清空累计 · 明细保留 7 天'),
+                  context.tr('重启或清空后重新计数 · 明细保留 7 天'),
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
               ],
@@ -483,7 +515,8 @@ class _FirewallBlocksPanelState extends State<FirewallBlocksPanel> {
               children: [
                 Expanded(
                   child: Text(error!,
-                      style: TextStyle(color: Theme.of(context).colorScheme.error)),
+                      style: TextStyle(
+                          color: Theme.of(context).colorScheme.error)),
                 ),
                 if (loadFailed)
                   TextButton(
@@ -528,11 +561,11 @@ class _FirewallBlocksPanelState extends State<FirewallBlocksPanel> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(context.tr('当前系统环境仅支持显示拦截总数'),
+                  Text(context.tr('仅支持统计拦截次数'),
                       style: const TextStyle(fontWeight: FontWeight.w600)),
                   const SizedBox(height: 4),
                   Text(
-                    context.tr('访问控制策略已生效，但当前环境无法获取具体的来源设备与端口明细。'),
+                    context.tr('无法查看来源设备和端口。'),
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                 ],
@@ -545,9 +578,11 @@ class _FirewallBlocksPanelState extends State<FirewallBlocksPanel> {
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 SegmentedButton<String>(
+                  style: SegmentedButton.styleFrom(textStyle: filterStyle),
                   segments: [
                     ButtonSegment(value: 'all', label: Text(context.tr('全部'))),
-                    ButtonSegment(value: 'local', label: Text(context.tr('本机'))),
+                    ButtonSegment(
+                        value: 'local', label: Text(context.tr('本机'))),
                     ButtonSegment(
                         value: 'forward', label: Text(context.tr('其他设备（转发）'))),
                   ],
@@ -560,6 +595,7 @@ class _FirewallBlocksPanelState extends State<FirewallBlocksPanel> {
                 SizedBox(
                   width: 120,
                   child: DropdownButtonFormField<String>(
+                    style: filterStyle,
                     value: protoFilter,
                     isDense: true,
                     isExpanded: true,
@@ -573,7 +609,10 @@ class _FirewallBlocksPanelState extends State<FirewallBlocksPanel> {
                           value: 'all', child: Text(context.tr('全部协议'))),
                       const DropdownMenuItem(value: 'tcp', child: Text('TCP')),
                       const DropdownMenuItem(value: 'udp', child: Text('UDP')),
-                      const DropdownMenuItem(value: 'icmp', child: Text('ICMP')),
+                      const DropdownMenuItem(
+                          value: 'icmp', child: Text('ICMP Ping')),
+                      DropdownMenuItem(
+                          value: 'other', child: Text(context.tr('其他流量'))),
                     ],
                     onChanged: (v) {
                       if (v == null) return;
@@ -585,13 +624,16 @@ class _FirewallBlocksPanelState extends State<FirewallBlocksPanel> {
                 SizedBox(
                   width: 210,
                   child: TextField(
+                    style: filterStyle,
                     controller: searchCtrl,
                     onChanged: (_) => _onFilterChanged(),
                     decoration: InputDecoration(
                       isDense: true,
                       contentPadding: const EdgeInsets.symmetric(
                           horizontal: 10, vertical: 8),
-                      hintText: context.tr('搜索来源 / 目的 IP / 端口'),
+                      hintText: context.tr('搜索设备、IP 或端口'),
+                      hintStyle:
+                          filterStyle?.copyWith(color: palette.secondary),
                     ),
                   ),
                 ),
@@ -615,48 +657,65 @@ class _FirewallBlocksPanelState extends State<FirewallBlocksPanel> {
                   borderRadius: BorderRadius.circular(8),
                   border: Border.all(color: palette.stroke),
                 ),
-                child: filtered.isEmpty
-                    ? Center(
-                        child: Text(context.tr('暂无拦截记录'),
-                            style: Theme.of(context).textTheme.bodySmall),
-                      )
-                    : ListView.separated(
-                        itemCount: filtered.length,
-                        separatorBuilder: (_, __) =>
-                            Divider(height: 1, color: palette.divider),
-                        itemBuilder: (ctx, i) {
-                          final item = filtered[i];
-                          final key = _itemKey(item);
-                          final scope =
-                              (item['scope']?.toString() ?? 'local').toLowerCase();
-                          final proto =
-                              (item['protocol']?.toString() ?? '').toLowerCase();
-                          final port = (item['dst_port'] as num?)?.toInt() ?? 0;
-                          final count = (item['count'] as num?)?.toInt() ?? 0;
-                          final dstIp = item['dst_ip']?.toString() ?? '';
-                          final srcIp = item['src_ip']?.toString() ?? '';
-                          final lastMs =
-                              (item['last_seen_ms'] as num?)?.toInt() ?? 0;
-                          final diagnostic = item['diagnostic'] == true;
-                          final covered = _isCoveredByPolicy(item);
-                          final confirming =
-                              pendingConfirmKey == key && !covered && !diagnostic;
-                          final hasRoute = scope == 'local' ||
-                              ipInCidrs(dstIp, _peerRoutesForItem(item));
-                          final isNewCidr = scope == 'forward' &&
-                              !ipInCidrs(dstIp, extractForwardingCidrs(policy));
+                child: Column(children: [
+                  DefaultTextStyle(
+                    style: Theme.of(context).textTheme.bodySmall!.copyWith(
+                        color: palette.secondary, fontWeight: FontWeight.w600),
+                    child: _recordRow(
+                      source: Text(context.tr('来源设备 / IP')),
+                      destination: Text(context.tr('目标 IP')),
+                      protocol: Text(context.tr('协议 / 目标端口')),
+                      count: Text(context.tr('拦截次数')),
+                      lastSeen: Text(context.tr('最近拦截')),
+                      action: Text(context.tr('状态 / 操作')),
+                    ),
+                  ),
+                  Divider(height: 1, color: palette.divider),
+                  Expanded(
+                      child: filtered.isEmpty
+                          ? Center(
+                              child: Text(context.tr('暂无拦截记录'),
+                                  style: Theme.of(context).textTheme.bodySmall),
+                            )
+                          : ListView.separated(
+                              itemCount: filtered.length,
+                              separatorBuilder: (_, __) =>
+                                  Divider(height: 1, color: palette.divider),
+                              itemBuilder: (ctx, i) {
+                                final item = filtered[i];
+                                final key = _itemKey(item);
+                                final scope =
+                                    (item['scope']?.toString() ?? 'local')
+                                        .toLowerCase();
+                                final proto =
+                                    (item['protocol']?.toString() ?? '')
+                                        .toLowerCase();
+                                final port =
+                                    (item['dst_port'] as num?)?.toInt() ?? 0;
+                                final count =
+                                    (item['count'] as num?)?.toInt() ?? 0;
+                                final dstIp = item['dst_ip']?.toString() ?? '';
+                                final srcIp = item['src_ip']?.toString() ?? '';
+                                final lastMs =
+                                    (item['last_seen_ms'] as num?)?.toInt() ??
+                                        0;
+                                final diagnostic = item['diagnostic'] == true;
+                                final covered = _isCoveredByPolicy(item);
+                                final confirming = pendingConfirmKey == key &&
+                                    !covered &&
+                                    !diagnostic;
+                                final hasRoute = scope == 'local' ||
+                                    ipInCidrs(dstIp, _peerRoutesForItem(item));
+                                final isNewCidr = scope == 'forward' &&
+                                    !ipInCidrs(
+                                        dstIp, extractForwardingCidrs(policy));
 
-                          return Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              Padding(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 14, vertical: 10),
-                                child: Row(
+                                return Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
                                   children: [
-                                    Expanded(
-                                      flex: 3,
-                                      child: Column(
+                                    _recordRow(
+                                      source: Column(
                                         crossAxisAlignment:
                                             CrossAxisAlignment.start,
                                         children: [
@@ -669,10 +728,7 @@ class _FirewallBlocksPanelState extends State<FirewallBlocksPanel> {
                                                   .bodySmall),
                                         ],
                                       ),
-                                    ),
-                                    Expanded(
-                                      flex: 3,
-                                      child: Wrap(
+                                      destination: Wrap(
                                         spacing: 6,
                                         crossAxisAlignment:
                                             WrapCrossAlignment.center,
@@ -703,117 +759,131 @@ class _FirewallBlocksPanelState extends State<FirewallBlocksPanel> {
                                           Text(dstIp),
                                         ],
                                       ),
-                                    ),
-                                    Expanded(
-                                      flex: 2,
-                                      child: Text(
-                                        proto == 'icmp'
-                                            ? 'ICMP Ping'
-                                            : '${proto.toUpperCase()} ${port > 0 ? port : '—'}',
-                                      ),
-                                    ),
-                                    SizedBox(
-                                      width: 72,
-                                      child: Text('$count ${context.tr('次')}',
+                                      protocol: proto == 'other'
+                                          ? Tooltip(
+                                              message: context.tr(
+                                                  '其他协议或未识别的报文'),
+                                              child: Column(
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.start,
+                                                children: [
+                                                  Wrap(
+                                                    spacing: 4,
+                                                    crossAxisAlignment:
+                                                        WrapCrossAlignment
+                                                            .center,
+                                                    children: [
+                                                      Text(context.tr('其他流量')),
+                                                      Icon(Icons.info_outline,
+                                                          size: 14,
+                                                          color: palette
+                                                              .secondary),
+                                                    ],
+                                                  ),
+                                                  Text(context.tr('无端口信息'),
+                                                      style: Theme.of(ctx)
+                                                          .textTheme
+                                                          .bodySmall),
+                                                ],
+                                              ),
+                                            )
+                                          : Text(proto == 'icmp'
+                                              ? 'ICMP Ping'
+                                              : '${proto.toUpperCase()} ${port > 0 ? port : '—'}'),
+                                      count: Text('$count ${context.tr('次')}',
                                           style: TextStyle(
                                               fontWeight: FontWeight.w600,
                                               color: palette.danger)),
-                                    ),
-                                    SizedBox(
-                                      width: 76,
-                                      child: Text(_formatAgo(lastMs),
+                                      lastSeen: Text(_formatAgo(lastMs),
                                           style: Theme.of(ctx)
                                               .textTheme
                                               .bodySmall),
+                                      action: diagnostic
+                                          ? Text(context.tr('仅诊断'),
+                                              style: Theme.of(ctx)
+                                                  .textTheme
+                                                  .bodySmall)
+                                          : covered
+                                              ? Text(context.tr('已有放行规则'),
+                                                  style: TextStyle(
+                                                      fontSize: 12,
+                                                      color: palette.success))
+                                              : FilledButton(
+                                                  onPressed: busy || loading
+                                                      ? null
+                                                      : () => setState(() =>
+                                                          pendingConfirmKey =
+                                                              key),
+                                                  child:
+                                                      Text(context.tr('放行此项')),
+                                                ),
                                     ),
-                                    SizedBox(
-                                      width: 108,
-                                      child: Align(
-                                        alignment: Alignment.centerRight,
-                                        child: diagnostic
-                                            ? Text(context.tr('仅诊断'),
-                                                style: Theme.of(ctx)
-                                                    .textTheme
-                                                    .bodySmall)
-                                            : covered
-                                                ? Text(context.tr('已有放行规则'),
-                                                    style: TextStyle(
-                                                        fontSize: 12,
-                                                        color: palette.success))
-                                                : FilledButton(
-                                                    onPressed: busy || loading
-                                                        ? null
-                                                        : () => setState(() =>
-                                                            pendingConfirmKey =
-                                                                key),
-                                                    child:
-                                                        Text(context.tr('放行此项')),
-                                                  ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              if (confirming)
-                                Container(
-                                  color: palette.accentLight,
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 14, vertical: 10),
-                                  child: Row(
-                                    children: [
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
+                                    if (confirming)
+                                      Container(
+                                        color: palette.accentLight,
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 14, vertical: 10),
+                                        child: Row(
                                           children: [
-                                            Text(
-                                              '${context.tr('将新增规则')}：${scope == 'local' ? context.tr('本机') : '$dstIp/32'} · ${proto == 'icmp' ? 'ICMP Ping' : '${proto.toUpperCase()} $port'}（${context.tr('对所有连接对端生效')}）',
-                                              style: const TextStyle(
-                                                  fontSize: 12.5,
-                                                  fontWeight: FontWeight.w500),
+                                            Expanded(
+                                              child: Column(
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.start,
+                                                children: [
+                                                  Text(
+                                                    '${context.tr('将新增规则')}：${scope == 'local' ? context.tr('本机') : '$dstIp/32'} · ${proto == 'icmp' ? 'ICMP Ping' : '${proto.toUpperCase()} $port'}（${context.tr('对所有连接对端生效')}）',
+                                                    style: const TextStyle(
+                                                        fontSize: 12.5,
+                                                        fontWeight:
+                                                            FontWeight.w500),
+                                                  ),
+                                                  if (scope == 'forward' &&
+                                                      !hasRoute)
+                                                    Text(
+                                                      context.tr(
+                                                          '保存后需重连隧道才能生效。'),
+                                                      style: TextStyle(
+                                                          fontSize: 12,
+                                                          color:
+                                                              palette.warning),
+                                                    ),
+                                                  if (isNewCidr &&
+                                                      extractForwardingAnyRules(
+                                                              policy)
+                                                          .isNotEmpty)
+                                                    Text(
+                                                      context.tr(
+                                                          '转发 Any 规则也将适用于此主机。'),
+                                                      style: TextStyle(
+                                                          fontSize: 12,
+                                                          color:
+                                                              palette.warning),
+                                                    ),
+                                                ],
+                                              ),
                                             ),
-                                            if (scope == 'forward' && !hasRoute)
-                                              Text(
-                                                context.tr(
-                                                    '当前隧道尚未包含该目标路由，保存后需重连对应隧道生效。'),
-                                                style: TextStyle(
-                                                    fontSize: 12,
-                                                    color: palette.warning),
-                                              ),
-                                            if (isNewCidr &&
-                                                extractForwardingAnyRules(policy)
-                                                    .isNotEmpty)
-                                              Text(
-                                                context.tr(
-                                                    '提示：当前已配置转发 Any 规则，新增该主机后也会受该规则覆盖。'),
-                                                style: TextStyle(
-                                                    fontSize: 12,
-                                                    color: palette.warning),
-                                              ),
+                                            TextButton(
+                                              onPressed: busy
+                                                  ? null
+                                                  : () => setState(() =>
+                                                      pendingConfirmKey = null),
+                                              child: Text(context.tr('取消')),
+                                            ),
+                                            const SizedBox(width: 6),
+                                            FilledButton(
+                                              onPressed: busy || loading
+                                                  ? null
+                                                  : () => _confirmAllow(item),
+                                              child: Text(context.tr('确认放行')),
+                                            ),
                                           ],
                                         ),
                                       ),
-                                      TextButton(
-                                        onPressed: busy
-                                            ? null
-                                            : () => setState(
-                                                () => pendingConfirmKey = null),
-                                        child: Text(context.tr('取消')),
-                                      ),
-                                      const SizedBox(width: 6),
-                                      FilledButton(
-                                        onPressed: busy || loading
-                                            ? null
-                                            : () => _confirmAllow(item),
-                                        child: Text(context.tr('确认放行')),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                            ],
-                          );
-                        },
-                      ),
+                                  ],
+                                );
+                              },
+                            )),
+                ]),
               ),
             ),
           ],

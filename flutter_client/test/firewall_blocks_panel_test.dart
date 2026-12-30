@@ -176,6 +176,42 @@ void main() {
     expect(find.text('No blocked records'), findsOneWidget);
   });
 
+  testWidgets('Other traffic has labeled columns and a diagnostic explanation',
+      (tester) async {
+    final backend = FirewallBlocksBackend();
+    backend.items.first.addAll({
+      'protocol': 'other',
+      'dst_port': 0,
+      'diagnostic': true,
+    });
+    await tester.pumpWidget(MaterialApp(
+      locale: const Locale('en'),
+      home: Scaffold(body: FirewallBlocksPanel(bridge: backend)),
+    ));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Protocol / dest. port'), findsOneWidget);
+    expect(find.text('No port data'), findsOneWidget);
+    expect(find.text('Diagnostic'), findsOneWidget);
+    expect(find.text('TCP 5001'), findsOneWidget);
+    final dropdown = tester.widget<DropdownButton<String>>(
+        find.byType(DropdownButton<String>));
+    final search = tester.widget<TextField>(find.byType(TextField));
+    expect(dropdown.style!.fontSize, 14);
+    expect(search.style, dropdown.style);
+    expect(search.decoration!.hintStyle!.fontWeight, dropdown.style!.fontWeight);
+
+    await tester.tap(find.text('All protocols'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Other traffic').last);
+    await tester.pumpAndSettle();
+    expect(find.text('TCP 5001'), findsNothing);
+    expect(find.text('Allow'), findsNothing);
+    await tester.longPress(find.byIcon(Icons.info_outline));
+    await tester.pump();
+    expect(find.text('Other protocols or unidentified packets'), findsOneWidget);
+  });
+
   testWidgets('Firewall panel renders count_only fallback cleanly',
       (tester) async {
     final backend = FirewallBlocksBackend()..mode = 'count_only';
@@ -185,7 +221,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(
-      find.text('This system environment only supports total block counts'),
+      find.text('Block counts only'),
       findsOneWidget,
     );
     expect(find.text('23'), findsOneWidget);
@@ -220,7 +256,7 @@ void main() {
 
     expect(backend.allowCalls, 1);
     // 放行已提交但刷新失败：明示已保存且刷新失败，不清空原记录列表，并立即标记该项已放行。
-    expect(find.text('Saved, but failed to refresh block records'), findsOneWidget);
+    expect(find.text('Saved. Refresh failed.'), findsOneWidget);
     expect(find.text('Retry refresh'), findsOneWidget);
     expect(find.text('Office PC'), findsOneWidget);
     expect(find.text('MacBook'), findsOneWidget);
@@ -231,7 +267,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(backend.allowCalls, 1);
     expect(backend.getCalls, 2);
-    expect(find.text('Saved, but failed to refresh block records'), findsNothing);
+    expect(find.text('Saved. Refresh failed.'), findsNothing);
     expect(find.text('Retry refresh'), findsNothing);
   });
 
@@ -267,7 +303,7 @@ void main() {
     expect(backend.getCalls, 2);
     expect(
       find.text(
-          'Access policy changed: adding this host will also match an existing forwarding Any rule. Please review and confirm again.'),
+          'Rules changed. Forwarding rules for “Any” will also apply to this host. Confirm again.'),
       findsOneWidget,
     );
   });
@@ -331,7 +367,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(
       find.text(
-          'Note: An existing forwarding Any rule will also cover this host.'),
+          'Forwarding rules for “Any” will also apply to this host.'),
       findsOneWidget,
     );
     await tester.tap(find.text('Confirm allow'));
