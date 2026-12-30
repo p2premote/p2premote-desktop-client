@@ -147,8 +147,9 @@ class _FirewallBlocksPanelState extends State<FirewallBlocksPanel> {
 
     if (proto == 'icmp') {
       final rules = policy['rules'];
-      if (rules is! List)
+      if (rules is! List) {
         return policy['allow_ping'] == true && scope == 'local';
+      }
       final cidrs = extractForwardingCidrs(policy);
       for (final r in rules) {
         if (r is! Map) continue;
