@@ -103,7 +103,7 @@ class EventBackend extends ClientBridge {
           'tools': <Map<String, dynamic>>[],
         };
       case 'CheckUpdate':
-        return {'mode': 'none', 'current': '1.15.0'};
+        return {'mode': 'none', 'current': '1.15.1'};
       default:
         throw StateError('Unexpected one-shot request: $type');
     }

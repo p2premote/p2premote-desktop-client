@@ -81,10 +81,10 @@ class _SettingsFormState extends State<SettingsForm> {
   String? error;
   final serviceKey = GlobalKey<ServiceAccessFormState>();
   // 原生 macOS/Linux 没有 hostVersion，统一回退到编译常量
-  // （P2PREMOTE_CLIENT_VERSION，默认 1.15.0），避免版本号空串显示为 "—"。
+  // （P2PREMOTE_CLIENT_VERSION，默认 1.15.1），避免版本号空串显示为 "—"。
   String version = ClientPlatform.hostVersion ??
       const String.fromEnvironment('P2PREMOTE_CLIENT_VERSION',
-          defaultValue: '1.15.0');
+          defaultValue: '1.15.1');
   String? saveMessage;
 
   @override
