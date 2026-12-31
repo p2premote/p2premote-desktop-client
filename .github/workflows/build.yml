@@ -533,7 +533,8 @@ jobs:
   linux-headless-x64:
     name: Linux Headless + Docker x64 (Flutter Web)
     needs: version
-    runs-on: ubuntu-latest
+    # 固定到 ubuntu-26.04，避免 ubuntu-latest 漂移导致与 ARM64 的 Docker 导出格式不一致
+    runs-on: ubuntu-26.04
     timeout-minutes: 120
     env:
       RUSTUP_DIST_SERVER: https://static.rust-lang.org
@@ -637,6 +638,24 @@ jobs:
     steps:
       - name: Verify native ARM64 runner
         run: test "$(uname -m)" = aarch64
+
+      # 启用 containerd image store，使 docker save 与 x64（ubuntu-26.04）一致导出 gzip 压缩层
+      - name: Enable containerd image store for compressed docker save
+        run: |
+          sudo python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          daemon_cfg = Path("/etc/docker/daemon.json")
+          data = json.loads(daemon_cfg.read_text(encoding="utf-8")) if daemon_cfg.exists() else {}
+          features = data.setdefault("features", {})
+          features["containerd-snapshotter"] = True
+          daemon_cfg.write_text(json.dumps(data, indent=4) + "\n", encoding="utf-8")
+          PY
+          sudo systemctl restart docker
+          driver_status="$(docker info -f '{{ .DriverStatus }}')"
+          echo "$driver_status"
+          echo "$driver_status" | grep -q 'io.containerd.snapshotter.v1'
 
       - name: Checkout p2premote-desktop-client
         uses: actions/checkout@v6
