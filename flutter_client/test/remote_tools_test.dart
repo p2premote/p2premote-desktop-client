@@ -1124,7 +1124,7 @@ class _StatefulRemoteToolsBackend extends WidgetBackend {
           'bypass_virtual_nic': false
         };
       case 'CheckUpdate':
-        return {'mode': 'none', 'current': '1.15.1'};
+        return {'mode': 'none', 'current': '1.15.2'};
       default:
         return {};
     }

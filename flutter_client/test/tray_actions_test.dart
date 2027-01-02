@@ -98,7 +98,7 @@ void main() {
       if (call.method == 'GetUiPreferences') {
         return {'theme': 'system', 'collapsed': false};
       }
-      if (call.method == 'GetVersion') return '1.15.1';
+      if (call.method == 'GetVersion') return '1.15.2';
       return true;
     });
   });
