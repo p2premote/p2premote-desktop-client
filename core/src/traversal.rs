@@ -123,7 +123,21 @@ pub enum Frame {
 }
 
 impl Frame {
-    fn round(&self) -> u8 {
+    pub(crate) fn kind(&self) -> &'static str {
+        match self {
+            Self::Capabilities { .. } => "capabilities",
+            Self::Plan { .. } => "plan",
+            Self::PlanAck { .. } => "plan_ack",
+            Self::Prepare { .. } => "prepare",
+            Self::Ready { .. } => "ready",
+            Self::Result { .. } => "result",
+            Self::Commit { .. } => "commit",
+            Self::Committed { .. } => "committed",
+            Self::Close { .. } => "close",
+            Self::Closed { .. } => "closed",
+        }
+    }
+    pub(crate) fn round(&self) -> u8 {
         match self {
             Self::Prepare { round, .. }
             | Self::Ready { round }
@@ -557,6 +571,8 @@ impl Session {
     }
     async fn send(&self, frame: Frame) -> Result<()> {
         self.check()?;
+        tracing::info!(peer = self.peer, attempt_id = %self.attempt_id,
+            round = frame.round(), kind = frame.kind(), "traversal send");
         self.ws.send_p2p_notify(self.connection_id.clone(), self.peer, uuid::Uuid::new_v4().to_string(),
             self.grant.clone(), serde_json::json!({"type":"traversal", "attempt_id":self.attempt_id, "frame":frame}).to_string())
             .await.map_err(anyhow::Error::new)
@@ -573,6 +589,9 @@ impl Session {
                     f = rx.recv() => f.ok_or_else(|| coded(ErrorCode::SignalReceiveClosed, "traversal_signal_closed"))?,
                     _ = self.wake.notified() => { self.check()?; continue; }
                 };
+                tracing::info!(peer = self.peer, attempt_id = %self.attempt_id,
+                    expected_round = round, expected_stage = stage, actual_round = frame.round(),
+                    actual_stage = frame.stage(), kind = frame.kind(), "traversal receive");
                 if frame.round() < round || (frame.round() == round && frame.stage() < stage) {
                     continue;
                 }

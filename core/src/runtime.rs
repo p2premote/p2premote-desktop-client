@@ -191,7 +191,7 @@ pub(super) struct SharedRuntimeState {
     pending_inbound_approval: Option<PendingInboundApprovalRuntime>,
     /// 被动连接请求附带的来源设备展示信息，仅用于本次进程内通知。
     passive_peer_infos: HashMap<i64, PassivePeerInfo>,
-    p2p_notify_locks: HashMap<i64, Arc<tokio::sync::Mutex<()>>>,
+    p2p_notify_tails: HashMap<i64, oneshot::Receiver<()>>,
     /// 本机注册已被服务端拒绝（如设备数超限）后停止周期重试，避免每分钟
     /// 打一次注定失败的请求。重新登录或 service 重启后才会再试。
     device_registration_abandoned: bool,
@@ -206,6 +206,24 @@ pub(super) struct SharedRuntimeState {
 }
 
 impl SharedRuntimeState {
+    // Reserve the peer's position before spawning. Task polling order can differ
+    // from WebSocket receive order, including for adjacent Result and Close frames.
+    fn enqueue_peer_event(
+        &mut self,
+        peer: i64,
+        event: impl std::future::Future<Output = ()> + Send + 'static,
+    ) {
+        let (done, tail) = oneshot::channel();
+        let previous = self.p2p_notify_tails.insert(peer, tail);
+        tokio::spawn(async move {
+            if let Some(previous) = previous {
+                let _ = previous.await;
+            }
+            event.await;
+            let _ = done.send(());
+        });
+    }
+
     fn apply_connection_config(&mut self, config: &crate::config::MachineConfig) {
         self.connection_preferences = crate::traversal_policy::Preferences {
             prefer_ipv6: config.prefer_ipv6,
@@ -748,6 +766,7 @@ pub async fn run_service_foreground() -> Result<()> {
         }
     }
 
+    let mut notify_seq = 0u64;
     loop {
         if shared.lock().shutdown_requested || EXTERNAL_SHUTDOWN_REQUESTED.load(Ordering::SeqCst) {
             info!("[ServiceRuntime] shutdown requested");
@@ -857,20 +876,11 @@ pub async fn run_service_foreground() -> Result<()> {
                                 "[ServiceRuntime] P2P start request: source_device_id={}",
                                 source_device_id
                             );
-                            let (session_gen, peer_lock) = {
-                                let mut state = shared.lock();
-                                let session_gen = state.auth_session_generation;
-                                let lock = state
-                                    .p2p_notify_locks
-                                    .entry(source_device_id)
-                                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-                                    .clone();
-                                (session_gen, lock)
-                            };
+                            let mut state = shared.lock();
+                            let session_gen = state.auth_session_generation;
                             let p2p_shared = shared.clone();
                             let p2p_ws = ws_client.clone();
-                            tokio::spawn(async move {
-                                let _peer_guard = peer_lock.lock().await;
+                            state.enqueue_peer_event(source_device_id, async move {
                                 if let Err(err) = handle_p2p_start(
                                     &p2p_shared,
                                     &p2p_ws,
@@ -902,16 +912,11 @@ pub async fn run_service_foreground() -> Result<()> {
                             access_grant,
                             data,
                         } => {
-                            let peer_lock = shared
-                                .lock()
-                                .p2p_notify_locks
-                                .entry(source_device_id)
-                                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-                                .clone();
+                            notify_seq += 1;
+                            let received_seq = notify_seq;
                             let notify_shared = shared.clone();
                             let notify_ws = ws_client.clone();
-                            tokio::spawn(async move {
-                                let _peer_guard = peer_lock.lock().await;
+                            shared.lock().enqueue_peer_event(source_device_id, async move {
                                 if let Err(err) = handle_p2p_notify(
                                     &notify_shared,
                                     &notify_ws,
@@ -919,10 +924,11 @@ pub async fn run_service_foreground() -> Result<()> {
                                     source_device_id,
                                     access_grant,
                                     data,
+                                    received_seq,
                                 )
                                 .await
                                 {
-                                    info!("[ServiceRuntime] p2p_notify handling failed: {}", err);
+                                    info!(peer = source_device_id, received_seq, "[ServiceRuntime] p2p_notify handling failed: {}", err);
                                     set_last_error(&notify_shared, err.to_string());
                                 }
                             });
@@ -1620,6 +1626,33 @@ pub(super) fn refresh_pending_inbound_approvals(shared: &Arc<Mutex<SharedRuntime
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn peer_events_preserve_result_close_order_without_blocking_other_peers() {
+        let mut state = SharedRuntimeState::default();
+        let (release, gate) = oneshot::channel();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let result = tx.clone();
+        state.enqueue_peer_event(1, async move {
+            gate.await.unwrap();
+            result.send("result").unwrap();
+        });
+        let close = tx.clone();
+        state.enqueue_peer_event(1, async move {
+            close.send("close").unwrap();
+        });
+        state.enqueue_peer_event(2, async move {
+            tx.send("other peer").unwrap();
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            assert_eq!(rx.recv().await, Some("other peer"));
+            release.send(()).unwrap();
+            assert_eq!(rx.recv().await, Some("result"));
+            assert_eq!(rx.recv().await, Some("close"));
+        })
+        .await
+        .unwrap();
+    }
 
     #[test]
     fn passive_tunnel_popup_uses_runtime_username_or_explicit_unknown_user() {

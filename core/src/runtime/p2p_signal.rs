@@ -136,6 +136,7 @@ pub(super) async fn handle_p2p_notify(
     source_device_id: i64,
     access_grant: String,
     data: String,
+    received_seq: u64,
 ) -> Result<()> {
     let message: P2PAttemptMessage =
         serde_json::from_str(&data).context("invalid p2p_notify business json")?;
@@ -595,6 +596,8 @@ pub(super) async fn handle_p2p_notify(
             }
         }
         P2PAttemptMessage::Traversal { attempt_id, frame } => {
+            tracing::info!(peer = source_device_id, %attempt_id, received_seq,
+                round = frame.round(), kind = frame.kind(), "traversal dispatch");
             crate::traversal::deliver(&connection_id, source_device_id, &attempt_id, frame)?;
         }
         P2PAttemptMessage::PunchSignal { frame } => {
@@ -736,7 +739,7 @@ mod tests {
 
     async fn dispatch(shared: &Arc<Mutex<SharedRuntimeState>>, wire: serde_json::Value) -> Result<()> {
         handle_p2p_notify(shared, &ServiceWsClient::new(), "test-connection".into(),
-            987654321, "synthetic-grant".into(), wire.to_string()).await
+            987654321, "synthetic-grant".into(), wire.to_string(), 1).await
     }
 
     fn ready() -> serde_json::Value {
